@@ -68,16 +68,26 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
     count = 0
     for row in store.pending_outgoing():
         target = int(row["target_chat_id"])
-        if target != settings.owner_user_id and target not in settings.operations_chat_ids:
-            # No message can ever leave for a strategic/dealer/unknown chat.
+        scoped_dialogue = (
+            settings.multichat_enabled and settings.dialogue_enabled
+            and target in settings.dialogue_chat_ids
+            and str(row["event_key"]).startswith("dialogue:")
+            and row["reply_message_id"] is not None
+        )
+        if (target != settings.owner_user_id and target not in settings.operations_chat_ids
+                and not scoped_dialogue):
+            # Only a source-threaded, opt-in dialogue may leave for strategy/staff/dealer.
             raise RuntimeError(f"Blocked outgoing message id={row['id']} outside allowlist")
         payload: dict = {"chat_id": target, "text": row["text"]}
         if row["reply_markup_json"]:
             payload["reply_markup"] = json.loads(row["reply_markup_json"])
         if row["reply_message_id"] is not None:
+            source_anchored = str(row["event_key"]).startswith(
+                ("dialogue:", "task-proposal:", "task-decision:")
+            )
             payload["reply_parameters"] = {
                 "message_id": int(row["reply_message_id"]),
-                "allow_sending_without_reply": True,
+                "allow_sending_without_reply": not source_anchored,
             }
         sent_result = api.call("sendMessage", payload)
         message_id = (
@@ -184,6 +194,8 @@ def main() -> None:
         return
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings.from_env()
+    if settings.dialogue_enabled and not settings.ai_enabled:
+        raise RuntimeError("Dialogue requires HJOPS_AI_ENABLED=true and a configured model")
     token = os.environ.get("HJOPS_TELEGRAM_BOT_TOKEN", "")
     api = TelegramAPI(token)
     verify_bot_identity(api, os.environ.get("HJOPS_EXPECTED_BOT_USERNAME", ""))
@@ -198,7 +210,11 @@ def main() -> None:
         OpenAIAnalyzer(**ai_kwargs)
         if settings.ai_enabled and settings.strategy_ai_enabled else RuleAnalyzer()
     )
-    agent = OperationsAgent(settings, store, analyzer=analyzer, strategy_analyzer=strategy_analyzer)
+    dialogue_analyzer = (OpenAIAnalyzer(**ai_kwargs)
+                         if settings.dialogue_enabled else None)
+    agent = OperationsAgent(settings, store, analyzer=analyzer,
+                            strategy_analyzer=strategy_analyzer,
+                            dialogue_analyzer=dialogue_analyzer)
     if args.once:
         poll_once(api, settings, store, agent)
     else:

@@ -24,6 +24,7 @@ from .ui import OWNER_BUTTONS, OwnerComposer, board_markup, owner_menu, writing_
 from .releases import ReleaseDesk
 from .multichat import MultichatDesk, observation_text
 from .private_profiles import load_private_profile
+from .dialogue import DialogueDesk
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +87,12 @@ class Settings:
     updates_enabled: bool = False
     channel_profile_path: Path | None = None
     leadership_profile_path: Path | None = None
+    dialogue_enabled: bool = False
+    dialogue_chat_ids: frozenset[int] = frozenset()
+    task_suggestions_enabled: bool = False
+    task_suggestion_chat_ids: frozenset[int] = frozenset()
+    task_approver_user_ids: frozenset[int] = frozenset()
+    bot_username: str = "HJackAI_bot"
 
     def __post_init__(self) -> None:
         if self.owner_user_id <= 0:
@@ -104,6 +111,24 @@ class Settings:
             raise ValueError("Auto-questions require an explicit test-chat allowlist")
         if not self.routine_chat_ids <= self.operations_chat_ids:
             raise ValueError("Routine chat IDs must be a subset of operations chat IDs")
+        internal = (self.operations_chat_ids | self.strategy_chat_ids
+                    | self.staff_chat_ids | self.dealer_chat_ids)
+        if not self.dialogue_chat_ids <= internal:
+            raise ValueError("Dialogue IDs must be internal group IDs, never channel/comments")
+        if self.dialogue_enabled and not self.dialogue_chat_ids:
+            raise ValueError("Dialogue requires explicit internal chat allowlist")
+        if self.dialogue_enabled and not self.multichat_enabled:
+            raise ValueError("Dialogue requires R1.3 multichat to be enabled")
+        if not self.task_suggestion_chat_ids <= self.operations_chat_ids:
+            raise ValueError("Task proposal chat IDs must be STAFF/operations only")
+        if self.task_suggestions_enabled and not self.task_suggestion_chat_ids:
+            raise ValueError("Task proposals require explicit STAFF allowlist")
+        if self.task_suggestions_enabled and (not self.multichat_enabled or not self.management_enabled):
+            raise ValueError("Task proposals require multichat and management")
+        if any(user_id <= 0 for user_id in self.task_approver_user_ids):
+            raise ValueError("Task approvers must be positive numeric Telegram user IDs")
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", self.bot_username.lstrip("@")):
+            raise ValueError("An exact bot username is required for reply routing")
 
     @property
     def allowed_group_ids(self) -> frozenset[int]:
@@ -156,6 +181,12 @@ class Settings:
                                   if os.environ.get("HJOPS_CHANNEL_PROFILE_PATH") else None),
             leadership_profile_path=(Path(os.environ["HJOPS_LEADERSHIP_PROFILE_PATH"])
                                      if os.environ.get("HJOPS_LEADERSHIP_PROFILE_PATH") else None),
+            dialogue_enabled=_enabled(os.environ.get("HJOPS_DIALOGUE_ENABLED", "false")),
+            dialogue_chat_ids=_ids(os.environ.get("HJOPS_DIALOGUE_CHAT_IDS", "")),
+            task_suggestions_enabled=_enabled(os.environ.get("HJOPS_TASK_SUGGESTIONS_ENABLED", "false")),
+            task_suggestion_chat_ids=_ids(os.environ.get("HJOPS_TASK_SUGGESTION_CHAT_IDS", "")),
+            task_approver_user_ids=_ids(os.environ.get("HJOPS_TASK_APPROVER_IDS", "")),
+            bot_username=os.environ.get("HJOPS_EXPECTED_BOT_USERNAME", "HJackAI_bot").lstrip("@"),
         )
 
 
@@ -408,22 +439,26 @@ class OperationsAgent:
     def __init__(
         self, settings: Settings, store: Store,
         *, analyzer: Analyzer | None = None, strategy_analyzer: Analyzer | None = None,
+        dialogue_analyzer: object | None = None,
     ) -> None:
         self.settings = settings
         self.store = store
         self.analyzer = analyzer or RuleAnalyzer()
         self.strategy_analyzer = strategy_analyzer or RuleAnalyzer()
+        self.dialogue_analyzer = dialogue_analyzer
         self.manager = Manager(settings, store)
         self.writing = WritingDesk(settings, store, self.analyzer)
         self.releases = ReleaseDesk(settings, store)
         self.composer = OwnerComposer(store)
         self.multichat = MultichatDesk(settings, store)
+        self.dialogue = DialogueDesk(settings, store)
         leadership = load_private_profile(
             settings.leadership_profile_path, frozenset({"context"})
         )
-        set_leadership = getattr(self.strategy_analyzer, "set_leadership_context", None)
-        if leadership and callable(set_leadership):
-            set_leadership(str(leadership["context"]))
+        for dialogue_target in (self.strategy_analyzer, self.dialogue_analyzer):
+            set_leadership = getattr(dialogue_target, "set_leadership_context", None)
+            if leadership and callable(set_leadership):
+                set_leadership(str(leadership["context"]))
 
     def process(self, update: dict[str, Any]) -> None:
         """Process a single Telegram update; duplicate update IDs are ignored."""
@@ -551,6 +586,7 @@ class OperationsAgent:
         with self.store.conn:
             if (private_owner or not self.settings.multichat_enabled) and not self.store.record_update(update_id):
                 return
+            proposed_task = False
             if private_owner:
                 self._owner_command(update_id, text)
             elif finding and finding.actionable and finding.summary and (
@@ -563,10 +599,26 @@ class OperationsAgent:
                     source_type=source_type, text=text, finding=finding,
                 )
                 self.manager.capture(item_id, finding, text)
+                proposed_task = self.dialogue.suggest(
+                    item_id=item_id, role=source_type, chat_id=chat_id,
+                    message_id=message_id, text=text, finding=finding,
+                )
                 if self._may_auto_question(chat_id):
                     question = _safe_question(finding.clarification_question)
                     if question:
                         self.store.queue_auto_question(item_id, question, reply_to=message_id)
+            if not private_owner and not proposed_task:
+                dialogue_model = (self.dialogue_analyzer if self.dialogue_analyzer is not None
+                                  else self.strategy_analyzer if strategic else self.analyzer)
+                if (self.settings.management_enabled and self.settings.dialogue_enabled
+                        and self.settings.sending_enabled
+                        and chat_id in self.settings.dialogue_chat_ids):
+                    set_context = getattr(dialogue_model, "set_context", None)
+                    if callable(set_context):
+                        set_context(self.manager.knowledge_context())
+                self.dialogue.respond(update_id=update_id, role=source_type, chat_id=chat_id,
+                                      message_id=message_id, message=message, text=text,
+                                      analyzer=dialogue_model)
 
     def _process_callback(self, update_id: int, callback: dict[str, Any]) -> None:
         """Never act on an inline callback without independently checking its sender."""
@@ -575,6 +627,13 @@ class OperationsAgent:
         chat = message.get("chat") or {}
         if not isinstance(source, dict) or not isinstance(chat, dict):
             return
+        data = callback.get("data")
+        if (isinstance(data, str) and data.startswith("hj:task:")
+                and self.settings.task_suggestions_enabled):
+            with self.store.conn:
+                if self.dialogue.decide(update_id=update_id, callback=callback,
+                                        manager=self.manager):
+                    return
         owner = self.settings.owner_user_id
         if (source.get("id") != owner or chat.get("id") != owner
                 or chat.get("type") != "private" or source.get("is_bot")):
