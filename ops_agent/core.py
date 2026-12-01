@@ -8,14 +8,43 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .ai import Analyzer, Finding, RuleAnalyzer
 
 log = logging.getLogger(__name__)
+
+_QUESTION_LIMIT_PER_TASK = 2
+_QUESTION_LIMIT_PER_MOSCOW_DAY = 10
+_UNSAFE_QUESTION = re.compile(
+    r"https?://|(?:парол|пин.код|код\s+(?:доступа|из\s+смс|подтверждения)|"
+    r"паспорт|реквизит|номер\s+карт|перевед[иь]|оплат[иь]|"
+    r"(?:сделай|оформи|размести)\s+заказ|"
+    r"(?:измени|исправь|перепиши|удали)\s+(?:рейтинг|данные|результат))",
+    re.IGNORECASE,
+)
+
+
+def _safe_question(value: str) -> str:
+    """Independent guardrail on a model-generated employee-facing question."""
+    question = " ".join(value.strip().split())
+    if not (12 <= len(question) <= 220) or "?" not in question:
+        return ""
+    if _UNSAFE_QUESTION.search(question) or any(ord(char) < 32 for char in question):
+        return ""
+    return question
+
+
+def _moscow_day_start_utc() -> str:
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _ids(value: str) -> frozenset[int]:
@@ -38,6 +67,8 @@ class Settings:
     strategy_ai_enabled: bool = False
     model: str = "gpt-6.2-sol"
     ai_base_url: str = ""
+    auto_questions_enabled: bool = False
+    auto_question_chat_ids: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         if self.owner_user_id <= 0:
@@ -49,6 +80,10 @@ class Settings:
             raise ValueError("Operations, strategy and dealer chat IDs must not overlap")
         if self.owner_user_id in self.allowed_group_ids:
             raise ValueError("The owner user ID must not be used as a group ID")
+        if not self.auto_question_chat_ids <= self.operations_chat_ids:
+            raise ValueError("Auto-question chat IDs must be a subset of operations chat IDs")
+        if self.auto_questions_enabled and not self.auto_question_chat_ids:
+            raise ValueError("Auto-questions require an explicit test-chat allowlist")
 
     @property
     def allowed_group_ids(self) -> frozenset[int]:
@@ -67,6 +102,8 @@ class Settings:
             strategy_ai_enabled=_enabled(os.environ.get("HJOPS_STRATEGY_AI_ENABLED", "false")),
             model=os.environ.get("HJOPS_MODEL", "gpt-6.2-sol"),
             ai_base_url=os.environ.get("HJOPS_AI_BASE_URL", "").strip(),
+            auto_questions_enabled=_enabled(os.environ.get("HJOPS_AUTO_QUESTIONS_ENABLED", "false")),
+            auto_question_chat_ids=_ids(os.environ.get("HJOPS_AUTO_QUESTION_CHAT_IDS", "")),
         )
 
 
@@ -120,7 +157,34 @@ class Store:
                 item_id INTEGER,
                 recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS auto_questions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id INTEGER NOT NULL REFERENCES work_items(id),
+                outgoing_id INTEGER NOT NULL UNIQUE REFERENCES outgoing(id),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                answered_update_id INTEGER UNIQUE,
+                answered_by_user_id INTEGER,
+                answer_text TEXT,
+                answered_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS auto_question_replies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                question_id INTEGER NOT NULL REFERENCES auto_questions(id),
+                update_id INTEGER NOT NULL UNIQUE,
+                sender_user_id INTEGER NOT NULL,
+                answer_text TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
             """
+        )
+        # Non-destructive migration of the existing pilot SQLite database.
+        outgoing_cols = {
+            row["name"] for row in self.conn.execute("PRAGMA table_info(outgoing)")
+        }
+        if "sent_message_id" not in outgoing_cols:
+            self.conn.execute("ALTER TABLE outgoing ADD COLUMN sent_message_id INTEGER")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_auto_questions_item ON auto_questions(item_id)"
         )
 
     def record_update(self, update_id: int) -> bool:
@@ -156,11 +220,75 @@ class Store:
         )
         return int(cursor.lastrowid)
 
-    def queue(self, key: str, chat_id: int, text: str, reply_to: int | None = None) -> None:
+    def queue(self, key: str, chat_id: int, text: str, reply_to: int | None = None) -> int:
         self.conn.execute(
             "INSERT OR IGNORE INTO outgoing(event_key,target_chat_id,reply_message_id,text) "
             "VALUES(?,?,?,?)", (key, chat_id, reply_to, text[:3800]),
         )
+        return int(self.conn.execute(
+            "SELECT id FROM outgoing WHERE event_key=?", (key,)
+        ).fetchone()[0])
+
+    def queue_auto_question(self, item_id: int, question: str, *, reply_to: int) -> bool:
+        """Reserve capacity before send, including unsent messages; always idempotent."""
+        item = self.get_item(item_id)
+        if item is None or item["source_type"] != "operations":
+            return False
+        count = self.conn.execute(
+            "SELECT COUNT(*) FROM auto_questions WHERE item_id=?", (item_id,)
+        ).fetchone()[0]
+        if count >= _QUESTION_LIMIT_PER_TASK:
+            return False
+        day_count = self.conn.execute(
+            "SELECT COUNT(*) FROM auto_questions WHERE created_at>=?",
+            (_moscow_day_start_utc(),),
+        ).fetchone()[0]
+        if day_count >= _QUESTION_LIMIT_PER_MOSCOW_DAY:
+            return False
+        outgoing_id = self.queue(
+            f"auto-clarify:{item_id}:{count + 1}", int(item["source_chat_id"]),
+            f"🤖 Hi, Jack Ops · задача #{item_id}: {question}", reply_to,
+        )
+        self.conn.execute(
+            "INSERT OR IGNORE INTO auto_questions(item_id,outgoing_id) VALUES(?,?)",
+            (item_id, outgoing_id),
+        )
+        self.conn.execute(
+            "INSERT INTO audit(event_type,item_id) VALUES('auto_question_queued',?)",
+            (item_id,),
+        )
+        return True
+
+    def find_question_by_reply(self, chat_id: int, message_id: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT q.id AS question_id,q.item_id,q.answered_at,o.text AS question_text,"
+            "w.summary AS item_summary, w.source_message_id "
+            "FROM auto_questions q JOIN outgoing o ON o.id=q.outgoing_id "
+            "JOIN work_items w ON w.id=q.item_id "
+            "WHERE o.target_chat_id=? AND o.sent_message_id=?",
+            (chat_id, message_id),
+        ).fetchone()
+
+    def record_answer(self, question_id: int, update_id: int, sender_id: int, text: str) -> bool:
+        new_reply = self.conn.execute(
+            "INSERT OR IGNORE INTO auto_question_replies"
+            "(question_id,update_id,sender_user_id,answer_text) VALUES(?,?,?,?)",
+            (question_id, update_id, sender_id, text[:2000]),
+        )
+        if not new_reply.rowcount:
+            return False
+        self.conn.execute(
+            "UPDATE auto_questions SET answered_update_id=?,answered_by_user_id=?,"
+            "answer_text=?,answered_at=CURRENT_TIMESTAMP "
+            "WHERE id=? AND answered_at IS NULL",
+            (update_id, sender_id, text[:2000], question_id),
+        )
+        self.conn.execute(
+            "INSERT INTO audit(event_type,actor_user_id,item_id) "
+            "SELECT 'auto_question_answered',?,item_id FROM auto_questions WHERE id=?",
+            (sender_id, question_id),
+        )
+        return True
 
     def get_item(self, item_id: int) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM work_items WHERE id=?", (item_id,)).fetchone()
@@ -209,11 +337,12 @@ class Store:
             "SELECT * FROM outgoing WHERE sent_at IS NULL ORDER BY id LIMIT 20"
         ).fetchall()
 
-    def sent(self, outgoing_id: int) -> None:
+    def sent(self, outgoing_id: int, message_id: int | None = None) -> None:
         with self.conn:
             self.conn.execute(
-                "UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP WHERE id=? AND sent_at IS NULL",
-                (outgoing_id,),
+                "UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP,sent_message_id=? "
+                "WHERE id=? AND sent_at IS NULL",
+                (message_id, outgoing_id),
             )
 
 
@@ -259,6 +388,15 @@ class OperationsAgent:
         )
         if not private_owner and chat_id not in self.settings.allowed_group_ids:
             return
+        if not private_owner and chat_id in self.settings.operations_chat_ids:
+            reply = message.get("reply_to_message")
+            if isinstance(reply, dict) and type(reply.get("message_id")) is int:
+                original_question = self.store.find_question_by_reply(
+                    chat_id, reply["message_id"]
+                )
+                if original_question is not None:
+                    self._staff_answer(update_id, sender_id, text, original_question, chat_id, message_id)
+                    return
         strategic = chat_id in self.settings.strategy_chat_ids
         source_type = "strategy" if strategic else (
             "dealer" if chat_id in self.settings.dealer_chat_ids else "operations"
@@ -278,9 +416,51 @@ class OperationsAgent:
             if private_owner:
                 self._owner_command(update_id, text)
             elif finding and finding.actionable and finding.summary:
-                self.store.create_item(
+                item_id = self.store.create_item(
                     update_id=update_id, chat_id=chat_id, message_id=message_id,
                     source_type=source_type, text=text, finding=finding,
+                )
+                if self._may_auto_question(chat_id):
+                    question = _safe_question(finding.clarification_question)
+                    if question:
+                        self.store.queue_auto_question(item_id, question, reply_to=message_id)
+
+    def _may_auto_question(self, chat_id: int) -> bool:
+        return (
+            self.settings.sending_enabled
+            and self.settings.auto_questions_enabled
+            and chat_id in self.settings.auto_question_chat_ids
+            and chat_id in self.settings.operations_chat_ids
+        )
+
+    def _staff_answer(
+        self, update_id: int, sender_id: int, answer: str,
+        question: sqlite3.Row, chat_id: int, message_id: int,
+    ) -> None:
+        second_question = ""
+        if self._may_auto_question(chat_id) and question["answered_at"] is None:
+            follow_up = getattr(self.analyzer, "follow_up", None)
+            if callable(follow_up):
+                try:
+                    second_question = _safe_question(follow_up(
+                        str(question["item_summary"]), str(question["question_text"]), answer,
+                    ))
+                except Exception as exc:
+                    log.warning("Follow-up analysis failed: %s", type(exc).__name__)
+        with self.store.conn:
+            if not self.store.record_update(update_id):
+                return
+            if not self.store.record_answer(int(question["question_id"]), update_id, sender_id, answer):
+                return
+            if self.settings.sending_enabled:
+                self.store.queue(
+                    f"auto-answer-owner:{update_id}", self.settings.owner_user_id,
+                    f"💬 Ответ сотрудника по задаче #{question['item_id']}: "
+                    f"{answer[:700]}\nОткрой /digest для списка задач.",
+                )
+            if second_question:
+                self.store.queue_auto_question(
+                    int(question["item_id"]), second_question, reply_to=message_id,
                 )
 
     def _owner_command(self, update_id: int, text: str) -> None:
@@ -297,6 +477,8 @@ class OperationsAgent:
                 "/done ID — отметить выполнение\n"
                 "/ask ID текст — отправить вопрос в исходный рабочий чат "
                 "(только для одобренных пунктов и при включённой отправке).\n"
+                "Автоуточнения — только в явно разрешённой тестовой группе, "
+                "до 2 на задачу и 10 в сутки по Москве.\n"
                 "Рейтинги, закупки и оплаты не изменяются."
             )
         elif command in {"/digest", "/status", "/tasks"}:
