@@ -184,6 +184,10 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(captured["base_url"], "https://api.example.test/v1")
         self.assertEqual(captured["api_key"], "test-only-secret")
 
+    def test_custom_api_rejects_missing_dedicated_key(self) -> None:
+        with self.assertRaisesRegex(ValueError, "HJOPS_AI_API_KEY"):
+            OpenAIAnalyzer(base_url="https://api.example.test/v1")
+
     def test_settings_accept_optional_compatible_api_url(self) -> None:
         with patch.dict(os.environ, {
             "HJOPS_OWNER_USER_ID": "101",
