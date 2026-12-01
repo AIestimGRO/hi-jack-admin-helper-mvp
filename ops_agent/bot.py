@@ -77,8 +77,11 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
                 "message_id": int(row["reply_message_id"]),
                 "allow_sending_without_reply": True,
             }
-        api.call("sendMessage", payload)
-        store.sent(int(row["id"]))
+        sent_result = api.call("sendMessage", payload)
+        message_id = (
+            sent_result.get("message_id") if isinstance(sent_result, dict) else None
+        )
+        store.sent(int(row["id"]), message_id if type(message_id) is int else None)
         count += 1
     return count
 
