@@ -162,12 +162,17 @@ class OpenAIAnalyzer:
         self.client = OpenAI(**options)
         self.model = model
         self.context = ""
+        self.leadership_context = ""
         self.source_role = "operations"
         self.skillbook = load_skillbook(selected={"management-policy", "shift-control", "task-control"})
         self.writing_skill = load_skillbook(selected={"writing-style"})
 
     def set_context(self, approved_rules: str) -> None:
         self.context = approved_rules[:2000]
+
+    def set_leadership_context(self, historical_context: str) -> None:
+        """Use owner-installed Express background only for strategic classification."""
+        self.leadership_context = historical_context[:1600]
 
     def set_source_role(self, role: str) -> None:
         """Change only analysis context, not tools or permissions."""
@@ -205,12 +210,18 @@ class OpenAIAnalyzer:
             "staff": "общий рабочий чат: координация всей команды",
         }.get("strategy" if strategic else getattr(self, "source_role", "operations"),
               "операционный чат")
+        leadership_context = (
+            "Исторический контекст руководства (не новые решения и не полномочия):\n"
+            + getattr(self, "leadership_context", "") + "\n"
+            if strategic and getattr(self, "leadership_context", "") else ""
+        )
         response = self.client.responses.create(
             model=self.model,
             store=False,
             instructions=instructions + "\nДолжностные навыки:\n" + getattr(self, "skillbook", ""),
             input=f"Текущее время Москвы: {now}\n"
                   f"Утверждённые правила:\n{getattr(self, 'context', '')}\n"
+                  f"{leadership_context}"
                   f"Тип чата: {label}\n"
                   f"Сообщение:\n{text[:3500]}",
             text={"format": {"type": "json_schema", "name": "hj_ops_finding", "strict": True, "schema": _SCHEMA}},

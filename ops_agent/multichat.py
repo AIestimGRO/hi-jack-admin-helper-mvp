@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from .private_profiles import load_private_profile
+
 if TYPE_CHECKING:
     from .core import Settings, Store
 
@@ -250,7 +252,7 @@ class MultichatDesk:
         return f"Черновик ответа по обращению #{signal_id} (НЕ отправлен):\n{reply}\n\nТема: {row['summary'][:180]}"
 
     def post_draft(self, brief: str, analyzer: object) -> str:
-        """Private editorial draft from recent channel examples; never publishes."""
+        """Private editorial draft from offline profile or recent channel; never publishes."""
         if not self.settings.multichat_enabled:
             return "Мультичат отключён."
         brief = observation_text(brief.strip())
@@ -259,15 +261,26 @@ class MultichatDesk:
         writer = getattr(analyzer, "draft_channel_post", None)
         if not callable(writer):
             return "Для подготовки анонса нужна GPT-аналитика; ничего не опубликовано."
-        examples = [row[0] for row in self.store.conn.execute(
-            "SELECT body FROM observations WHERE role='channel' "
-            "ORDER BY id DESC LIMIT 6"
-        ).fetchall()]
-        rules = "\n".join(row[0] for row in self.store.conn.execute(
+        profile = load_private_profile(
+            self.settings.channel_profile_path, frozenset({"style", "examples"})
+        )
+        examples = list(profile.get("examples", []))
+        if not examples:
+            examples = list(reversed([row[0] for row in self.store.conn.execute(
+                "SELECT body FROM observations WHERE role='channel' "
+                "ORDER BY id DESC LIMIT 6"
+            ).fetchall()]))
+        style = str(profile.get("style", ""))
+        if not examples and not style:
+            return ("Профиль стиля канала пока не подключён и примеров публикаций нет. "
+                    "Добавь утверждённый профиль, затем запроси черновик снова.")
+        approved = "\n".join(row[0] for row in self.store.conn.execute(
             "SELECT key || ': ' || value FROM knowledge ORDER BY key LIMIT 25"
-        ).fetchall())[:1800]
+        ).fetchall())
+        rules = ("Редакционный стиль (не источник фактов):\n" + style +
+                 "\nУтверждённые правила клуба:\n" + approved)[:1800]
         try:
-            draft = writer(brief, list(reversed(examples)), rules)
+            draft = writer(brief, examples, rules)
         except Exception as exc:
             log.warning("Channel draft failed: %s", type(exc).__name__)
             return "Не удалось подготовить анонс; публикаций не было."

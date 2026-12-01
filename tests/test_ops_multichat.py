@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 import unittest
+import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -77,21 +79,25 @@ class MultichatTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "ops.sqlite"
 
-    def make(self, *, enabled=True, sending=True, analyzer=None):
+    def make(self, *, enabled=True, sending=True, analyzer=None, strategy_analyzer=None,
+             channel_ids=frozenset({-1005}), channel_profile_path=None,
+             leadership_profile_path=None):
         settings = Settings(
             owner_user_id=101,
             operations_chat_ids=frozenset({-1001}),
             strategy_chat_ids=frozenset({-1002}),
             dealer_chat_ids=frozenset({-1003}),
             staff_chat_ids=frozenset({-1004}),
-            channel_chat_ids=frozenset({-1005}),
+            channel_chat_ids=channel_ids,
             comments_chat_ids=frozenset({-1006}),
             multichat_enabled=enabled,
             database_path=self.path, sending_enabled=sending, management_enabled=True,
-            writing_enabled=True,
+            writing_enabled=True, channel_profile_path=channel_profile_path,
+            leadership_profile_path=leadership_profile_path,
         )
         store = Store(self.path)
-        agent = OperationsAgent(settings, store, analyzer=analyzer or Analyzer())
+        agent = OperationsAgent(settings, store, analyzer=analyzer or Analyzer(),
+                                strategy_analyzer=strategy_analyzer)
         return settings, store, agent
 
     def test_six_roles_require_opt_in_and_disjoint_ids(self):
@@ -278,8 +284,64 @@ class MultichatTest(unittest.TestCase):
         self.assertIn("Анонс субботнего турнира", output["text"])
         self.assertFalse(any(row["target_chat_id"] == -1005 for row in store.pending_outgoing()))
 
+    def test_owner_drafts_from_offline_style_without_channel_subscription(self):
+        class CaptureWriter(Analyzer):
+            def __init__(self):
+                self.received = None
+
+            def draft_channel_post(self, brief, examples, rules):
+                self.received = (brief, examples, rules)
+                return "♠️ Анонс в фирменном стиле"
+
+        style_path = Path(self.temp.name) / "channel-profile.json"
+        style_path.write_text(json.dumps({
+            "style": "Тёплая ирония, короткие строки, фирменные символы",
+            "examples": ["♠️ Сегодня играем!", "🏁 Спасибо участникам!"],
+        }, ensure_ascii=False), encoding="utf-8")
+        os.chmod(style_path, 0o600)
+        writer = CaptureWriter()
+        settings, store, agent = self.make(analyzer=writer, channel_ids=frozenset(),
+                                            channel_profile_path=style_path)
+        self.assertIsNone(settings.source_role(-1005, "channel"))
+        agent.process(owner(10, "/postdraft Анонс турнира с согласованным временем"))
+        self.assertEqual(writer.received[1], ["♠️ Сегодня играем!", "🏁 Спасибо участникам!"])
+        self.assertIn("Тёплая ирония", writer.received[2])
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 0)
+        self.assertTrue(all(x["target_chat_id"] == 101 for x in store.pending_outgoing()))
+
+    def test_draft_fails_honestly_without_style_or_channel_observations(self):
+        _, store, agent = self.make(channel_ids=frozenset(),
+                                    channel_profile_path=Path(self.temp.name) / "missing.json")
+        agent.process(owner(11, "/postdraft Анонс субботнего турнира"))
+        text = store.pending_outgoing()[0]["text"]
+        self.assertIn("стиля", text)
+        self.assertNotIn("Черновик поста", text)
+
+    def test_leadership_profile_is_only_passed_to_strategy_analyzer(self):
+        class CaptureStrategy(Analyzer):
+            def __init__(self):
+                self.private_context = None
+
+            def set_leadership_context(self, text):
+                self.private_context = text
+
+        private_file = Path(self.temp.name) / "leadership.json"
+        private_file.write_text(json.dumps({
+            "context": "Исторический контекст Express: обсуждения не являются решениями",
+        }, ensure_ascii=False), encoding="utf-8")
+        os.chmod(private_file, 0o600)
+        strategy = CaptureStrategy()
+        _, store, agent = self.make(leadership_profile_path=private_file,
+                                    strategy_analyzer=strategy)
+        self.assertIn("обсуждения не являются решениями", strategy.private_context)
+        agent.process(group(3, -1002, 202, "Кажется стоит подумать о турнире"))
+        self.assertNotIn("Исторический контекст Express", str([dict(row) for row in
+            store.conn.execute("SELECT text FROM outgoing").fetchall()]))
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 1)
+
     def test_owner_channel_draft_button_asks_for_plain_text_brief(self):
         _, store, agent = self.make()
+        agent.process(channel(9, -1005, text="♠️ Анонс прошлого турнира"))
         agent.process(owner(1, "📰 Анонсы"))
         agent.process(owner(2, "Напиши пост о сегодняшнем турнире, без выдуманных условий"))
         output = store.conn.execute("SELECT text FROM outgoing "
@@ -409,6 +471,25 @@ class MultichatTest(unittest.TestCase):
         analyzer.set_source_role("staff")
         analyzer.analyze("Кто завтра выходит?", strategic=False)
         self.assertIn("общий рабочий", responses.kwargs["input"].lower())
+
+    def test_private_leadership_context_only_for_strategic_ai_requests(self):
+        class FakeResponses:
+            def create(self, **kwargs):
+                self.kwargs = kwargs
+                return type("Response", (), {"output_text":
+                    '{"actionable":false,"summary":"","kind":"general",'
+                    '"priority":"normal","clarification_question":"",'
+                    '"assignee":"","due_at_msk":""}'})()
+
+        fake = FakeResponses()
+        analyzer = OpenAIAnalyzer.__new__(OpenAIAnalyzer)
+        analyzer.client = type("Client", (), {"responses": fake})()
+        analyzer.model = "test-model"
+        analyzer.set_leadership_context("Частная заметка: никаких автоматических решений")
+        analyzer.analyze("Обсуждаем кандидата", strategic=True)
+        self.assertIn("никаких автоматических решений", fake.kwargs["input"])
+        analyzer.analyze("Вода закончилась", strategic=False)
+        self.assertNotIn("Частная заметка", fake.kwargs["input"])
 
     def test_openai_learning_proposes_evidenced_rules_without_actions(self):
         class FakeResponses:

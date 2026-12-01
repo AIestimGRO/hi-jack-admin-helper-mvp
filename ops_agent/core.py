@@ -23,6 +23,7 @@ from .writing import WritingDesk
 from .ui import OWNER_BUTTONS, OwnerComposer, board_markup, owner_menu, writing_markup
 from .releases import ReleaseDesk
 from .multichat import MultichatDesk, observation_text
+from .private_profiles import load_private_profile
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +84,8 @@ class Settings:
     routine_chat_ids: frozenset[int] = frozenset()
     writing_enabled: bool = False
     updates_enabled: bool = False
+    channel_profile_path: Path | None = None
+    leadership_profile_path: Path | None = None
 
     def __post_init__(self) -> None:
         if self.owner_user_id <= 0:
@@ -149,6 +152,10 @@ class Settings:
             routine_chat_ids=_ids(os.environ.get("HJOPS_ROUTINE_CHAT_IDS", "")),
             writing_enabled=_enabled(os.environ.get("HJOPS_WRITING_ENABLED", "false")),
             updates_enabled=_enabled(os.environ.get("HJOPS_UPDATES_ENABLED", "false")),
+            channel_profile_path=(Path(os.environ["HJOPS_CHANNEL_PROFILE_PATH"])
+                                  if os.environ.get("HJOPS_CHANNEL_PROFILE_PATH") else None),
+            leadership_profile_path=(Path(os.environ["HJOPS_LEADERSHIP_PROFILE_PATH"])
+                                     if os.environ.get("HJOPS_LEADERSHIP_PROFILE_PATH") else None),
         )
 
 
@@ -411,6 +418,12 @@ class OperationsAgent:
         self.releases = ReleaseDesk(settings, store)
         self.composer = OwnerComposer(store)
         self.multichat = MultichatDesk(settings, store)
+        leadership = load_private_profile(
+            settings.leadership_profile_path, frozenset({"context"})
+        )
+        set_leadership = getattr(self.strategy_analyzer, "set_leadership_context", None)
+        if leadership and callable(set_leadership):
+            set_leadership(str(leadership["context"]))
 
     def process(self, update: dict[str, Any]) -> None:
         """Process a single Telegram update; duplicate update IDs are ignored."""

@@ -155,6 +155,24 @@ operates exactly as before. Source roles are disjoint:
 | Club broadcast channel | `HJOPS_CHANNEL_IDS` | Read-only posts, edited posts and captions |
 | Linked discussion/comments | `HJOPS_COMMENTS_CHAT_IDS` | Read-only questions, complaints and ideas |
 
+**Owner's R1.3 installation choice (2026-12-01):** do not add the bot to the
+club channel and keep `HJOPS_CHANNEL_IDS=` empty. Connect its linked comments
+group separately. Channel editorial examples come from an owner-installed
+offline JSON file outside Git; optional strategy chat context is also private:
+
+| Setting | JSON format | Consumer |
+| --- | --- | --- |
+| `HJOPS_CHANNEL_PROFILE_PATH` | `{"style":"...","examples":["..."]}` | Owner-private `/postdraft` only |
+| `HJOPS_LEADERSHIP_PROFILE_PATH` | `{"context":"..."}` | Strategic GPT classifier only |
+
+Both files must be regular files outside the public source tree, readable by
+the service user with mode `0600`; wrong permissions, unsafe symlinks, invalid
+JSON and oversized files are ignored. Do not copy raw management history into
+Git. A missing style profile with no observed channel posts causes a clear
+private explanation rather than generic copywriting. Direct replies to the
+spoken name «Джек» in read-only groups remain **outside this release** until
+the owner explicitly approves changed response permissions.
+
 The new owner menu has **🌐 Источники**, **💬 Игроки**, **🧠 Обучение** and **📰 Анонсы**
 buttons beside the existing task/writing/update sections.
 
