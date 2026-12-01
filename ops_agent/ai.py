@@ -86,6 +86,9 @@ class OpenAIAnalyzer:
         base_url: str | None = None,
         api_key: str | None = None,
     ) -> None:
+        if base_url and not api_key:
+            # Never forward an unrelated OPENAI_API_KEY to a custom endpoint.
+            raise ValueError("Set HJOPS_AI_API_KEY when HJOPS_AI_BASE_URL is configured")
         try:
             from openai import OpenAI
         except ImportError as exc:
