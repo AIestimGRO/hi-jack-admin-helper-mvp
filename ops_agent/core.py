@@ -37,6 +37,7 @@ class Settings:
     ai_enabled: bool = False
     strategy_ai_enabled: bool = False
     model: str = "gpt-6.2-sol"
+    ai_base_url: str = ""
 
     def __post_init__(self) -> None:
         if self.owner_user_id <= 0:
@@ -65,6 +66,7 @@ class Settings:
             ai_enabled=_enabled(os.environ.get("HJOPS_AI_ENABLED", "false")),
             strategy_ai_enabled=_enabled(os.environ.get("HJOPS_STRATEGY_AI_ENABLED", "false")),
             model=os.environ.get("HJOPS_MODEL", "gpt-6.2-sol"),
+            ai_base_url=os.environ.get("HJOPS_AI_BASE_URL", "").strip(),
         )
 
 
