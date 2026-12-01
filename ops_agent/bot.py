@@ -177,9 +177,14 @@ def main() -> None:
     api = TelegramAPI(token)
     verify_bot_identity(api, os.environ.get("HJOPS_EXPECTED_BOT_USERNAME", ""))
     store = Store(settings.database_path)
-    analyzer = OpenAIAnalyzer(model=settings.model) if settings.ai_enabled else RuleAnalyzer()
+    ai_kwargs = {
+        "model": settings.model,
+        "base_url": settings.ai_base_url or None,
+        "api_key": os.environ.get("HJOPS_AI_API_KEY") or None,
+    }
+    analyzer = OpenAIAnalyzer(**ai_kwargs) if settings.ai_enabled else RuleAnalyzer()
     strategy_analyzer = (
-        OpenAIAnalyzer(model=settings.model)
+        OpenAIAnalyzer(**ai_kwargs)
         if settings.ai_enabled and settings.strategy_ai_enabled else RuleAnalyzer()
     )
     agent = OperationsAgent(settings, store, analyzer=analyzer, strategy_analyzer=strategy_analyzer)
