@@ -178,3 +178,45 @@ systemctl status hi-jack-ops-agent-test.service --no-pager
 Примечание: R1.3 содержит **только внутренние диалоги** в явном списке ID и
 предложения задач с подтверждением. Он не содержит автоматических ответов клиентам, публикаций,
 подтверждений оплат, изменений рейтинга, заказов или записи в JACKSIDE.
+
+## Разовое восстановление первой установки: ошибка `UMask=0077`
+
+**Факт 01.12.2026:** запрос релиза #2 `17dd95ead37c` завершился `failed` с
+`Candidate tests failed`; бот остался на `30f6e6e0320b` и продолжает работать.
+Проверка 146 тестов из Git-архива на VPS от `nobody` прошла успешно. Причина
+отказа — Git-worktree, который прежний worker создаёт с закрытыми для
+`nobody` правами из-за `UMask=0077` systemd-unit. Исправление worker
+содержится **только в новом коммите** и само себя через старую кнопку не
+установит без разового подготовительного действия.
+
+Не ослаблять защиту глобально и не менять права на живом репозитории, `/etc`
+или SQLite. На **этом изолированном VPS** допустим временный unit drop-in,
+дающий `UMask=0022` только процессу тестового updater. Его root-ключи и база
+не становятся публичными: база и backup создаются с явными режимами `0600`.
+Вся прочая защита unit (`PrivateTmp`, `ProtectSystem`, `NoNewPrivileges`) остаётся.
+
+После публикации исправленного коммита и перед повторным `/update`:
+
+```bash
+install -d -m 0755 /etc/systemd/system/hi-jack-ops-updater.service.d
+printf '[Service]\nUMask=0022\n' | install -m 0644 /dev/stdin \
+  /etc/systemd/system/hi-jack-ops-updater.service.d/99-hjops-release-bootstrap.conf
+systemctl daemon-reload
+systemctl show hi-jack-ops-updater.service -p UMask --no-pager
+```
+
+Сверить `UMask=0022`, затем **запросить новый релиз** кнопкой бота; прошлый
+`failed`-запрос #2 нельзя одобрить повторно. Проверить новый SHA, подтвердить
+установку, дождаться `succeeded` и сверить `git rev-parse --short=12 HEAD`.
+После проверки немедленно убрать **только созданный временный drop-in**:
+
+```bash
+unlink /etc/systemd/system/hi-jack-ops-updater.service.d/99-hjops-release-bootstrap.conf
+systemctl daemon-reload
+systemctl show hi-jack-ops-updater.service -p UMask --no-pager
+```
+
+Ожидается исходное `UMask=0077`; уже обновлённый worker теперь сам делает
+**только временную Git-копию** доступной для безопасных тестов `nobody`.
+Не пытаться повторять установку и не удалять временный drop-in, пока неизвестен
+результат нового запроса.

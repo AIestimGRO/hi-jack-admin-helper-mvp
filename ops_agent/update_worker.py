@@ -161,6 +161,11 @@ class RepoUpdater:
             path = Path(tmp) / "source"
             self._git("worktree", "add", "--detach", str(path), target)
             try:
+                if os.geteuid() == 0:
+                    # The unit's UMask=0077 makes the root-owned checkout 0700/0600.
+                    # Grant read/traverse permission ONLY to this disposable public
+                    # source tree; secrets and the live repo remain inaccessible.
+                    self._run(["chmod", "-R", "a+rX", str(path)])
                 self._run(
                     [self.python, "-m", "unittest", "discover", "-s", "tests",
                      "-p", "test_ops_*.py", "-q"],

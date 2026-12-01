@@ -229,6 +229,29 @@ class RepoUpdaterTest(unittest.TestCase):
         self.assertEqual(self.service.stopped, 0)
         self.assertEqual(git("rev-parse", "HEAD", cwd=self.repo), self.previous_sha)
 
+    def test_candidate_worktree_is_readable_to_test_runner_under_private_umask(self):
+        """systemd UMask=0077 must not prevent the unprivileged test run."""
+        target = self.new_version()
+        self.assertEqual(self.worker.check()[0], target)
+        original_run = self.worker._run
+
+        def verify_staging(argv, **kwargs):
+            if kwargs.get("sandbox_tests"):
+                staged = kwargs["cwd"]
+                self.assertEqual(staged.stat().st_mode & 0o005, 0o005)
+                self.assertEqual((staged / "tests").stat().st_mode & 0o005, 0o005)
+                self.assertEqual((staged / "tests" / "test_ops_probe.py").stat().st_mode & 0o004, 0o004)
+                return ""
+            return original_run(argv, **kwargs)
+
+        previous_umask = os.umask(0o077)
+        try:
+            with patch.object(self.worker, "_run", side_effect=verify_staging), \
+                    patch("ops_agent.update_worker.os.geteuid", return_value=0):
+                self.worker._stage_and_test(target)
+        finally:
+            os.umask(previous_umask)
+
     def test_restart_failure_rolls_back_running_code(self):
         target = self.new_version()
         self.service.health = [False, True]
