@@ -1,0 +1,153 @@
+"""Standalone Telegram poller for a *dedicated* Hi, Jack operations bot.
+
+Nothing is sent unless HJOPS_SENDING_ENABLED=true. No webhook or existing bot
+credentials are reused. The default executable mode is an offline demo.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import tempfile
+import time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from .ai import OpenAIAnalyzer, RuleAnalyzer
+from .core import OperationsAgent, Settings, Store
+
+
+class TelegramError(RuntimeError):
+    pass
+
+
+class TelegramAPI:
+    def __init__(self, token: str) -> None:
+        if not token:
+            raise ValueError("Set HJOPS_TELEGRAM_BOT_TOKEN for a dedicated ops bot")
+        self._base_url = f"https://api.telegram.org/bot{token}/"
+
+    def call(self, method: str, payload: dict) -> object:
+        request = Request(
+            self._base_url + method,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=40) as response:
+                decoded = json.load(response)
+        except (HTTPError, URLError, TimeoutError, ValueError) as exc:
+            # Never log the full request URL: it contains the bot token.
+            raise TelegramError("Telegram request failed: " + type(exc).__name__) from None
+        if not isinstance(decoded, dict) or not decoded.get("ok"):
+            raise TelegramError("Telegram returned an unsuccessful response")
+        return decoded.get("result")
+
+
+def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
+    if not settings.sending_enabled:
+        return 0
+    count = 0
+    for row in store.pending_outgoing():
+        target = int(row["target_chat_id"])
+        if target != settings.owner_user_id and target not in settings.operations_chat_ids:
+            # No message can ever leave for a strategic/dealer/unknown chat.
+            raise RuntimeError(f"Blocked outgoing message id={row['id']} outside allowlist")
+        payload: dict = {"chat_id": target, "text": row["text"]}
+        if row["reply_message_id"] is not None:
+            payload["reply_parameters"] = {
+                "message_id": int(row["reply_message_id"]),
+                "allow_sending_without_reply": True,
+            }
+        api.call("sendMessage", payload)
+        store.sent(int(row["id"]))
+        count += 1
+    return count
+
+
+def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: OperationsAgent) -> int:
+    result = api.call(
+        "getUpdates",
+        {
+            "offset": store.polling_offset(),
+            "timeout": 25,
+            "limit": 50,
+            "allowed_updates": ["message"],
+        },
+    )
+    if not isinstance(result, list):
+        raise TelegramError("Unexpected Telegram updates structure")
+    for update in result:
+        if not isinstance(update, dict) or type(update.get("update_id")) is not int:
+            continue
+        agent.process(update)
+        store.advance_offset(update["update_id"] + 1)
+    deliver_pending(api, settings, store)
+    return len(result)
+
+
+def run_demo() -> None:
+    with tempfile.TemporaryDirectory(prefix="hjops-demo-") as temp_dir:
+        settings = Settings(
+            owner_user_id=101,
+            operations_chat_ids=frozenset({-100101}),
+            strategy_chat_ids=frozenset({-100202}),
+            database_path=Path(temp_dir) / "demo.sqlite",
+        )
+        store = Store(settings.database_path)
+        agent = OperationsAgent(settings, store)
+        for update_id, chat_id, sender, text in [
+            (1, -100101, 202, "Нужно заказать воду — остатки почти закончились"),
+            (2, -100202, 303, "Утвердили расписание турниров на следующую неделю"),
+        ]:
+            agent.process({
+                "update_id": update_id,
+                "message": {
+                    "message_id": update_id,
+                    "date": 0,
+                    "chat": {"id": chat_id, "type": "supergroup"},
+                    "from": {"id": sender, "is_bot": False},
+                    "text": text,
+                },
+            })
+        print(store.digest())
+        print("\nДемо завершено: никаких сообщений в Telegram не отправлено.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Hi, Jack operations agent pilot")
+    parser.add_argument("--demo", action="store_true", help="Offline demonstration without credentials")
+    parser.add_argument("--once", action="store_true", help="Fetch one batch of Telegram updates")
+    parser.add_argument("--poll", action="store_true", help="Run continuously using long polling")
+    args = parser.parse_args()
+    if args.demo or not (args.once or args.poll):
+        run_demo()
+        return
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    settings = Settings.from_env()
+    token = os.environ.get("HJOPS_TELEGRAM_BOT_TOKEN", "")
+    api = TelegramAPI(token)
+    store = Store(settings.database_path)
+    analyzer = OpenAIAnalyzer(model=settings.model) if settings.ai_enabled else RuleAnalyzer()
+    strategy_analyzer = (
+        OpenAIAnalyzer(model=settings.model)
+        if settings.ai_enabled and settings.strategy_ai_enabled else RuleAnalyzer()
+    )
+    agent = OperationsAgent(settings, store, analyzer=analyzer, strategy_analyzer=strategy_analyzer)
+    if args.once:
+        poll_once(api, settings, store, agent)
+    else:
+        while True:
+            try:
+                poll_once(api, settings, store, agent)
+            except TelegramError:
+                logging.warning("Telegram request failed; retrying in 10 seconds")
+                time.sleep(10)
+
+
+if __name__ == "__main__":
+    main()
