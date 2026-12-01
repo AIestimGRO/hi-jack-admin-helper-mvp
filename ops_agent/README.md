@@ -54,6 +54,15 @@ python3 -m unittest discover -s tests -p test_ops_agent_pilot.py -v
    organization authorizes the chosen model and the message data it receives.
    The strategic chat uses offline rules unless separately enabled.
 
+   For a different provider that implements the OpenAI-compatible **Responses
+   API**, set `HJOPS_AI_BASE_URL`, `HJOPS_AI_API_KEY` and `HJOPS_MODEL` in the
+   root-only environment file. A provider must support `responses.create`,
+   `store=false` and strict `text.format` JSON Schema; mere Chat Completions
+   compatibility is not sufficient. Without these optional settings, the
+   existing OpenAI SDK configuration (`OPENAI_API_KEY`) is unchanged. Check the
+   chosen provider's availability and data-processing conditions before use.
+   Do not send live employee chats to an unapproved provider.
+
 ```bash
 python3 -m pip install openai   # only required for optional AI classification
 python3 -m ops_agent.bot --once
