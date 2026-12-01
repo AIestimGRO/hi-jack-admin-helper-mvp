@@ -1,5 +1,10 @@
 # Hi, Jack Club — operations-agent pilot (isolated)
 
+**Product scope and authoritative status:**
+[`docs/HI_JACK_OPS_PRODUCT_ROADMAP.md`](../docs/HI_JACK_OPS_PRODUCT_ROADMAP.md).
+Unlike this pilot guide, the roadmap distinguishes features tested in code
+from features actually deployed and accepted on the VPS.
+
 Status: **local/test pilot only**. This module is deliberately independent of the
 running Admin Helper, JACKSIDE Bot, `@HJCapp_bot`, rankings, tournament database,
 iiko, suppliers and payment accounts. Importing it changes no application routes
