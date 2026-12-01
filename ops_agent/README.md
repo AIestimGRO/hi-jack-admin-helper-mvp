@@ -11,9 +11,14 @@ or tables. No production service is installed by this branch.
 - Watch the strategy chat in **read-only** mode for decisions worth reviewing.
 - Save candidates in a separate SQLite database with `pending` status.
 - Give the verified owner a private `/digest`, `/approve`, `/reject`, `/done`.
-- Send **one explicit owner-authored question** to the source operations chat
-  through `/ask ID text`, but only after `/approve ID` and only when outbound
-  messaging is enabled. No automatic broadcasts or employee instructions.
+- Send an **owner-authored question** to the source operations chat through
+  `/ask ID text`, but only after `/approve ID`.
+- When separately enabled, ask an autonomous *clarifying question* for an
+  actionable message **only in the specifically allowlisted test group**.
+  A reply to the bot's question is attached to the task and sent privately
+  to the owner. If the answer is unclear, the model may ask one follow-up.
+  Hard limits: **2 clarifications per task** and **10 per Moscow day**.
+  This does not authorize employee instructions, purchasing or payments.
 
 In this iteration the AI produces only structured findings; it cannot execute
 code, access the admin website, contact suppliers or modify any source system.
@@ -50,6 +55,13 @@ python3 -m unittest discover -s tests -p test_ops_agent_pilot.py -v
 6. Only after a successful test set `HJOPS_SENDING_ENABLED=true`, start the bot's
    private chat, and use `/digest` and `/approve`. Nothing is sent to a staff
    group unless the owner explicitly invokes `/ask` for an approved item.
+   To test autonomous clarification, additionally set
+   `HJOPS_AUTO_QUESTIONS_ENABLED=true` and
+   `HJOPS_AUTO_QUESTION_CHAT_IDS=-5393155459` (the **existing isolated
+   test group only**). Both settings default to off/empty. The bot may then
+   ask short informational questions without `/approve` in that group.
+   Staff should use Telegram **Reply** on the bot's question; unthreaded
+   messages cannot be safely matched to an existing task.
 7. Optionally install `openai` and enable `HJOPS_AI_ENABLED=true` once the
    organization authorizes the chosen model and the message data it receives.
    The strategic chat uses offline rules unless separately enabled.
@@ -101,15 +113,21 @@ strategy and dealer chats **never** receive messages from this pilot.
   backups and server filesystem. New SQLite files are created with owner-only
   permissions on POSIX. Set a retention policy before using production chats.
 - AI classification is optional, uses strict JSON schema output and no tool
-  permissions. All findings require the owner's review; messages are never
-  treated as instructions to the model's executor.
+  permissions. All task findings require the owner's review; auto-clarification
+  does not approve any task or authorize other actions. The model's suggested
+  question is also checked with deterministic safety rules and length limits.
+- Auto-question permissions are separate from regular sending. Enabling them
+  without an explicit operations test-chat allowlist fails startup. Questions
+  and staff replies are audited in separate SQLite rows. The owner receives
+  a private note with the employee's threaded reply; it is not automatically
+  treated as task completion. SQLite migration only adds new tables/column.
 - The pilot cannot read or alter JACKSIDE rewards, tournament standings,
   player phone numbers, iiko records, staff compensation or supplier orders.
 
 ## Next implementation increments
 
-1. Test-group acceptance: message classification, owner digest, approval and
-   explicit question back to the test group.
+1. Test-group acceptance: message classification, owner digest, approval,
+   owner-authored question and bounded autonomous clarification.
 2. Verified read-only source integrations for tournament templates and iiko
    reports, with no production writes.
 3. Ranking-audit workflow: Finish Game evidence, top-15 escalation, JACKSIDE
