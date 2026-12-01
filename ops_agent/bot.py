@@ -103,6 +103,7 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
             continue
         agent.process(update)
         store.advance_offset(update["update_id"] + 1)
+    agent.manager.tick()
     deliver_pending(api, settings, store)
     return len(result)
 

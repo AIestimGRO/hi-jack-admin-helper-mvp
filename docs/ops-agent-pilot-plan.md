@@ -1,5 +1,10 @@
 # First pilot: Hi, Jack operations AI — implementation and acceptance plan
 
+> Historical R0 pilot document. For the current R1 release candidate, actual
+> deployment status, accepted permissions, and future R2/R3 integration scope,
+> see `docs/HI_JACK_OPS_PRODUCT_ROADMAP.md` and
+> `deploy/hi-jack-ops-r1-acceptance.md`.
+
 ## Existing infrastructure found
 
 `hi-jack-admin-helper-mvp` already contains Telegram notification scheduling,

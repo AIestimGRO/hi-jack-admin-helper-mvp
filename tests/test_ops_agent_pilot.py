@@ -167,7 +167,8 @@ class PilotTest(unittest.TestCase):
                 return type("Response", (), {
                     "output_text": '{"actionable":true,"summary":"Проверить поставку",'
                                    '"kind":"procurement","priority":"normal",'
-                                   '"clarification_question":"Кто проверит остатки?"}'
+                                   '"clarification_question":"Кто проверит остатки?",'
+                                   '"assignee":"","due_at_msk":""}'
                 })()
 
         client = type("Client", (), {"responses": FakeResponses()})()

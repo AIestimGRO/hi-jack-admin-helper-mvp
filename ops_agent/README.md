@@ -5,7 +5,7 @@
 Unlike this pilot guide, the roadmap distinguishes features tested in code
 from features actually deployed and accepted on the VPS.
 
-Status: **local/test pilot only**. This module is deliberately independent of the
+Status: **Hi, Jack Ops R1 release candidate, not yet deployed or accepted**. This module is deliberately independent of the
 running Admin Helper, JACKSIDE Bot, `@HJCapp_bot`, rankings, tournament database,
 iiko, suppliers and payment accounts. Importing it changes no application routes
 or tables. No production service is installed by this branch.
@@ -27,6 +27,28 @@ or tables. No production service is installed by this branch.
 
 In this iteration the AI produces only structured findings; it cannot execute
 code, access the admin website, contact suppliers or modify any source system.
+
+## R1 management capabilities (opt-in)
+
+`HJOPS_MANAGEMENT_ENABLED=true` adds a complete internal task-control layer:
+
+- Structured assignee and Moscow deadline extracted by GPT only when explicit
+  in the source message. Names not grounded in the source are discarded;
+  invalid or uncertain dates are not scheduled.
+- Task history and owner correction of assignee/deadline.
+- Staff completion *reports* that **never auto-approve or close** a task.
+- Private owner alert for high-priority items, an idempotent daily brief,
+  reminders for owner-approved tasks near their deadlines and private
+  escalation when overdue.
+- A versioned role/skills book (`ops_agent/skills/*/SKILL.md`) applied to AI
+  message extraction, plus owner-approved operational rules in SQLite.
+- Shift opening check in the explicitly permitted test chat, shift reports,
+  and owner escalation when opening has not been reported by 14:20 MSK.
+
+The manager can only message staff in `HJOPS_ROUTINE_CHAT_IDS`, which must be
+an explicitly configured subset of operations groups. In this pilot use only
+`-5393155459` (the established test group). There is no tool that pays a
+supplier, edits iiko, creates a tournament or imports a ranking.
 
 ## Offline validation (no tokens, no network)
 
@@ -80,6 +102,14 @@ python3 -m unittest discover -s tests -p test_ops_agent_pilot.py -v
    chosen provider's availability and data-processing conditions before use.
    Do not send live employee chats to an unapproved provider.
 
+8. For the **single R1 integrated acceptance run** (rather than separate
+   incremental installations), enable these additional non-secret settings:
+   `HJOPS_MANAGEMENT_ENABLED=true`,
+   `HJOPS_ROUTINE_CHAT_IDS=-5393155459`,
+   `HJOPS_AUTO_QUESTIONS_ENABLED=true`,
+   `HJOPS_AUTO_QUESTION_CHAT_IDS=-5393155459`.
+   Do not add real staff or strategic groups until explicitly approved.
+
 ```bash
 python3 -m pip install openai   # only required for optional AI classification
 python3 -m ops_agent.bot --once
@@ -103,6 +133,17 @@ The recommended separate VPS staging service is documented in
 | `/reject 12` | Reject pending candidate #12 |
 | `/done 12` | Mark approved candidate #12 complete |
 | `/ask 12 Когда доставка?` | Send a labelled reply to the original operations group, only after approval |
+| `/board` | List live tasks, assignees, Moscow deadlines and staff completion reports |
+| `/assign 12 Артём` | Assign or correct the task owner |
+| `/due 12 2026-12-03T18:00+03:00` | Set a precise deadline (Moscow ISO format) |
+| `/history 12` | Show recorded task history |
+| `/remember OPENING Клуб открывается в 14:00 по Москве` | Store an owner-approved operating rule |
+| `/knowledge` | List approved rules; `/knowledge OPENING` to retrieve one |
+
+Staff can use `/report 12 Стол готов` in the originating operations group to
+submit evidence for review; this **does not** close the task. Employees can
+use `/shift open ...` and `/shift close ...` to record shift preparation and
+closure. Only the verified owner can approve and finalize tasks.
 
 Commands issued by other users, or from groups, cannot approve actions. The
 strategy and dealer chats **never** receive messages from this pilot.
@@ -128,14 +169,15 @@ strategy and dealer chats **never** receive messages from this pilot.
   treated as task completion. SQLite migration only adds new tables/column.
 - The pilot cannot read or alter JACKSIDE rewards, tournament standings,
   player phone numbers, iiko records, staff compensation or supplier orders.
+- The R1 migration adds only new SQLite tables; existing work_items, review
+  statuses and outgoing queue are preserved. Test backup/restore before the
+  single integrated staging deployment.
 
-## Next implementation increments
+## Next full releases
 
-1. Test-group acceptance: message classification, owner digest, approval,
-   owner-authored question and bounded autonomous clarification.
-2. Verified read-only source integrations for tournament templates and iiko
-   reports, with no production writes.
-3. Ranking-audit workflow: Finish Game evidence, top-15 escalation, JACKSIDE
-   redeemed reward-code reconciliation and before/after import diff.
-4. Only then add restricted tournament-creation and supplier-order tools,
-   each protected by explicit permissions, audit logs and human approval rules.
+1. **R1 — Operational manager:** task lifecycle, memory, checks, reminders,
+   reports and autonomous clarification; integrated acceptance in test chat.
+2. **R2 — Digital operations:** iiko inventory, supplier-order workflows,
+   tournament creation in test/limited admin access with approvals.
+3. **R3 — Ranking/JACKSIDE/finance:** guarded iiko export→audits→Excel→import,
+   redemption reconciliation and evidence-backed financial reports.

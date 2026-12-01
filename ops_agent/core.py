@@ -17,6 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .ai import Analyzer, Finding, RuleAnalyzer
+from .manager import Manager
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +70,8 @@ class Settings:
     ai_base_url: str = ""
     auto_questions_enabled: bool = False
     auto_question_chat_ids: frozenset[int] = frozenset()
+    management_enabled: bool = False
+    routine_chat_ids: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         if self.owner_user_id <= 0:
@@ -84,6 +87,8 @@ class Settings:
             raise ValueError("Auto-question chat IDs must be a subset of operations chat IDs")
         if self.auto_questions_enabled and not self.auto_question_chat_ids:
             raise ValueError("Auto-questions require an explicit test-chat allowlist")
+        if not self.routine_chat_ids <= self.operations_chat_ids:
+            raise ValueError("Routine chat IDs must be a subset of operations chat IDs")
 
     @property
     def allowed_group_ids(self) -> frozenset[int]:
@@ -104,6 +109,8 @@ class Settings:
             ai_base_url=os.environ.get("HJOPS_AI_BASE_URL", "").strip(),
             auto_questions_enabled=_enabled(os.environ.get("HJOPS_AUTO_QUESTIONS_ENABLED", "false")),
             auto_question_chat_ids=_ids(os.environ.get("HJOPS_AUTO_QUESTION_CHAT_IDS", "")),
+            management_enabled=_enabled(os.environ.get("HJOPS_MANAGEMENT_ENABLED", "false")),
+            routine_chat_ids=_ids(os.environ.get("HJOPS_ROUTINE_CHAT_IDS", "")),
         )
 
 
@@ -355,6 +362,7 @@ class OperationsAgent:
         self.store = store
         self.analyzer = analyzer or RuleAnalyzer()
         self.strategy_analyzer = strategy_analyzer or RuleAnalyzer()
+        self.manager = Manager(settings, store)
 
     def process(self, update: dict[str, Any]) -> None:
         """Process a single Telegram update; duplicate update IDs are ignored."""
@@ -389,6 +397,14 @@ class OperationsAgent:
         if not private_owner and chat_id not in self.settings.allowed_group_ids:
             return
         if not private_owner and chat_id in self.settings.operations_chat_ids:
+            word = text.strip().split(maxsplit=2)
+            command = word[0].split("@", 1)[0].lower()
+            if command in {"/report", "/shift"}:
+                with self.store.conn:
+                    if self.store.record_update(update_id):
+                        self.manager.staff_command(command, word, update_id, chat_id, sender_id)
+                return
+        if not private_owner and chat_id in self.settings.operations_chat_ids:
             reply = message.get("reply_to_message")
             if isinstance(reply, dict) and type(reply.get("message_id")) is int:
                 original_question = self.store.find_question_by_reply(
@@ -405,6 +421,10 @@ class OperationsAgent:
         if not private_owner:
             analyzer = self.strategy_analyzer if strategic else self.analyzer
             try:
+                if self.settings.management_enabled:
+                    set_context = getattr(analyzer, "set_context", None)
+                    if callable(set_context):
+                        set_context(self.manager.knowledge_context())
                 finding = analyzer.analyze(text, strategic=strategic)
             except Exception as exc:
                 # Never turn AI failures into permissions to act.
@@ -420,6 +440,7 @@ class OperationsAgent:
                     update_id=update_id, chat_id=chat_id, message_id=message_id,
                     source_type=source_type, text=text, finding=finding,
                 )
+                self.manager.capture(item_id, finding, text)
                 if self._may_auto_question(chat_id):
                     question = _safe_question(finding.clarification_question)
                     if question:
@@ -438,6 +459,7 @@ class OperationsAgent:
         question: sqlite3.Row, chat_id: int, message_id: int,
     ) -> None:
         second_question = ""
+        extracted_facts: dict[str, object] = {}
         if self._may_auto_question(chat_id) and question["answered_at"] is None:
             follow_up = getattr(self.analyzer, "follow_up", None)
             if callable(follow_up):
@@ -447,11 +469,20 @@ class OperationsAgent:
                     ))
                 except Exception as exc:
                     log.warning("Follow-up analysis failed: %s", type(exc).__name__)
+        if self.settings.management_enabled:
+            extractor = getattr(self.analyzer, "extract_reply", None)
+            if callable(extractor):
+                try:
+                    extracted_facts = extractor(str(question["item_summary"]), answer)
+                except Exception as exc:
+                    log.warning("Staff reply analysis failed: %s", type(exc).__name__)
         with self.store.conn:
             if not self.store.record_update(update_id):
                 return
             if not self.store.record_answer(int(question["question_id"]), update_id, sender_id, answer):
                 return
+            if self.settings.management_enabled:
+                self.manager.note_answer(int(question["item_id"]), sender_id, answer, extracted_facts)
             if self.settings.sending_enabled:
                 self.store.queue(
                     f"auto-answer-owner:{update_id}", self.settings.owner_user_id,
@@ -472,6 +503,11 @@ class OperationsAgent:
             answer = (
                 "Hi, Jack Ops (пилот).\n"
                 "/digest — сводка и задачи\n"
+                "/board — задачи с исполнителями и сроками\n"
+                "/assign ID имя, /due ID ISO — ответственный и срок\n"
+                "/history ID — история поручения\n"
+                "/remember КЛЮЧ текст, /knowledge — память клуба\n"
+                "Сотрудникам: /report ID результат, /shift open|close отчёт\n"
                 "/approve ID — подтвердить пункт\n"
                 "/reject ID — отклонить\n"
                 "/done ID — отметить выполнение\n"
@@ -481,8 +517,10 @@ class OperationsAgent:
                 "до 2 на задачу и 10 в сутки по Москве.\n"
                 "Рейтинги, закупки и оплаты не изменяются."
             )
-        elif command in {"/digest", "/status", "/tasks"}:
+        elif command in {"/digest", "/status"}:
             answer = self.store.digest()
+        elif command in {"/board", "/tasks", "/assign", "/due", "/history", "/remember", "/knowledge"}:
+            answer = self.manager.owner_command(command, parts, update_id) or "Неизвестная команда. /help"
         elif command in {"/approve", "/reject", "/done", "/ask"}:
             answer = self._owner_action(command, parts, update_id)
         if self.settings.sending_enabled:
