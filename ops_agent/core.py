@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from .ai import Analyzer, Finding, RuleAnalyzer
 from .manager import Manager
+from .writing import WritingDesk
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ class Settings:
     auto_question_chat_ids: frozenset[int] = frozenset()
     management_enabled: bool = False
     routine_chat_ids: frozenset[int] = frozenset()
+    writing_enabled: bool = False
 
     def __post_init__(self) -> None:
         if self.owner_user_id <= 0:
@@ -111,6 +113,7 @@ class Settings:
             auto_question_chat_ids=_ids(os.environ.get("HJOPS_AUTO_QUESTION_CHAT_IDS", "")),
             management_enabled=_enabled(os.environ.get("HJOPS_MANAGEMENT_ENABLED", "false")),
             routine_chat_ids=_ids(os.environ.get("HJOPS_ROUTINE_CHAT_IDS", "")),
+            writing_enabled=_enabled(os.environ.get("HJOPS_WRITING_ENABLED", "false")),
         )
 
 
@@ -363,6 +366,7 @@ class OperationsAgent:
         self.analyzer = analyzer or RuleAnalyzer()
         self.strategy_analyzer = strategy_analyzer or RuleAnalyzer()
         self.manager = Manager(settings, store)
+        self.writing = WritingDesk(settings, store, self.analyzer)
 
     def process(self, update: dict[str, Any]) -> None:
         """Process a single Telegram update; duplicate update IDs are ignored."""
@@ -507,6 +511,11 @@ class OperationsAgent:
                 "/assign ID имя, /due ID ISO — ответственный и срок\n"
                 "/history ID — история поручения\n"
                 "/remember КЛЮЧ текст, /knowledge — память клуба\n"
+                "/style_add ТЕКСТ — сохранить твой пример письма\n"
+                "/style_rule ПРАВИЛО, /style_list, /style_forget ID — стиль\n"
+                "/letter ЗАДАЧА — создать черновик письма\n"
+                "/letter_show ID, /letter_edit ID ТЕКСТ — показать, исправить и обучить\n"
+                "/letter_forget ID — удалить черновик и связанную правку\n"
                 "Сотрудникам: /report ID результат, /shift open|close отчёт\n"
                 "/approve ID — подтвердить пункт\n"
                 "/reject ID — отклонить\n"
@@ -521,6 +530,11 @@ class OperationsAgent:
             answer = self.store.digest()
         elif command in {"/board", "/tasks", "/assign", "/due", "/history", "/remember", "/knowledge"}:
             answer = self.manager.owner_command(command, parts, update_id) or "Неизвестная команда. /help"
+        elif command in {
+            "/style_add", "/style_rule", "/style_list", "/style_forget",
+            "/letter", "/letter_show", "/letter_edit", "/letter_forget",
+        }:
+            answer = self.writing.owner_command(command, text, update_id)
         elif command in {"/approve", "/reject", "/done", "/ask"}:
             answer = self._owner_action(command, parts, update_id)
         if self.settings.sending_enabled:

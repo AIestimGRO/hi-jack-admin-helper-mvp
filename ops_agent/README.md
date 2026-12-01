@@ -5,7 +5,7 @@
 Unlike this pilot guide, the roadmap distinguishes features tested in code
 from features actually deployed and accepted on the VPS.
 
-Status: **Hi, Jack Ops R1 release candidate, not yet deployed or accepted**. This module is deliberately independent of the
+Status: **Hi, Jack Ops R1 + R1.1 writing-desk release candidate, not yet deployed or accepted**. This module is deliberately independent of the
 running Admin Helper, JACKSIDE Bot, `@HJCapp_bot`, rankings, tournament database,
 iiko, suppliers and payment accounts. Importing it changes no application routes
 or tables. No production service is installed by this branch.
@@ -50,11 +50,47 @@ an explicitly configured subset of operations groups. In this pilot use only
 `-5393155459` (the established test group). There is no tool that pays a
 supplier, edits iiko, creates a tournament or imports a ranking.
 
+## R1.1 — owner's private correspondence style
+
+`HJOPS_WRITING_ENABLED=true` adds a **private writing desk** to the same
+dedicated bot; it is disabled by default and requires `HJOPS_AI_ENABLED=true`
+for GPT-generated drafts. There is no access to email or recipient messaging.
+
+1. In your **private conversation with `@HJackAI_bot`**, paste a genuine
+   Hi, Jack Club message or letter you wrote:
+   `/style_add Артём, привет! Давай сегодня проверим остатки ...`.
+2. Optionally add an explicit preference:
+   `/style_rule Не используй канцелярит; пиши коротко и по делу.`
+3. Request an original draft:
+   `/letter Напиши Илье письмо о проверке напитков к завтрашнему турниру`.
+4. If you change the draft, paste your **complete corrected version**:
+   `/letter_edit 1 Илья, привет! Проверь, пожалуйста, ...`.
+   This explicit correction saves both a revision and a new style example.
+   Future drafts use up to six recent owner-approved examples and ten rules.
+5. `/letter_show 1` reopens a draft. `/style_list` shows example/rule IDs;
+   `/style_forget 1` deletes an example, `/style_forget r1` deletes a rule.
+   `/letter_forget 1` deletes a draft, its versions and any style example
+   learned from its correction.
+
+This is **example-based adaptation**, not model fine-tuning. The system never
+automatically harvests employee or strategic chats, impersonates the owner, or
+sends a generated letter to its recipient. The owner copies an approved draft
+to the intended channel himself. Model calls use `store=False` and never
+receive unrelated club task memory in the style prompt.
+
+The examples and revisions are stored in the separate ops SQLite on the VPS;
+protect it and its backups. Deleting a record removes it from future prompts,
+but historical backup files retain their copies until their own retention
+period expires. **Do not import confidential employer correspondence into the
+club's bot database.** Work correspondence should have a distinct, approved
+deployment and access boundary if added later.
+
 ## Offline validation (no tokens, no network)
 
 ```bash
 python3 -m ops_agent.bot --demo
 python3 -m unittest discover -s tests -p test_ops_agent_pilot.py -v
+python3 -m unittest discover -s tests -p 'test_ops_*.py' -v
 ```
 
 ## Test-chat rollout
@@ -139,6 +175,13 @@ The recommended separate VPS staging service is documented in
 | `/history 12` | Show recorded task history |
 | `/remember OPENING Клуб открывается в 14:00 по Москве` | Store an owner-approved operating rule |
 | `/knowledge` | List approved rules; `/knowledge OPENING` to retrieve one |
+| `/style_add текст` | Store an actual owner-authored club letter or message as a style example |
+| `/style_rule правило` | Add a short owner-approved stylistic preference |
+| `/style_list`, `/style_forget ID` | Inspect counts/IDs or delete a sample/rule (`rID`) |
+| `/letter цель` | Generate a private, unsent draft using approved examples |
+| `/letter_show ID` | Read a stored draft |
+| `/letter_edit ID полный исправленный текст` | Save an owner revision and learn from it |
+| `/letter_forget ID` | Delete a draft, its versions and derived training sample |
 
 Staff can use `/report 12 Стол готов` in the originating operations group to
 submit evidence for review; this **does not** close the task. Employees can
@@ -172,11 +215,16 @@ strategy and dealer chats **never** receive messages from this pilot.
 - The R1 migration adds only new SQLite tables; existing work_items, review
   statuses and outgoing queue are preserved. Test backup/restore before the
   single integrated staging deployment.
+- The R1.1 writing migration adds separate tables only, retaining the source
+  update ID for audit and owner-only corrections. It does not expose a tool for
+  delivery, cannot read employee chat history as examples, and is off unless
+  `HJOPS_WRITING_ENABLED=true`.
 
 ## Next full releases
 
-1. **R1 — Operational manager:** task lifecycle, memory, checks, reminders,
-   reports and autonomous clarification; integrated acceptance in test chat.
+1. **R1 + R1.1 — Operational manager and correspondence:** task lifecycle,
+   memory, checks, reminders, reports, autonomous clarification and owner-only
+   style-aware drafts; integrated acceptance in test chat and owner DM.
 2. **R2 — Digital operations:** iiko inventory, supplier-order workflows,
    tournament creation in test/limited admin access with approvals.
 3. **R3 — Ranking/JACKSIDE/finance:** guarded iiko export→audits→Excel→import,

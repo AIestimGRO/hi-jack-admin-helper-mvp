@@ -9,11 +9,13 @@ from __future__ import annotations
 from pathlib import Path
 
 
-def load_skillbook() -> str:
+def load_skillbook(*, selected: set[str] | frozenset[str] | None = None) -> str:
     root = Path(__file__).with_name("skills")
     documents: list[str] = []
     for path in sorted(root.glob("*/SKILL.md")):
         if path.is_symlink() or not path.is_file():
+            continue
+        if selected is not None and path.parent.name not in selected:
             continue
         content = path.read_text(encoding="utf-8")
         if content.startswith("---\n"):
