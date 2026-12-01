@@ -79,4 +79,20 @@
 - [x] Exercise full `python3 -m unittest discover -s tests -p 'test_ops_*.py' -v` and `python3 -m ops_agent.bot --demo`.
 - [x] Run migration on a SQLite copy and check integrity/legacy rows.
 - [x] Record local-only verification and explicit VPS manual acceptance steps; one update and rollback, no secrets.
-- [ ] Review diff/status and commit/push to the existing feature branch; if blocked, report exact limitation instead of claiming deployed.
+- [x] Review diff/status and commit/push to the existing feature branch; if blocked, report exact limitation instead of claiming deployed.
+
+## Release ledger — 2026-12-01
+
+- **В GitHub:** `a9da622a16d551d1b33455ddfbfe3fdb77cfdb9f`,
+  дерево `75586f8c10e208b2cea7d4d3a5f89382d8617258` — точная проверенная
+  копия локального релизного дерева. Терминальный push не имел учётных данных;
+  загрузка выполнена через подключённый GitHub-интерфейс с проверкой SHA.
+- **Тесты:** `114 tests, OK` для `test_ops_*.py`; офлайн-демо,
+  `compileall`, `git diff --check` — OK. Красные тесты были наблюдены до
+  реализации новых функций.
+- **Весь монорепозиторий:** `unittest discover -p '*.py'` — импортные ошибки
+  из-за отсутствующих `pytest`, `jinja2`, `itsdangerous` в локальной среде;
+  изменения касаются только изолированного `ops_agent` и документации.
+- **На VPS:** R1.3 ещё **НЕ установлен** и реальные ID рабочих чатов не
+  подключены; требуется единое `/update` через текущий updater и приёмка по
+  `deploy/hi-jack-ops-r13-multichat.md`.
