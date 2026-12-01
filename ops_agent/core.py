@@ -6,6 +6,7 @@ Only the verified owner can approve work items and request a group reply.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -19,6 +20,8 @@ from zoneinfo import ZoneInfo
 from .ai import Analyzer, Finding, RuleAnalyzer
 from .manager import Manager
 from .writing import WritingDesk
+from .ui import OWNER_BUTTONS, OwnerComposer, board_markup, owner_menu, writing_markup
+from .releases import ReleaseDesk
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +77,7 @@ class Settings:
     management_enabled: bool = False
     routine_chat_ids: frozenset[int] = frozenset()
     writing_enabled: bool = False
+    updates_enabled: bool = False
 
     def __post_init__(self) -> None:
         if self.owner_user_id <= 0:
@@ -114,6 +118,7 @@ class Settings:
             management_enabled=_enabled(os.environ.get("HJOPS_MANAGEMENT_ENABLED", "false")),
             routine_chat_ids=_ids(os.environ.get("HJOPS_ROUTINE_CHAT_IDS", "")),
             writing_enabled=_enabled(os.environ.get("HJOPS_WRITING_ENABLED", "false")),
+            updates_enabled=_enabled(os.environ.get("HJOPS_UPDATES_ENABLED", "false")),
         )
 
 
@@ -193,6 +198,8 @@ class Store:
         }
         if "sent_message_id" not in outgoing_cols:
             self.conn.execute("ALTER TABLE outgoing ADD COLUMN sent_message_id INTEGER")
+        if "reply_markup_json" not in outgoing_cols:
+            self.conn.execute("ALTER TABLE outgoing ADD COLUMN reply_markup_json TEXT")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_auto_questions_item ON auto_questions(item_id)"
         )
@@ -230,10 +237,14 @@ class Store:
         )
         return int(cursor.lastrowid)
 
-    def queue(self, key: str, chat_id: int, text: str, reply_to: int | None = None) -> int:
+    def queue(self, key: str, chat_id: int, text: str, reply_to: int | None = None,
+              *, markup: dict | None = None) -> int:
         self.conn.execute(
-            "INSERT OR IGNORE INTO outgoing(event_key,target_chat_id,reply_message_id,text) "
-            "VALUES(?,?,?,?)", (key, chat_id, reply_to, text[:3800]),
+            "INSERT OR IGNORE INTO outgoing"
+            "(event_key,target_chat_id,reply_message_id,text,reply_markup_json) "
+            "VALUES(?,?,?,?,?)",
+            (key, chat_id, reply_to, text[:3800],
+             json.dumps(markup, ensure_ascii=False) if markup else None),
         )
         return int(self.conn.execute(
             "SELECT id FROM outgoing WHERE event_key=?", (key,)
@@ -367,11 +378,16 @@ class OperationsAgent:
         self.strategy_analyzer = strategy_analyzer or RuleAnalyzer()
         self.manager = Manager(settings, store)
         self.writing = WritingDesk(settings, store, self.analyzer)
+        self.releases = ReleaseDesk(settings, store)
+        self.composer = OwnerComposer(store)
 
     def process(self, update: dict[str, Any]) -> None:
         """Process a single Telegram update; duplicate update IDs are ignored."""
         update_id = update.get("update_id")
         if type(update_id) is not int:
+            return
+        if isinstance(update.get("callback_query"), dict):
+            self._process_callback(update_id, update["callback_query"])
             return
         message = update.get("message")
         if not isinstance(message, dict):
@@ -450,6 +466,52 @@ class OperationsAgent:
                     if question:
                         self.store.queue_auto_question(item_id, question, reply_to=message_id)
 
+    def _process_callback(self, update_id: int, callback: dict[str, Any]) -> None:
+        """Never act on an inline callback without independently checking its sender."""
+        source = callback.get("from") or {}
+        message = callback.get("message") or {}
+        chat = message.get("chat") or {}
+        if not isinstance(source, dict) or not isinstance(chat, dict):
+            return
+        owner = self.settings.owner_user_id
+        if (source.get("id") != owner or chat.get("id") != owner
+                or chat.get("type") != "private" or source.get("is_bot")):
+            return
+        data = callback.get("data")
+        if not isinstance(data, str):
+            return
+        found = re.fullmatch(r"hj:(approve|reject|done|history):([1-9][0-9]{0,8})", data)
+        with self.store.conn:
+            if not self.store.record_update(update_id):
+                return
+            release_click = re.fullmatch(
+                r"hj:release:(confirm|cancel):([1-9][0-9]{0,8})", data
+            )
+            compose_click = re.fullmatch(r"hj:compose:(letter|sample|rule|list)", data)
+            if compose_click is not None:
+                mode = compose_click.group(1)
+                if mode == "list":
+                    answer = self.writing.owner_command("/style_list", "/style_list", update_id)
+                else:
+                    answer = self.composer.begin(owner, mode)
+            elif release_click is not None:
+                answer = self.releases.decide(
+                    release_click.group(1), int(release_click.group(2))
+                )
+            elif found is None:
+                answer = "Кнопка устарела или неизвестна. /menu"
+            else:
+                command, number = found.group(1), found.group(2)
+                if command == "history":
+                    answer = self.manager.owner_command(
+                        "/history", ["/history", number], update_id
+                    ) or "История недоступна."
+                else:
+                    answer = self._owner_action("/" + command,
+                                                ["/" + command, number], update_id)
+            if self.settings.sending_enabled:
+                self.store.queue(f"owner-callback:{update_id}", owner, answer)
+
     def _may_auto_question(self, chat_id: int) -> bool:
         return (
             self.settings.sending_enabled
@@ -499,11 +561,14 @@ class OperationsAgent:
                 )
 
     def _owner_command(self, update_id: int, text: str) -> None:
+        text = self.composer.consume(self.settings.owner_user_id, text.strip()) or text
+        text = OWNER_BUTTONS.get(text.strip(), text)
         parts = text.strip().split(maxsplit=2)
         command = parts[0].split("@", 1)[0].lower()
         owner_id = self.settings.owner_user_id
         answer = "Неизвестная команда. /help"
-        if command in {"/start", "/help"}:
+        markup: dict | None = None
+        if command in {"/start", "/help", "/menu"}:
             answer = (
                 "Hi, Jack Ops (пилот).\n"
                 "/digest — сводка и задачи\n"
@@ -516,6 +581,7 @@ class OperationsAgent:
                 "/letter ЗАДАЧА — создать черновик письма\n"
                 "/letter_show ID, /letter_edit ID ТЕКСТ — показать, исправить и обучить\n"
                 "/letter_forget ID — удалить черновик и связанную правку\n"
+                "/update — проверить новый релиз, /update_status — состояние обновления\n"
                 "Сотрудникам: /report ID результат, /shift open|close отчёт\n"
                 "/approve ID — подтвердить пункт\n"
                 "/reject ID — отклонить\n"
@@ -526,10 +592,26 @@ class OperationsAgent:
                 "до 2 на задачу и 10 в сутки по Москве.\n"
                 "Рейтинги, закупки и оплаты не изменяются."
             )
+            markup = owner_menu()
         elif command in {"/digest", "/status"}:
             answer = self.store.digest()
         elif command in {"/board", "/tasks", "/assign", "/due", "/history", "/remember", "/knowledge"}:
             answer = self.manager.owner_command(command, parts, update_id) or "Неизвестная команда. /help"
+            if command in {"/board", "/tasks"}:
+                markup = board_markup(self.store)
+        elif command == "/writing_menu":
+            answer = (
+                "✉️ Редактор писем\n"
+                "Напиши /style_add ТВОЙ ТЕКСТ, чтобы запомнить свой стиль.\n"
+                "/style_list — список образцов и правил.\n"
+                "/letter КОМУ И О ЧЁМ — получить черновик.\n"
+                "/letter_edit ID ПОЛНЫЙ ТЕКСТ — исправить и обучить."
+            )
+            markup = writing_markup()
+        elif command == "/update":
+            answer = self.releases.request(update_id)
+        elif command == "/update_status":
+            answer = self.releases.status()
         elif command in {
             "/style_add", "/style_rule", "/style_list", "/style_forget",
             "/letter", "/letter_show", "/letter_edit", "/letter_forget",
@@ -538,7 +620,7 @@ class OperationsAgent:
         elif command in {"/approve", "/reject", "/done", "/ask"}:
             answer = self._owner_action(command, parts, update_id)
         if self.settings.sending_enabled:
-            self.store.queue(f"owner-response:{update_id}", owner_id, answer)
+            self.store.queue(f"owner-response:{update_id}", owner_id, answer, markup=markup)
 
     def _owner_action(self, command: str, parts: list[str], update_id: int) -> str:
         if len(parts) < 2 or not parts[1].isdigit():

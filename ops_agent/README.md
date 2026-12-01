@@ -5,7 +5,7 @@
 Unlike this pilot guide, the roadmap distinguishes features tested in code
 from features actually deployed and accepted on the VPS.
 
-Status: **Hi, Jack Ops R1 + R1.1 writing-desk release candidate, not yet deployed or accepted**. This module is deliberately independent of the
+Status: **Hi, Jack Ops R1 + R1.1 + R1.2 (Telegram UI and safe updater) release candidate, not yet deployed or accepted**. This module is deliberately independent of the
 running Admin Helper, JACKSIDE Bot, `@HJCapp_bot`, rankings, tournament database,
 iiko, suppliers and payment accounts. Importing it changes no application routes
 or tables. No production service is installed by this branch.
@@ -25,8 +25,10 @@ or tables. No production service is installed by this branch.
   Hard limits: **2 clarifications per task** and **10 per Moscow day**.
   This does not authorize employee instructions, purchasing or payments.
 
-In this iteration the AI produces only structured findings; it cannot execute
-code, access the admin website, contact suppliers or modify any source system.
+In this iteration the AI produces structured findings and private letter drafts;
+it cannot execute code, access the admin website, contact suppliers or modify
+any source system. The independently triggered release worker follows a fixed
+Git/systemd workflow, not model-generated instructions.
 
 ## R1 management capabilities (opt-in)
 
@@ -84,6 +86,48 @@ but historical backup files retain their copies until their own retention
 period expires. **Do not import confidential employer correspondence into the
 club's bot database.** Work correspondence should have a distinct, approved
 deployment and access boundary if added later.
+
+## R1.2 — clickable owner menu and one-confirmation updates
+
+In the **owner's private chat**, `/start` or `/menu` opens a persistent
+Telegram keyboard: **📊 Сводка**, **📋 Задачи**, **✉️ Письма**, **📚 Память**,
+**🔄 Обновления**, **❓ Помощь**. The task list includes inline buttons for
+approval, rejection and completion. The letter area includes buttons to write
+a draft, add a real example or save a style preference; after tapping, the
+owner enters the text **without a slash command**.
+
+Every inline callback independently validates the sender's numeric ID **and**
+that the chat is the owner's private conversation. Actions are idempotent and
+never available to a group or unknown user. Previous slash commands continue
+to work. Telegram reply keyboard is shown only in the owner's conversation.
+
+`HJOPS_UPDATES_ENABLED=true` enables `/update` (or **🔄 Обновления**) and
+`/update_status`, but only after installing the *separate* root-owned updater
+service and timer from `deploy/systemd/`:
+
+1. Owner requests a check; the bot records a durable SQLite request without
+   running shell commands. A separate updater fetches exactly the pinned
+   project branch from a fixed, verified GitHub remote.
+2. The bot sends commit summary and SHA with **🚀 Установить / ❌ Отмена**
+   buttons. The owner must confirm that exact request; a moved GitHub branch
+   invalidates the approval.
+3. The worker tests the candidate in a temporary Git worktree, makes an online
+   integrity-checked SQLite backup, updates only this repository, restarts only
+   `hi-jack-ops-agent-test.service`, checks health and reports outcome.
+4. On failed post-update health, it switches back to the prior code and
+   attempts to restart. The backup is retained. Failed rollback, failed Git
+   access or a newly required Python dependency may still require SSH recovery.
+
+**Important:** this is not AI executing arbitrary Linux commands, generating
+arbitrary git refs, editing GitHub PRs or installing updates without the owner.
+The systemd worker never receives the bot's OpenAI/Telegram API keys. Only
+the existing dedicated bot has those secrets in its protected env file.
+
+Use the **one-time bootstrap** at
+[`deploy/hi-jack-ops-r12-bootstrap.md`](../deploy/hi-jack-ops-r12-bootstrap.md)
+and the unified R1+R1.1+R1.2 Telegram acceptance guide. Do not enable the
+feature before the independent worker is installed. Never share secret env
+files or screenshots containing API tokens; rotate any accidentally exposed key.
 
 ## Offline validation (no tokens, no network)
 
@@ -182,6 +226,8 @@ The recommended separate VPS staging service is documented in
 | `/letter_show ID` | Read a stored draft |
 | `/letter_edit ID полный исправленный текст` | Save an owner revision and learn from it |
 | `/letter_forget ID` | Delete a draft, its versions and derived training sample |
+| `/menu` | Open graphical owner-only Telegram menu |
+| `/update`, `/update_status` | Check/preview a pinned GitHub version or view latest update (only after updater bootstrap) |
 
 Staff can use `/report 12 Стол готов` in the originating operations group to
 submit evidence for review; this **does not** close the task. Employees can
@@ -219,10 +265,14 @@ strategy and dealer chats **never** receive messages from this pilot.
   update ID for audit and owner-only corrections. It does not expose a tool for
   delivery, cannot read employee chat history as examples, and is off unless
   `HJOPS_WRITING_ENABLED=true`.
+- The R1.2 migration adds Telegram markup metadata, a private composition
+  prompt and an audit-backed release-request state machine, without deleting
+  history. The updater is an independent systemd service with no model tools,
+  fixed Git remote/branch, tests, integrity backup and code rollback.
 
 ## Next full releases
 
-1. **R1 + R1.1 — Operational manager and correspondence:** task lifecycle,
+1. **R1 + R1.1 + R1.2 — Operational manager, correspondence, UI and updater:** task lifecycle,
    memory, checks, reminders, reports, autonomous clarification and owner-only
    style-aware drafts; integrated acceptance in test chat and owner DM.
 2. **R2 — Digital operations:** iiko inventory, supplier-order workflows,

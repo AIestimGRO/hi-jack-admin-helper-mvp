@@ -1,0 +1,11 @@
+[Unit]
+Description=Check owner-approved Hi Jack Ops release requests
+
+[Timer]
+OnBootSec=60s
+OnUnitInactiveSec=20s
+AccuracySec=5s
+Unit=hi-jack-ops-updater.service
+
+[Install]
+WantedBy=timers.target

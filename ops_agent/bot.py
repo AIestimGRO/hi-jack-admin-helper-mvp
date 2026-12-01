@@ -72,6 +72,8 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
             # No message can ever leave for a strategic/dealer/unknown chat.
             raise RuntimeError(f"Blocked outgoing message id={row['id']} outside allowlist")
         payload: dict = {"chat_id": target, "text": row["text"]}
+        if row["reply_markup_json"]:
+            payload["reply_markup"] = json.loads(row["reply_markup_json"])
         if row["reply_message_id"] is not None:
             payload["reply_parameters"] = {
                 "message_id": int(row["reply_message_id"]),
@@ -93,7 +95,7 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
             "offset": store.polling_offset(),
             "timeout": 25,
             "limit": 50,
-            "allowed_updates": ["message"],
+            "allowed_updates": ["message", "callback_query"],
         },
     )
     if not isinstance(result, list):
@@ -102,6 +104,9 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
         if not isinstance(update, dict) or type(update.get("update_id")) is not int:
             continue
         agent.process(update)
+        callback = update.get("callback_query")
+        if isinstance(callback, dict) and isinstance(callback.get("id"), str):
+            api.call("answerCallbackQuery", {"callback_query_id": callback["id"]})
         store.advance_offset(update["update_id"] + 1)
     agent.manager.tick()
     deliver_pending(api, settings, store)
