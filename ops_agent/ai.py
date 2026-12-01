@@ -79,14 +79,23 @@ _SCHEMA = {
 
 
 class OpenAIAnalyzer:
-    """Opt-in structured extraction; no tools, conversation memory, or side effects."""
+    """Opt-in extraction via a compatible Responses API; no tools or side effects."""
 
-    def __init__(self, *, model: str = "gpt-6.2-sol") -> None:
+    def __init__(
+        self, *, model: str = "gpt-6.2-sol",
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> None:
         try:
             from openai import OpenAI
         except ImportError as exc:
             raise RuntimeError("Install the optional 'openai' package to use AI classification") from exc
-        self.client = OpenAI()
+        options: dict[str, str] = {}
+        if base_url:
+            options["base_url"] = base_url
+        if api_key:
+            options["api_key"] = api_key
+        self.client = OpenAI(**options)
         self.model = model
 
     def analyze(self, text: str, *, strategic: bool = False) -> Finding:
