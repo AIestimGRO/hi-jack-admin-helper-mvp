@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import tempfile
+import os
+import sys
+import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ops_agent.ai import Finding, OpenAIAnalyzer, RuleAnalyzer
 from ops_agent.bot import deliver_pending, discover_chat_ids, poll_once, verify_bot_identity
@@ -162,6 +166,33 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(decision.summary, "Проверить поставку")
         self.assertFalse(client.responses.kwargs["store"])
         self.assertNotIn("tools", client.responses.kwargs)
+
+    def test_ai_analyzer_can_use_an_explicit_compatible_api(self) -> None:
+        captured = {}
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+        with patch.dict(sys.modules, {"openai": types.SimpleNamespace(OpenAI=FakeClient)}):
+            analyzer = OpenAIAnalyzer(
+                model="test-model",
+                base_url="https://api.example.test/v1",
+                api_key="test-only-secret",
+            )
+        self.assertEqual(analyzer.model, "test-model")
+        self.assertEqual(captured["base_url"], "https://api.example.test/v1")
+        self.assertEqual(captured["api_key"], "test-only-secret")
+
+    def test_settings_accept_optional_compatible_api_url(self) -> None:
+        with patch.dict(os.environ, {
+            "HJOPS_OWNER_USER_ID": "101",
+            "HJOPS_OPERATIONS_CHAT_IDS": "-1001",
+            "HJOPS_AI_BASE_URL": "https://api.example.test/v1",
+        }, clear=True):
+            settings = Settings.from_env()
+        self.assertEqual(settings.ai_base_url, "https://api.example.test/v1")
+        self.assertFalse(settings.ai_enabled)
 
 
 if __name__ == "__main__":
