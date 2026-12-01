@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from ops_agent.ai import Finding, OpenAIAnalyzer, RuleAnalyzer
-from ops_agent.bot import deliver_pending, discover_chat_ids, poll_once
+from ops_agent.bot import deliver_pending, discover_chat_ids, poll_once, verify_bot_identity
 from ops_agent.core import OperationsAgent, Settings, Store
 
 
@@ -36,6 +36,8 @@ class FakeAPI:
     def call(self, method: str, payload: dict) -> object:
         if method == "getUpdates":
             return self.updates
+        if method == "getMe":
+            return {"username": "HJackAI_bot"}
         self.sent.append((method, payload))
         return {"message_id": len(self.sent)}
 
@@ -125,6 +127,12 @@ class PilotTest(unittest.TestCase):
     def test_chat_id_discovery_never_exposes_message_text(self) -> None:
         api = FakeAPI([update(1, -1001, 202, "Confidential employee message")])
         self.assertEqual(discover_chat_ids(api), [(-1001, "supergroup", 202)])
+
+    def test_existing_product_bot_token_would_be_rejected(self) -> None:
+        api = FakeAPI()
+        self.assertEqual(verify_bot_identity(api, "@HJackAI_bot"), "HJackAI_bot")
+        with self.assertRaises(RuntimeError):
+            verify_bot_identity(api, "JACKSIDE_Bot")
 
     def test_invalid_config_blocks_overlapping_chats(self) -> None:
         with self.assertRaises(ValueError):

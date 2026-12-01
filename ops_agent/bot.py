@@ -48,6 +48,20 @@ class TelegramAPI:
         return decoded.get("result")
 
 
+def verify_bot_identity(api: TelegramAPI, expected_username: str) -> str:
+    """Fail closed if a production product bot token was supplied by mistake."""
+    expected = expected_username.lstrip("@").strip()
+    if not expected:
+        raise ValueError("Set HJOPS_EXPECTED_BOT_USERNAME before connecting to Telegram")
+    result = api.call("getMe", {})
+    if not isinstance(result, dict) or not isinstance(result.get("username"), str):
+        raise TelegramError("Telegram getMe did not return a bot username")
+    actual = result["username"]
+    if actual.casefold() != expected.casefold():
+        raise RuntimeError("Wrong bot identity: refusing to use a different Telegram token")
+    return actual
+
+
 def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
     if not settings.sending_enabled:
         return 0
@@ -147,6 +161,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.discover_ids:
         api = TelegramAPI(os.environ.get("HJOPS_TELEGRAM_BOT_TOKEN", ""))
+        verify_bot_identity(api, os.environ.get("HJOPS_EXPECTED_BOT_USERNAME", ""))
         ids = discover_chat_ids(api)
         for chat_id, chat_type, sender_id in ids:
             print(f"chat_id={chat_id} type={chat_type} sender_user_id={sender_id}")
@@ -160,6 +175,7 @@ def main() -> None:
     settings = Settings.from_env()
     token = os.environ.get("HJOPS_TELEGRAM_BOT_TOKEN", "")
     api = TelegramAPI(token)
+    verify_bot_identity(api, os.environ.get("HJOPS_EXPECTED_BOT_USERNAME", ""))
     store = Store(settings.database_path)
     analyzer = OpenAIAnalyzer(model=settings.model) if settings.ai_enabled else RuleAnalyzer()
     strategy_analyzer = (

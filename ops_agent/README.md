@@ -27,7 +27,8 @@ python3 -m unittest discover -s tests -p test_ops_agent_pilot.py -v
 
 ## Test-chat rollout
 
-1. Register a **new, separate** bot in @BotFather. Do not send its token in chats
+1. Register a **new, separate** bot in @BotFather (`@HJackAI_bot` was selected).
+   Do not send its token in chats
    or commit it to Git. The JACKSIDE notification bot and `@HJCapp_bot` are
    different products and must keep their current tokens/webhooks.
 2. Create an isolated Telegram test group, add the new bot and your own account.
@@ -42,6 +43,8 @@ python3 -m unittest discover -s tests -p test_ops_agent_pilot.py -v
 4. Copy `ops_agent/env.example` to a **server-local, non-versioned** environment
    file, restrict its permissions and load it using your normal service manager.
    Do not include production bot credentials in that file.
+   Keep `HJOPS_EXPECTED_BOT_USERNAME=HJackAI_bot`: the program verifies the
+   token via Telegram `getMe` and refuses to start for any other bot.
 5. Keep `HJOPS_SENDING_ENABLED=false` and `HJOPS_AI_ENABLED=false` for the first
    read-only run. Inspect `data/hj-ops-agent.sqlite` and the offline demo.
 6. Only after a successful test set `HJOPS_SENDING_ENABLED=true`, start the bot's
@@ -60,6 +63,9 @@ python3 -m ops_agent.bot --poll
 Use only one poller per bot token. A webhook attached to that same token must be
 removed before `getUpdates` can work. Do not do so on any existing production
 bot. Keep the service in staging until owner acceptance.
+
+The recommended separate VPS staging service is documented in
+`deploy/hi-jack-ops-agent-test.md`; no existing systemd unit is modified.
 
 ## Owner commands (private dialog only)
 
