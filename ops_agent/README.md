@@ -5,7 +5,10 @@
 Unlike this pilot guide, the roadmap distinguishes features tested in code
 from features actually deployed and accepted on the VPS.
 
-Status: **Hi, Jack Ops R1 + R1.1 + R1.2 (Telegram UI and safe updater) release candidate, not yet deployed or accepted**. This module is deliberately independent of the
+Status: **R1.3 multichat release candidate, locally tested, not deployed to VPS**.
+The owner reported the previous pilot and updater working on the VPS on
+2026-12-01; the new six-source module still requires a separate update and
+explicit source ID configuration. This module is deliberately independent of the
 running Admin Helper, JACKSIDE Bot, `@HJCapp_bot`, rankings, tournament database,
 iiko, suppliers and payment accounts. Importing it changes no application routes
 or tables. No production service is installed by this branch.
@@ -137,6 +140,64 @@ python3 -m unittest discover -s tests -p test_ops_agent_pilot.py -v
 python3 -m unittest discover -s tests -p 'test_ops_*.py' -v
 ```
 
+## R1.3 — six Telegram sources and owner-approved operational learning
+
+Enable only after installing the R1.3 code and determining all intended
+numeric IDs. By default, `HJOPS_MULTICHAT_ENABLED=false` and the older bot
+operates exactly as before. Source roles are disjoint:
+
+| Source | Environment variable | Permission |
+| --- | --- | --- |
+| Operations | `HJOPS_OPERATIONS_CHAT_IDS` | Existing owner-approved questions only |
+| Leadership | `HJOPS_STRATEGY_CHAT_IDS` | Read-only decisions and risks |
+| Dealers + management | `HJOPS_DEALER_CHAT_IDS` | Read-only staff availability and tasks |
+| Full club team | `HJOPS_STAFF_CHAT_IDS` | Read-only coordination |
+| Club broadcast channel | `HJOPS_CHANNEL_IDS` | Read-only posts, edited posts and captions |
+| Linked discussion/comments | `HJOPS_COMMENTS_CHAT_IDS` | Read-only questions, complaints and ideas |
+
+The new owner menu has **🌐 Источники**, **💬 Игроки**, **🧠 Обучение** and **📰 Анонсы**
+buttons beside the existing task/writing/update sections.
+
+`/chatid@HJackAI_bot` sent **by the owner** in a group sends its numeric ID
+**privately to the owner**, even before that chat is allowlisted. Forwarding a
+channel post into the **owner's private bot conversation** reports the channel
+ID. Nobody else can use this discovery path. Telegram group Privacy Mode must
+be disabled in @BotFather to receive ordinary group messages; after switching
+it, re-add the bot to groups. Channel posts are a distinct Telegram update,
+and the bot must be added to the channel with minimal available rights.
+
+When opt-in is enabled, the agent stores a bounded copy of new textual messages
+or captions for 30 days, preserving the source ID, thread and author if given.
+Edited posts update existing observations; Telegram auto-forwards in the
+discussion group are not classified as public complaints or duplicate tasks.
+Obvious API keys and passwords are redacted from observation storage and
+audience analysis. This does **not** make personal data fully anonymous; make
+staff aware that the bot is observing work groups and protect the SQLite and
+backups accordingly. Telegram bots do not retroactively receive the history
+that preceded their joining.
+
+New **owner-private** commands:
+
+| Command | Result |
+| --- | --- |
+| `/sources` | Show configured source IDs and roles |
+| `/signals` | List player questions, complaints and suggestions with message references |
+| `/replydraft 1` | Prepare a cautious draft to copy, never send it to the player |
+| `/postdraft тема` | Generate an unsent channel announcement using prior posts and verified facts; `📰 Анонсы` opens a plain-text wizard |
+| `/learn` | Ask GPT to propose up to three candidate club rules grounded in recorded messages |
+| `/learn_approve 1` | Promote one candidate to verified `knowledge` (owner only) |
+| `/learn_reject 1` | Reject the candidate without changing policy (owner only) |
+
+Once per Moscow day after 14:00, the bot privately delivers source counts,
+audience feedback totals, and GPT knowledge proposals (if GPT is enabled).
+Proposals are **never** applied automatically. Public answers and club channel
+posts are never sent by this release; iiko, tournaments, ratings, JACKSIDE,
+supplier accounts and payments are unchanged. Stored observations are separate
+from the established work-items history.
+
+Install and verify once using
+[`deploy/hi-jack-ops-r13-multichat.md`](../deploy/hi-jack-ops-r13-multichat.md).
+
 ## Test-chat rollout
 
 1. Register a **new, separate** bot in @BotFather (`@HJackAI_bot` was selected).
@@ -228,6 +289,8 @@ The recommended separate VPS staging service is documented in
 | `/letter_forget ID` | Delete a draft, its versions and derived training sample |
 | `/menu` | Open graphical owner-only Telegram menu |
 | `/update`, `/update_status` | Check/preview a pinned GitHub version or view latest update (only after updater bootstrap) |
+| `/sources`, `/signals`, `/replydraft ID` | Inspect six source roles and audience feedback; draft an unsent response |
+| `/learn`, `/learn_approve ID`, `/learn_reject ID` | Propose, approve or reject grounded operational knowledge |
 
 Staff can use `/report 12 Стол готов` in the originating operations group to
 submit evidence for review; this **does not** close the task. Employees can

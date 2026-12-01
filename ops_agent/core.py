@@ -22,6 +22,7 @@ from .manager import Manager
 from .writing import WritingDesk
 from .ui import OWNER_BUTTONS, OwnerComposer, board_markup, owner_menu, writing_markup
 from .releases import ReleaseDesk
+from .multichat import MultichatDesk, observation_text
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +67,10 @@ class Settings:
     operations_chat_ids: frozenset[int]
     strategy_chat_ids: frozenset[int] = frozenset()
     dealer_chat_ids: frozenset[int] = frozenset()
+    staff_chat_ids: frozenset[int] = frozenset()
+    channel_chat_ids: frozenset[int] = frozenset()
+    comments_chat_ids: frozenset[int] = frozenset()
+    multichat_enabled: bool = False
     database_path: Path = Path("data/hj-ops-agent.sqlite")
     sending_enabled: bool = False
     ai_enabled: bool = False
@@ -84,9 +89,10 @@ class Settings:
             raise ValueError("An explicit positive owner Telegram user ID is required")
         if not self.operations_chat_ids:
             raise ValueError("At least one operations chat ID must be configured")
-        sets = (self.operations_chat_ids, self.strategy_chat_ids, self.dealer_chat_ids)
-        if any(sets[i] & sets[j] for i in range(3) for j in range(i + 1, 3)):
-            raise ValueError("Operations, strategy and dealer chat IDs must not overlap")
+        sets = (self.operations_chat_ids, self.strategy_chat_ids, self.dealer_chat_ids,
+                self.staff_chat_ids, self.channel_chat_ids, self.comments_chat_ids)
+        if any(sets[i] & sets[j] for i in range(len(sets)) for j in range(i + 1, len(sets))):
+            raise ValueError("Chat role IDs must not overlap")
         if self.owner_user_id in self.allowed_group_ids:
             raise ValueError("The owner user ID must not be used as a group ID")
         if not self.auto_question_chat_ids <= self.operations_chat_ids:
@@ -98,7 +104,27 @@ class Settings:
 
     @property
     def allowed_group_ids(self) -> frozenset[int]:
-        return self.operations_chat_ids | self.strategy_chat_ids | self.dealer_chat_ids
+        old_roles = self.operations_chat_ids | self.strategy_chat_ids | self.dealer_chat_ids
+        if not self.multichat_enabled:
+            return old_roles
+        return old_roles | self.staff_chat_ids | self.channel_chat_ids | self.comments_chat_ids
+
+    def source_role(self, chat_id: int, chat_type: str) -> str | None:
+        """Assign a source role only after checking both ID and Telegram chat type."""
+        if chat_type not in {"group", "supergroup", "channel"}:
+            return None
+        if chat_type == "channel":
+            return "channel" if self.multichat_enabled and chat_id in self.channel_chat_ids else None
+        for role, ids in (("operations", self.operations_chat_ids),
+                          ("strategy", self.strategy_chat_ids), ("dealer", self.dealer_chat_ids)):
+            if chat_id in ids:
+                return role
+        if self.multichat_enabled:
+            if chat_id in self.staff_chat_ids:
+                return "staff"
+            if chat_id in self.comments_chat_ids:
+                return "comments"
+        return None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -107,6 +133,10 @@ class Settings:
             operations_chat_ids=_ids(os.environ.get("HJOPS_OPERATIONS_CHAT_IDS", "")),
             strategy_chat_ids=_ids(os.environ.get("HJOPS_STRATEGY_CHAT_IDS", "")),
             dealer_chat_ids=_ids(os.environ.get("HJOPS_DEALER_CHAT_IDS", "")),
+            staff_chat_ids=_ids(os.environ.get("HJOPS_STAFF_CHAT_IDS", "")),
+            channel_chat_ids=_ids(os.environ.get("HJOPS_CHANNEL_IDS", "")),
+            comments_chat_ids=_ids(os.environ.get("HJOPS_COMMENTS_CHAT_IDS", "")),
+            multichat_enabled=_enabled(os.environ.get("HJOPS_MULTICHAT_ENABLED", "false")),
             database_path=Path(os.environ.get("HJOPS_DATABASE_PATH", "data/hj-ops-agent.sqlite")),
             sending_enabled=_enabled(os.environ.get("HJOPS_SENDING_ENABLED", "false")),
             ai_enabled=_enabled(os.environ.get("HJOPS_AI_ENABLED", "false")),
@@ -380,6 +410,7 @@ class OperationsAgent:
         self.writing = WritingDesk(settings, store, self.analyzer)
         self.releases = ReleaseDesk(settings, store)
         self.composer = OwnerComposer(store)
+        self.multichat = MultichatDesk(settings, store)
 
     def process(self, update: dict[str, Any]) -> None:
         """Process a single Telegram update; duplicate update IDs are ignored."""
@@ -389,7 +420,10 @@ class OperationsAgent:
         if isinstance(update.get("callback_query"), dict):
             self._process_callback(update_id, update["callback_query"])
             return
-        message = update.get("message")
+        event_type = next((name for name in (
+            "message", "edited_message", "channel_post", "edited_channel_post"
+        ) if isinstance(update.get(name), dict)), "")
+        message = update.get(event_type)
         if not isinstance(message, dict):
             with self.store.conn:
                 self.store.record_update(update_id)
@@ -400,21 +434,60 @@ class OperationsAgent:
             return
         try:
             chat_id = int(chat["id"])
-            sender_id = int(sender["id"])
             message_id = int(message["message_id"])
         except (KeyError, ValueError, TypeError):
             return
+        role = self.settings.source_role(chat_id, str(chat.get("type", "")))
+        is_channel_event = event_type in {"channel_post", "edited_channel_post"}
+        if is_channel_event != (role == "channel"):
+            return
         if sender.get("is_bot"):
             return
-        text = message.get("text")
-        if not isinstance(text, str) or not text.strip():
+        # Telegram's auto-forwarded discussion root can have sender_chat and
+        # no human `from`; only recognize this special case in comments.
+        is_mirror = (role == "comments" and message.get("is_automatic_forward") is True
+                     and isinstance(message.get("sender_chat"), dict)
+                     and message["sender_chat"].get("type") == "channel")
+        sender_id = (sender.get("id", 0) if is_channel_event or is_mirror
+                     else sender.get("id"))
+        if type(sender_id) is not int:
             return
+        raw_text = message.get("text") or message.get("caption") or ""
+        text = raw_text if isinstance(raw_text, str) else ""
         private_owner = (
             chat.get("type") == "private"
             and chat_id == self.settings.owner_user_id
             and sender_id == self.settings.owner_user_id
         )
-        if not private_owner and chat_id not in self.settings.allowed_group_ids:
+        if event_type == "message" and private_owner:
+            forward = message.get("forward_origin") or {}
+            forward_chat = forward.get("chat") or {}
+            if (isinstance(forward, dict) and forward.get("type") == "channel"
+                    and isinstance(forward_chat, dict) and type(forward_chat.get("id")) is int):
+                with self.store.conn:
+                    if self.store.record_update(update_id) and self.settings.sending_enabled:
+                        self.store.queue(f"owner-channel-id:{update_id}", sender_id,
+                                         f"ID пересланного канала: {forward_chat['id']}")
+                return
+        if (event_type == "message" and chat.get("type") in {"group", "supergroup"}
+                and sender_id == self.settings.owner_user_id
+                and text.strip().split("@", 1)[0].strip().lower() == "/chatid"):
+            with self.store.conn:
+                if self.store.record_update(update_id) and self.settings.sending_enabled:
+                    self.store.queue(f"owner-chat-id:{update_id}", sender_id,
+                                     f"ID чата: {chat_id}. Добавь его в список нужной роли на VPS.")
+            return
+        if not private_owner and role is None:
+            return
+        if not text.strip():
+            return
+        if event_type in {"edited_message", "edited_channel_post"}:
+            if not private_owner and self.settings.multichat_enabled:
+                with self.store.conn:
+                    if self.store.record_update(update_id):
+                        observation_id = self.multichat.record(message, role, update_id, edited=True)
+                        if role == "comments" and not message.get("is_automatic_forward"):
+                            self.multichat.capture_feedback(observation_id, observation_text(text), self.analyzer)
             return
         if not private_owner and chat_id in self.settings.operations_chat_ids:
             word = text.strip().split(maxsplit=2)
@@ -422,6 +495,8 @@ class OperationsAgent:
             if command in {"/report", "/shift"}:
                 with self.store.conn:
                     if self.store.record_update(update_id):
+                        if self.settings.multichat_enabled:
+                            self.multichat.record(message, role, update_id)
                         self.manager.staff_command(command, word, update_id, chat_id, sender_id)
                 return
         if not private_owner and chat_id in self.settings.operations_chat_ids:
@@ -433,14 +508,24 @@ class OperationsAgent:
                 if original_question is not None:
                     self._staff_answer(update_id, sender_id, text, original_question, chat_id, message_id)
                     return
-        strategic = chat_id in self.settings.strategy_chat_ids
-        source_type = "strategy" if strategic else (
-            "dealer" if chat_id in self.settings.dealer_chat_ids else "operations"
-        )
+        if not private_owner and self.settings.multichat_enabled:
+            with self.store.conn:
+                if not self.store.record_update(update_id):
+                    return
+                observation_id = self.multichat.record(message, role, update_id)
+                if role == "comments" and not message.get("is_automatic_forward"):
+                    self.multichat.capture_feedback(observation_id, observation_text(text), self.analyzer)
+            if role in {"comments", "channel"} or message.get("is_automatic_forward"):
+                return
+        strategic = role == "strategy"
+        source_type = role or "operations"
         finding = None
         if not private_owner:
             analyzer = self.strategy_analyzer if strategic else self.analyzer
             try:
+                set_role = getattr(analyzer, "set_source_role", None)
+                if callable(set_role):
+                    set_role(role)
                 if self.settings.management_enabled:
                     set_context = getattr(analyzer, "set_context", None)
                     if callable(set_context):
@@ -451,11 +536,15 @@ class OperationsAgent:
                 log.warning("Classification failed: %s", type(exc).__name__)
                 finding = RuleAnalyzer().analyze(text, strategic=strategic)
         with self.store.conn:
-            if not self.store.record_update(update_id):
+            if (private_owner or not self.settings.multichat_enabled) and not self.store.record_update(update_id):
                 return
             if private_owner:
                 self._owner_command(update_id, text)
-            elif finding and finding.actionable and finding.summary:
+            elif finding and finding.actionable and finding.summary and (
+                not self.settings.multichat_enabled or self.store.conn.execute(
+                    "SELECT COUNT(*) FROM work_items WHERE update_id=?", (update_id,)
+                ).fetchone()[0] == 0
+            ):
                 item_id = self.store.create_item(
                     update_id=update_id, chat_id=chat_id, message_id=message_id,
                     source_type=source_type, text=text, finding=finding,
@@ -545,6 +634,11 @@ class OperationsAgent:
         with self.store.conn:
             if not self.store.record_update(update_id):
                 return
+            if self.settings.multichat_enabled:
+                source_message = {"chat": {"id": chat_id, "type": "supergroup"},
+                                  "message_id": message_id, "from": {"id": sender_id},
+                                  "text": answer}
+                self.multichat.record(source_message, "operations", update_id)
             if not self.store.record_answer(int(question["question_id"]), update_id, sender_id, answer):
                 return
             if self.settings.management_enabled:
@@ -576,6 +670,11 @@ class OperationsAgent:
                 "/assign ID имя, /due ID ISO — ответственный и срок\n"
                 "/history ID — история поручения\n"
                 "/remember КЛЮЧ текст, /knowledge — память клуба\n"
+                "/sources — шесть Telegram-источников\n"
+                "/signals — вопросы и жалобы игроков\n"
+                "/replydraft ID — приватный черновик ответа, без отправки игроку\n"
+                "/postdraft ЗАДАЧА — приватный черновик поста канала\n"
+                "/learn — предложения знаний из чатов; /learn_approve ID, /learn_reject ID\n"
                 "/style_add ТЕКСТ — сохранить твой пример письма\n"
                 "/style_rule ПРАВИЛО, /style_list, /style_forget ID — стиль\n"
                 "/letter ЗАДАЧА — создать черновик письма\n"
@@ -595,6 +694,20 @@ class OperationsAgent:
             markup = owner_menu()
         elif command in {"/digest", "/status"}:
             answer = self.store.digest()
+        elif command == "/sources":
+            answer = self.multichat.sources()
+        elif command == "/signals":
+            answer = self.multichat.feedback()
+        elif command == "/replydraft":
+            answer = self.multichat.reply_draft(int(parts[1])) if len(parts) > 1 and parts[1].isdigit() else "Формат: /replydraft ID"
+        elif command == "/post_draft_menu":
+            answer = self.composer.begin(owner_id, "post")
+        elif command == "/postdraft":
+            answer = self.multichat.post_draft(text.partition(" ")[2], self.analyzer)
+        elif command == "/learn":
+            answer = self.multichat.learn(self.analyzer)
+        elif command in {"/learn_approve", "/learn_reject"}:
+            answer = self.multichat.review(int(parts[1]), command == "/learn_approve", owner_id) if len(parts) > 1 and parts[1].isdigit() else f"Формат: {command} ID"
         elif command in {"/board", "/tasks", "/assign", "/due", "/history", "/remember", "/knowledge"}:
             answer = self.manager.owner_command(command, parts, update_id) or "Неизвестная команда. /help"
             if command in {"/board", "/tasks"}:

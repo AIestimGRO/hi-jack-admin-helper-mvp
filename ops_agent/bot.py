@@ -95,7 +95,8 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
             "offset": store.polling_offset(),
             "timeout": 25,
             "limit": 50,
-            "allowed_updates": ["message", "callback_query"],
+            "allowed_updates": ["message", "edited_message", "channel_post",
+                                "edited_channel_post", "callback_query"],
         },
     )
     if not isinstance(result, list):
@@ -109,6 +110,7 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
             api.call("answerCallbackQuery", {"callback_query_id": callback["id"]})
         store.advance_offset(update["update_id"] + 1)
     agent.manager.tick()
+    agent.multichat.daily_tick(analyzer=agent.analyzer)
     deliver_pending(api, settings, store)
     return len(result)
 

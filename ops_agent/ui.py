@@ -8,6 +8,10 @@ OWNER_BUTTONS = {
     "📋 Задачи": "/board",
     "✉️ Письма": "/writing_menu",
     "📚 Память": "/knowledge",
+    "🌐 Источники": "/sources",
+    "💬 Игроки": "/signals",
+    "🧠 Обучение": "/learn",
+    "📰 Анонсы": "/post_draft_menu",
     "🔄 Обновления": "/update",
     "❓ Помощь": "/help",
 }
@@ -18,6 +22,9 @@ def owner_menu() -> dict:
         "keyboard": [
             [{"text": "📊 Сводка"}, {"text": "📋 Задачи"}],
             [{"text": "✉️ Письма"}, {"text": "📚 Память"}],
+            [{"text": "🌐 Источники"}, {"text": "💬 Игроки"}],
+            [{"text": "🧠 Обучение"}],
+            [{"text": "📰 Анонсы"}],
             [{"text": "🔄 Обновления"}, {"text": "❓ Помощь"}],
         ],
         "resize_keyboard": True,
@@ -60,7 +67,8 @@ def writing_markup() -> dict:
 class OwnerComposer:
     """One short-lived owner input prompt; never consumes staff/group messages."""
 
-    INPUTS = {"letter": "/letter", "sample": "/style_add", "rule": "/style_rule"}
+    INPUTS = {"letter": "/letter", "sample": "/style_add", "rule": "/style_rule",
+              "post": "/postdraft"}
 
     def __init__(self, store) -> None:
         self.store = store
@@ -82,6 +90,8 @@ class OwnerComposer:
             "letter": "✍️ Кому и о чём написать? Пришли задачу обычным сообщением, без команды.",
             "sample": "🧠 Пришли свой готовый текст (не меньше 40 символов). Я сохраню его как образец.",
             "rule": "📌 Напиши предпочтение к стилю (10–250 символов).",
+            "post": "📰 Какой анонс подготовить? Пришли задачу обычным текстом. "
+                    "Укажи подтверждённые условия, даты и время, если они нужны.",
         }[mode]
 
     def consume(self, owner_id: int, text: str) -> str | None:
