@@ -36,6 +36,9 @@ python3 -m unittest discover -s tests -p test_ops_agent_pilot.py -v
 3. Configure `HJOPS_OWNER_USER_ID` (your personal Telegram **user** ID) and
    `HJOPS_OPERATIONS_CHAT_IDS` (the test group's numeric chat ID). Keep strategy
    and dealer chat IDs empty until read permissions are approved.
+   To discover these numbers, first send the new bot a private message and
+   mention it in the test group, then run `python3 -m ops_agent.bot --discover-ids`
+   with **only** the new token configured. This prints IDs, not message text.
 4. Copy `ops_agent/env.example` to a **server-local, non-versioned** environment
    file, restrict its permissions and load it using your normal service manager.
    Do not include production bot credentials in that file.

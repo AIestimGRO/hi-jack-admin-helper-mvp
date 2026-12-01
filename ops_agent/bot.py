@@ -90,6 +90,26 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
     return len(result)
 
 
+def discover_chat_ids(api: TelegramAPI) -> list[tuple[int, str, int]]:
+    """List only numeric IDs from pending updates, never message text or tokens."""
+    result = api.call("getUpdates", {"offset": 0, "timeout": 0, "limit": 100,
+                                    "allowed_updates": ["message"]})
+    discovered: set[tuple[int, str, int]] = set()
+    if not isinstance(result, list):
+        raise TelegramError("Unexpected Telegram updates structure")
+    for update in result:
+        if not isinstance(update, dict):
+            continue
+        message = update.get("message") or {}
+        chat = message.get("chat") or {}
+        sender = message.get("from") or {}
+        try:
+            discovered.add((int(chat["id"]), str(chat["type"]), int(sender["id"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(discovered)
+
+
 def run_demo() -> None:
     with tempfile.TemporaryDirectory(prefix="hjops-demo-") as temp_dir:
         settings = Settings(
@@ -123,7 +143,16 @@ def main() -> None:
     parser.add_argument("--demo", action="store_true", help="Offline demonstration without credentials")
     parser.add_argument("--once", action="store_true", help="Fetch one batch of Telegram updates")
     parser.add_argument("--poll", action="store_true", help="Run continuously using long polling")
+    parser.add_argument("--discover-ids", action="store_true", help="List chat/user IDs, not message content")
     args = parser.parse_args()
+    if args.discover_ids:
+        api = TelegramAPI(os.environ.get("HJOPS_TELEGRAM_BOT_TOKEN", ""))
+        ids = discover_chat_ids(api)
+        for chat_id, chat_type, sender_id in ids:
+            print(f"chat_id={chat_id} type={chat_type} sender_user_id={sender_id}")
+        if not ids:
+            print("Нет обновлений. Напишите боту в личку или упомяните его в тестовой группе.")
+        return
     if args.demo or not (args.once or args.poll):
         run_demo()
         return
