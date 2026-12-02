@@ -30,6 +30,7 @@ READ_PATHS = frozenset({
     "/api/reporting/v1/olap/columns/get",
     "/api/reporting/v1/olap/get",
     "/api/finance/v1/account/list",
+    "/api/finance/v1/account-posting/list",
 })
 
 
