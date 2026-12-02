@@ -25,6 +25,7 @@ from .releases import ReleaseDesk
 from .multichat import MultichatDesk, observation_text
 from .private_profiles import load_private_profile
 from .dialogue import DialogueDesk
+from .staff_v14 import StaffDesk
 from .iiko_bridge import IikoDesk
 
 log = logging.getLogger(__name__)
@@ -454,6 +455,7 @@ class OperationsAgent:
         self.multichat = MultichatDesk(settings, store)
         self.dialogue = DialogueDesk(settings, store)
         self.iiko = IikoDesk(settings, store)
+        self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
         leadership = load_private_profile(
             settings.leadership_profile_path, frozenset({"context"})
         )
@@ -527,6 +529,10 @@ class OperationsAgent:
                     self.store.queue(f"owner-chat-id:{update_id}", sender_id,
                                      f"ID чата: {chat_id}. Добавь его в список нужной роли на VPS.")
             return
+        if event_type == "message" and not message.get("sender_chat"):
+            with self.store.conn:
+                if self.staff_v14.handle(update_id, message, role, chat_id, sender_id, text):
+                    return
         if not private_owner and role is None:
             return
         if not text.strip():
@@ -630,6 +636,10 @@ class OperationsAgent:
         if not isinstance(source, dict) or not isinstance(chat, dict):
             return
         data = callback.get("data")
+        if isinstance(data, str) and data.startswith("r14:"):
+            with self.store.conn:
+                self.staff_v14.callback(update_id, callback)
+            return
         if (isinstance(data, str) and data.startswith("hj:task:")
                 and self.settings.task_suggestions_enabled):
             with self.store.conn:
@@ -716,7 +726,11 @@ class OperationsAgent:
             if not self.store.record_answer(int(question["question_id"]), update_id, sender_id, answer):
                 return
             if self.settings.management_enabled:
-                self.manager.note_answer(int(question["item_id"]), sender_id, answer, extracted_facts)
+                item_id = int(question["item_id"])
+                if self.staff_v14.active() and self.staff_v14.eligible(self.store.get_item(item_id)):
+                    self.manager._history(item_id, "staff_answer", sender_id, answer)
+                else:
+                    self.manager.note_answer(item_id, sender_id, answer, extracted_facts)
             if self.settings.sending_enabled:
                 self.store.queue(
                     f"auto-answer-owner:{update_id}", self.settings.owner_user_id,
@@ -739,6 +753,8 @@ class OperationsAgent:
         iiko_answer = self.iiko.command(text)
         if iiko_answer is not None:
             answer = iiko_answer
+        elif self.staff_v14.manager_command(owner_id, update_id, text):
+            return
         elif command in {"/start", "/help", "/menu"}:
             answer = (
                 "Hi, Jack Ops (пилот).\n"
@@ -770,6 +786,9 @@ class OperationsAgent:
                 "Рейтинги, закупки и оплаты не изменяются."
             )
             markup = owner_menu()
+            answer += "\nR1.4: /team_setup ID_АРТЁМА ID_ИЛЬИ, /r14_tasks, /onshift, /newtask, /train, /repeat."
+            if self.staff_v14.active():
+                markup["keyboard"].append([{"text": "/r14_tasks"}, {"text": "/onshift"}])
         elif command in {"/digest", "/status"}:
             answer = self.store.digest()
         elif command == "/sources":

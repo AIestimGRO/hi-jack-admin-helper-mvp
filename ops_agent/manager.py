@@ -303,6 +303,8 @@ class Manager:
         now = now or datetime.now(timezone.utc)
         local = now.astimezone(MSK)
         today = local.strftime("%Y-%m-%d")
+        from .staff_v14 import enabled as r14_enabled
+        active_r14 = bool(self.store.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='r14_team'").fetchone()) and r14_enabled(self.settings,self.store.conn)
         planned: list[tuple[str, int, str, int | None]] = []
         if local.hour >= 11:
             planned.append((f"daily-digest:{today}", self.settings.owner_user_id,
@@ -311,10 +313,15 @@ class Manager:
             for chat_id in self.settings.routine_chat_ids:
                 planned.append((
                     f"opening-check:{chat_id}:{today}", chat_id,
+                    ("📋 Hi, Jack Ops — подготовка к открытию (14:00 МСК). "
+                    "Кто пришёл — подтвердите присутствие. Если работает один сотрудник, "
+                    "он отвечает и за зал/турнир, и за бар/кальяны. "
+                    "Отчёт: /shift open что готово и что требует внимания."
+                    if active_r14 else
                     "📋 Hi, Jack Ops — подготовка к открытию (14:00 МСК). "
                     "Артём: столы, карты, фишки, стеки и турнир. "
                     "Илья: чистая посуда, бар, холодильники, кальяны. "
-                    "Отчёт: /shift open что готово и что требует внимания.", None,
+                    "Отчёт: /shift open что готово и что требует внимания."), None,
                 ))
         if local.hour > 14 or (local.hour == 14 and local.minute >= 20):
             for chat_id in self.settings.routine_chat_ids:
@@ -334,6 +341,8 @@ class Manager:
             "WHERE w.status='approved' AND d.due_at_utc IS NOT NULL"
         ).fetchall()
         for row in due_rows:
+            if active_r14 and self.store.conn.execute("SELECT 1 FROM r14_tasks WHERE item_id=?",(row["id"],)).fetchone():
+                continue
             due = datetime.strptime(row["due_at_utc"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
             diff = (due - now).total_seconds()
             task_id = row["id"]

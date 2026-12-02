@@ -1,0 +1,379 @@
+"""R1.4 end-to-end contracts; no real Telegram/OpenAI/iiko calls."""
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import json
+
+import pytest
+
+from ops_agent.ai import Finding, RuleAnalyzer
+from ops_agent.bot import deliver_pending
+from ops_agent.core import OperationsAgent, Settings, Store
+from ops_agent.manager import MSK
+
+OWNER=101
+STAS=102
+ARTEM=201
+ILYA=202
+STAFF=-1001
+ALL=-1002
+EXPRESS=-1003
+PUBLIC=-1004
+COMMENTS=-1005
+DEALERS=-1006
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.calls=[]
+        self.number=500
+    def call(self,method,payload):
+        self.calls.append((method,payload))
+        if method=="editMessageText":
+            return {"message_id":payload["message_id"]}
+        self.number+=1
+        return {"message_id":self.number}
+
+
+class Analyzer(RuleAnalyzer):
+    def dialogue_turn(self,*,role,topic,message,context,direct):
+        return {"same_topic":True,"should_reply":True,"topic":"личный диалог","reply":"Обсудим: "+message[:80]}
+
+
+def msg(update,user,chat,text="",**extra):
+    return {"update_id":update,"message":{"message_id":update,"chat":{"id":chat,"type":"private" if user==chat else "supergroup"},"from":{"id":user,"is_bot":False},"text":text,**extra}}
+
+
+def callback(update,user,chat,message_id,data):
+    return {"update_id":update,"callback_query":{"data":data,"from":{"id":user,"is_bot":False},"message":{"chat":{"id":chat,"type":"private" if user==chat else "supergroup"},"message_id":message_id}}}
+
+
+def drain(settings,store,api):
+    for _ in range(10):
+        if not store.pending_outgoing(): return
+        deliver_pending(api,settings,store)
+    assert not store.pending_outgoing()
+
+
+def out(store,prefix):
+    return store.conn.execute("SELECT * FROM outgoing WHERE event_key LIKE ? ORDER BY id",(prefix+"%",)).fetchall()
+
+
+def button(store,chat,data):
+    rows=store.conn.execute("SELECT * FROM outgoing WHERE target_chat_id=? AND sent_message_id IS NOT NULL AND reply_markup_json IS NOT NULL ORDER BY id DESC",(chat,)).fetchall()
+    for r in rows:
+        markup=json.loads(r["reply_markup_json"])
+        if any(b.get("callback_data")==data for line in markup.get("inline_keyboard",[]) for b in line):
+            return r["sent_message_id"]
+    raise AssertionError("button not delivered: "+data)
+
+
+@pytest.fixture
+def setup(tmp_path,monkeypatch):
+    monkeypatch.delenv("HJOPS_IIKO_ENABLED",raising=False)
+    s=Settings(owner_user_id=OWNER,operations_chat_ids=frozenset({STAFF}),
+        staff_chat_ids=frozenset({ALL}),strategy_chat_ids=frozenset({EXPRESS}),
+        channel_chat_ids=frozenset({PUBLIC}),comments_chat_ids=frozenset({COMMENTS}),
+        dealer_chat_ids=frozenset({DEALERS}),database_path=tmp_path/"ops.sqlite",
+        multichat_enabled=True,management_enabled=True,sending_enabled=True,
+        task_suggestions_enabled=True,task_suggestion_chat_ids=frozenset({STAFF}),
+        task_approver_user_ids=frozenset({STAS}),routine_chat_ids=frozenset({STAFF}))
+    store=Store(s.database_path)
+    agent=OperationsAgent(s,store,analyzer=Analyzer())
+    api=FakeTelegram()
+    assert not agent.staff_v14.active()
+    agent.process(msg(1,OWNER,OWNER,f"/team_setup {ARTEM} {ILYA}"))
+    assert agent.staff_v14.active()
+    yield s,store,agent,api
+    store.conn.close()
+
+
+def today(h=14,m=0):
+    return datetime.now(MSK).replace(hour=h,minute=m,second=0,microsecond=0)
+
+
+def create_task(setup,who="Артём",text="Проверить холодильник"):
+    s,store,agent,api=setup
+    agent.process(msg(10,OWNER,OWNER,f"/newtask {who} | {text}"))
+    n=store.conn.execute("SELECT max(id) FROM work_items").fetchone()[0]
+    drain(s,store,api)
+    mid=button(store,OWNER,f"r14:approve:{n}")
+    agent.process(callback(11,OWNER,OWNER,mid,f"r14:approve:{n}"))
+    agent.staff_v14.tick(today(14,1))
+    drain(s,store,api)
+    return n
+
+
+def test_setup_private_ids_and_restarts(setup):
+    s,store,agent,api=setup
+    assert agent.staff_v14.team()=={"artem":ARTEM,"ilya":ILYA}
+    agent.process(msg(2,ILYA,ILYA,"/team_setup 701 702"))
+    assert agent.staff_v14.team()=={"artem":ARTEM,"ilya":ILYA}
+    reopened=OperationsAgent(s,store)
+    assert reopened.staff_v14.active()
+    assert reopened.staff_v14.team()==agent.staff_v14.team()
+
+
+def test_no_automatic_absence_and_single_14_prompt(setup):
+    s,store,agent,api=setup
+    desk=agent.staff_v14
+    desk.tick(today(13,59))
+    assert not out(store,"r14:attendance:ask:")
+    desk.tick(today(14))
+    desk.tick(today(14,1))
+    assert len(out(store,"r14:attendance:ask:"))==1
+    assert desk.attendance(today())=={}
+    assert "не подтвердил" in desk.shift_text(today())
+    desk.tick(today(14,20))
+    desk.tick(today(14,25))
+    assert len(out(store,"r14:private:attendance:"))==1
+
+
+def test_attendance_is_verified_id_and_staff_only(setup):
+    s,store,agent,api=setup
+    agent.process(msg(2,999,STAFF,"Я на месте"))
+    agent.process(msg(3,ARTEM,ALL,"Я на месте"))
+    agent.process(msg(4,ARTEM,STAFF,"Я завтра на смене"))
+    agent.process(msg(5,ARTEM,STAFF,"Я не пришёл"))
+    assert agent.staff_v14.attendance()=={}
+    agent.process(msg(6,ARTEM,STAFF,"Я на месте!"))
+    assert agent.staff_v14.attendance()[ARTEM][0]=="present"
+    assert ILYA not in agent.staff_v14.attendance()
+    agent.staff_v14.tick(today())
+    assert not out(store,"r14:attendance:ask:")
+
+
+def test_late_eta_is_not_arrival_and_duplicate_does_not_change_state(setup):
+    _,store,agent,_=setup
+    agent.process(msg(2,ILYA,STAFF,"Опаздываю"))
+    assert len(out(store,"r14:attendance:eta:"))==1
+    assert agent.staff_v14.attendance()[ILYA]==("late","")
+    agent.process(msg(3,ILYA,STAFF,"Через 20 минут"))
+    assert agent.staff_v14.attendance()[ILYA]==("late","Через 20 минут")
+    assert agent.staff_v14.recommend("Бар") is None
+    agent.process(msg(4,ILYA,STAFF,"Пришёл"))
+    agent.process(msg(2,ILYA,STAFF,"Опаздываю"))
+    assert agent.staff_v14.attendance()[ILYA][0]=="present"
+    assert len(out(store,"r14:attendance:eta:"))==1
+
+
+def test_mutual_cover_and_specialization(setup):
+    _,_,agent,_=setup
+    desk=agent.staff_v14
+    desk.mark_attendance(ARTEM,"На месте",today())
+    assert desk.recommend("Кальян и бар",today())==ARTEM
+    desk.mark_attendance(ILYA,"На месте",today())
+    assert desk.recommend("Кальян и бар",today())==ILYA
+    assert desk.recommend("Подготовить турнир",today())==ARTEM
+    assert desk.recommend("Уточнить ситуацию",today()) is None
+    desk.mark_attendance(ARTEM,"Смену закончил",today())
+    assert desk.recommend("Подготовить турнир",today())==ILYA
+
+
+def test_explicit_assignment_not_transferred(setup):
+    _,store,agent,_=setup
+    n=create_task(setup)
+    desk=agent.staff_v14
+    desk.mark_attendance(ILYA,"На месте",today())
+    desk.mark_attendance(ARTEM,"Смену закончил",today())
+    desk.tick(today())
+    assert desk.task(n)["user_id"]==ARTEM
+    assert desk.task(n)["personal"]==1
+
+
+def test_unassigned_approved_task_routes_to_actual_shift(setup):
+    _,store,agent,_=setup
+    agent.staff_v14.mark_attendance(ILYA,"На месте",today())
+    n=create_task(setup,"смена","Подготовить турнир")
+    assert agent.staff_v14.task(n)["user_id"]==ILYA
+    assert agent.staff_v14.task(n)["personal"]==0
+
+
+def test_cards_shared_and_boards_pinned_without_public_leaks(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    assert {r["target_chat_id"] for r in out(store,"r14:card:")}=={STAFF,ALL}
+    assert {p["chat_id"] for m,p in api.calls if m=="pinChatMessage"}=={STAFF,ALL}
+    assert all(p["chat_id"] not in {PUBLIC,COMMENTS,EXPRESS,DEALERS} for m,p in api.calls)
+    assert all("tg://user?id=" in r["text"] for r in out(store,"r14:card:"))
+    first=len(out(store,"r14:card:"))
+    agent.staff_v14.tick(today())
+    assert len(out(store,"r14:card:"))==first
+
+
+def test_iiko_private_and_strategy_tasks_are_not_mirrored(setup):
+    s,store,agent,api=setup
+    for i,typ,cid in [(60,"iiko",OWNER),(61,"strategy",EXPRESS)]:
+        n=store.create_item(update_id=i,chat_id=cid,message_id=0,source_type=typ,text="финансы",
+            finding=Finding(True,"Приватный отчёт "+typ,"operations"))
+        agent.manager.capture(n,Finding(True,"Приватный отчёт "+typ,"operations"),"финансы")
+        store.review(n,"pending","approved",OWNER)
+    agent.staff_v14.tick(today())
+    assert not out(store,"r14:card:")
+    assert not store.conn.execute("SELECT 1 FROM r14_tasks").fetchone()
+    assert all("Приватный отчёт" not in r["text"] for r in out(store,"r14:board:"))
+
+
+def test_sensitive_task_not_mirrored_into_all_staff(setup):
+    s,store,agent,api=setup
+    create_task(setup,text="Проверить оклад и зарплату")
+    assert {r["target_chat_id"] for r in out(store,"r14:card:")}=={STAFF}
+
+
+def test_wrong_assignee_and_forged_callback_denied(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    mid=button(store,ALL,f"r14:accept:{n}")
+    agent.process(callback(20,ILYA,ALL,mid,f"r14:accept:{n}"))
+    agent.process(callback(21,ARTEM,ALL,999999,f"r14:accept:{n}"))
+    assert agent.staff_v14.task(n)["accepted_at"] is None
+    agent.process(callback(22,ARTEM,ALL,mid,f"r14:accept:{n}"))
+    assert agent.staff_v14.task(n)["accepted_at"]
+    agent.staff_v14.tick(today())
+    drain(s,store,api)
+    assert any(m=="editMessageText" for m,p in api.calls)
+
+
+def test_non_assignee_report_not_accepted(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    agent.process(msg(20,ILYA,STAFF,f"/report {n} готово"))
+    agent.process(msg(21,777,STAFF,f"/report {n} готово"))
+    assert agent.staff_v14.task(n)["reported_at"] is None
+    agent.process(msg(22,ARTEM,ALL,f"/report {n} готово"))
+    assert agent.staff_v14.task(n)["reported_by"]==ARTEM
+    assert store.get_item(n)["status"]=="approved"
+
+
+def test_photo_report_and_manager_review(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    mid=button(store,ALL,f"r14:report:{n}")
+    agent.process(callback(20,ARTEM,ALL,mid,f"r14:report:{n}"))
+    drain(s,store,api)
+    prompt=out(store,"r14:prompt:20")[0]["sent_message_id"]
+    agent.process(msg(21,ARTEM,ALL,"",photo=[{"file_id":"test-file-id"}],reply_to_message={"message_id":prompt}))
+    assert agent.staff_v14.task(n)["reported_by"]==ARTEM
+    drain(s,store,api)
+    assert any(m=="sendPhoto" and p["chat_id"]==OWNER for m,p in api.calls)
+    assert not any(m=="sendPhoto" and p["chat_id"] in {STAFF,ALL} for m,p in api.calls)
+    mid=button(store,OWNER,f"r14:close:{n}")
+    agent.process(callback(22,OWNER,OWNER,mid,f"r14:close:{n}"))
+    assert store.get_item(n)["status"]=="done"
+    agent.staff_v14.tick(today())
+    assert not agent.staff_v14.task_rows()
+
+
+def test_report_return_and_stas_authorization(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    agent.process(msg(20,STAS,STAS,"/start"))
+    agent.process(msg(21,ARTEM,STAFF,f"/report {n} сделал"))
+    drain(s,store,api)
+    mid=button(store,STAS,f"r14:return:{n}")
+    agent.process(callback(22,STAS,STAS,mid,f"r14:return:{n}"))
+    assert agent.staff_v14.task(n)["reported_at"] is None
+    assert store.get_item(n)["status"]=="approved"
+    agent.process(msg(23,STAS,STAS,"/update"))
+    assert not out(store,"release-request:")
+
+
+def test_personal_list_is_filtered_and_private_start_required(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    agent.process(msg(20,ILYA,ILYA,"/start"))
+    agent.process(msg(21,ARTEM,ARTEM,"/start"))
+    drain(s,store,api)
+    assert button(store,ARTEM,f"r14:open:{n}")
+    assert f"#{n}" not in out(store,"r14:personal:20")[0]["text"]
+
+
+def test_deadline_request_manager_approval(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    mid=button(store,STAFF,f"r14:due:{n}")
+    agent.process(callback(20,ARTEM,STAFF,mid,f"r14:due:{n}"))
+    drain(s,store,api)
+    prompt=out(store,"r14:prompt:20")[0]["sent_message_id"]
+    date=(datetime.now(timezone.utc)+timedelta(days=2)).isoformat()
+    agent.process(msg(21,ARTEM,STAFF,date,reply_to_message={"message_id":prompt}))
+    assert agent.staff_v14.task(n)["due_at_utc"] is None
+    assert agent.staff_v14.task(n)["request_due"]
+    drain(s,store,api)
+    mid=button(store,OWNER,f"r14:approve_due:{n}")
+    agent.process(callback(22,OWNER,OWNER,mid,f"r14:approve_due:{n}"))
+    assert agent.staff_v14.task(n)["due_at_utc"]
+    assert not agent.staff_v14.task(n)["request_due"]
+
+
+def test_reminders_idempotent_and_stop_after_report(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    desk=agent.staff_v14
+    now=datetime.now(timezone.utc)
+    due=(now+timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+    store.conn.execute("UPDATE task_details SET due_at_utc=? WHERE item_id=?",(due,n))
+    desk.tick(now)
+    desk.tick(now)
+    assert len(out(store,"r14:group:reminder:soon:"))==1
+    desk.tick(now+timedelta(hours=2))
+    assert len(out(store,"r14:group:reminder:late:"))==1
+    agent.process(msg(50,ARTEM,STAFF,f"/report {n} выполнено"))
+    desk.tick(now+timedelta(days=2))
+    assert not out(store,"r14:private:overdue:")
+
+
+def test_training_only_after_private_owner_confirmation(setup):
+    s,store,agent,api=setup
+    agent.process(msg(20,OWNER,OWNER,"Джек, запомни, что оба сотрудника могут заменить друг друга."))
+    assert not store.conn.execute("SELECT 1 FROM knowledge WHERE key LIKE 'r14_%'").fetchone()
+    n=store.conn.execute("SELECT id FROM r14_training").fetchone()[0]
+    drain(s,store,api)
+    mid=button(store,OWNER,f"r14:train_yes:{n}")
+    agent.process(callback(21,ILYA,OWNER,mid,f"r14:train_yes:{n}"))
+    assert not store.conn.execute("SELECT 1 FROM knowledge WHERE key LIKE 'r14_%'").fetchone()
+    agent.process(callback(22,OWNER,OWNER,mid,f"r14:train_yes:{n}"))
+    row=store.conn.execute("SELECT key,value FROM knowledge WHERE key LIKE 'r14_%'").fetchone()
+    assert row and "заменить" in row["value"]
+    agent.process(msg(23,OWNER,OWNER,"/knowledge_delete "+row["key"]))
+    drain(s,store,api)
+    n=store.conn.execute("SELECT max(id) FROM r14_training").fetchone()[0]
+    agent.process(callback(24,OWNER,OWNER,button(store,OWNER,f"r14:train_yes:{n}"),f"r14:train_yes:{n}"))
+    assert not store.conn.execute("SELECT 1 FROM knowledge WHERE key LIKE 'r14_%'").fetchone()
+
+
+def test_private_dialogue_and_iiko_commands_keep_precedence(setup):
+    s,store,agent,api=setup
+    agent.process(msg(20,OWNER,OWNER,"Джек, как лучше организовать работу?"))
+    assert "Обсудим" in out(store,"r14:personal:20")[0]["text"]
+    agent.process(msg(21,OWNER,OWNER,"Джек, покажи остатки"))
+    assert "iiko" in out(store,"owner-response:21")[0]["text"]
+    assert not out(store,"r14:personal:21")
+
+
+def test_recurring_template_runs_once_per_day(setup):
+    s,store,agent,api=setup
+    agent.process(msg(20,OWNER,OWNER,"/repeat daily 14:00 смена | Проверить воду"))
+    agent.staff_v14.tick(today(14,1))
+    agent.staff_v14.tick(today(14,2))
+    assert store.conn.execute("SELECT COUNT(*) FROM r14_occurrences").fetchone()[0]==1
+    assert store.conn.execute("SELECT COUNT(*) FROM work_items WHERE source_type='r14'").fetchone()[0]==1
+
+
+def test_migration_preserves_existing_task_and_knowledge(setup):
+    s,store,agent,api=setup
+    n=store.create_item(update_id=60,chat_id=STAFF,message_id=60,source_type="operations",
+        text="Артём проверит воду",finding=Finding(True,"Проверить воду","operations",assignee="Артём"))
+    agent.manager.capture(n,Finding(True,"Проверить воду","operations",assignee="Артём"),"Артём проверит воду")
+    store.review(n,"pending","approved",OWNER)
+    store.conn.execute("INSERT INTO knowledge(key,value,approved_by) VALUES('legacy','Прежнее правило клуба',?)",(OWNER,))
+    agent.staff_v14.tick(today())
+    assert agent.staff_v14.task(n)["user_id"]==ARTEM
+    assert store.conn.execute("SELECT value FROM knowledge WHERE key='legacy'").fetchone()[0]=="Прежнее правило клуба"
+    assert store.conn.execute("PRAGMA integrity_check").fetchone()[0]=="ok"
+
+
+def test_public_destination_cannot_use_r14_prefix(setup):
+    s,store,agent,api=setup
+    store.queue("r14:group:forged",COMMENTS,"forbidden")
+    drain(s,store,api)
+    assert not any(p["chat_id"]==COMMENTS for m,p in api.calls)

@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 
 from .ai import OpenAIAnalyzer, RuleAnalyzer
 from .core import OperationsAgent, Settings, Store
+from .staff_v14 import authorize_outgoing
 
 
 class TelegramError(RuntimeError):
@@ -68,6 +69,64 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
     count = 0
     for row in store.pending_outgoing():
         target = int(row["target_chat_id"])
+        if str(row["event_key"]).startswith("r14:"):
+            if not authorize_outgoing(settings, store, row):
+                logging.warning("R1.4 blocked outgoing id=%s", row["id"])
+                store.sent(row["id"])
+                continue
+            key = str(row["event_key"])
+            payload = {"chat_id": target, "parse_mode": "HTML"}
+            method = "sendMessage"
+            if key.startswith("r14:proof:"):
+                proof = store.conn.execute("SELECT file_id FROM r14_photo_outbox WHERE outgoing_id=?",(row["id"],)).fetchone()
+                if not proof:
+                    store.sent(row["id"])
+                    continue
+                method = "sendPhoto"
+                payload.update(photo=proof[0], caption=row["text"][:900])
+            elif key.startswith("r14:edit:"):
+                anchor = store.conn.execute(
+                    "SELECT 1 FROM outgoing WHERE target_chat_id=? AND sent_message_id=? "
+                    "AND (event_key LIKE 'r14:card:%' OR event_key LIKE 'r14:board:%')",
+                    (target,row["reply_message_id"])).fetchone()
+                if not anchor:
+                    store.sent(row["id"])
+                    continue
+                method = "editMessageText"
+                payload.update(message_id=row["reply_message_id"], text=row["text"],
+                               reply_markup={"inline_keyboard":[]})
+            else:
+                payload["text"] = row["text"]
+                if row["reply_message_id"] is not None:
+                    payload["reply_parameters"] = {"message_id":row["reply_message_id"],
+                                                   "allow_sending_without_reply":False}
+            if row["reply_markup_json"]:
+                payload["reply_markup"] = json.loads(row["reply_markup_json"])
+            try:
+                result = api.call(method, payload)
+            except TelegramError:
+                # Isolate a deleted message / blocked employee / missing permission from iiko.
+                with store.conn:
+                    store.conn.execute("CREATE TABLE IF NOT EXISTS r14_delivery_failures(outgoing_id INTEGER PRIMARY KEY, attempts INTEGER NOT NULL)")
+                    store.conn.execute("INSERT INTO r14_delivery_failures VALUES(?,1) ON CONFLICT(outgoing_id) DO UPDATE SET attempts=attempts+1",(row["id"],))
+                    failures=store.conn.execute("SELECT attempts FROM r14_delivery_failures WHERE outgoing_id=?",(row["id"],)).fetchone()[0]
+                    if failures>=3:
+                        store.sent(row["id"])
+                        if target != settings.owner_user_id:
+                            store.queue("delivery-warning:"+str(row["id"]),settings.owner_user_id,
+                                        "R1.4: не удалось доставить сообщение или обновить карточку. Проверь доступ бота к чату.")
+                continue
+            message_id = result.get("message_id") if isinstance(result,dict) else None
+            if method == "editMessageText":
+                message_id = row["reply_message_id"]
+            store.sent(row["id"],message_id if type(message_id) is int else None)
+            if key.startswith("r14:board:") and type(message_id) is int:
+                try:
+                    api.call("pinChatMessage",{"chat_id":target,"message_id":message_id,"disable_notification":True})
+                except TelegramError:
+                    logging.info("R1.4 board is available but pin permission is missing")
+            count += 1
+            continue
         scoped_dialogue = (
             settings.multichat_enabled and settings.dialogue_enabled
             and target in settings.dialogue_chat_ids
@@ -125,6 +184,8 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
         if isinstance(callback, dict) and isinstance(callback.get("id"), str):
             api.call("answerCallbackQuery", {"callback_query_id": callback["id"]})
         store.advance_offset(update["update_id"] + 1)
+    if getattr(agent, "staff_v14", None) is not None:
+        agent.staff_v14.tick()
     agent.manager.tick()
     agent.multichat.daily_tick(analyzer=agent.analyzer)
     if getattr(agent, 'iiko', None) is not None:
