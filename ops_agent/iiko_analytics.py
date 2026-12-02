@@ -13,6 +13,7 @@ from pathlib import Path
 from .iiko import MSK
 from .iiko_history import history_start
 from .iiko_discrepancies import audit_discrepancies, candidate_pairs
+from .stock_policy import mode as stock_mode, counts as policy_counts, LABELS
 
 
 def number(value):
@@ -142,7 +143,7 @@ def minimum_for_store(product, store):
     return number(product.get("defaultMinimumStoreBalanceLevel"))
 
 
-def stock_issues(catalog, stock, *, include_low=False):
+def stock_issues(catalog, stock, *, include_low=False, audit_config=None):
     products = {p["productId"]: p for p in catalog.get("products", []) if not p.get("isDeleted")}
     stores = {s["id"]: s for s in catalog.get("stores", []) if not s.get("deleted")}
     issues = []
@@ -150,7 +151,7 @@ def stock_issues(catalog, stock, *, include_low=False):
         pid, sid = row.get("productId"), row.get("storeId")
         p, s = products.get(pid), stores.get(sid)
         qty = number(row.get("quantity"))
-        if not p or not s or qty is None:
+        if not p or not s or qty is None or stock_mode(p, audit_config) != 'standard':
             continue
         # Do not silently normalize BSH or infer sellable quantities.
         if qty < 0:
@@ -176,6 +177,7 @@ def discrepancy_text(catalog, stock, org, config):
     products = catalog.get("products", [])
     stores = catalog.get("stores", [])
     names = {p["productId"]: p.get("name", "") for p in products}
+    controlled = {p["productId"] for p in products if stock_mode(p,config) == "standard"}
     aliases = config.get("approved_pairs", {})
     standalone = config.get("standalone_ids", [])
     if not isinstance(aliases, dict) or not isinstance(standalone, list):
@@ -184,7 +186,16 @@ def discrepancy_text(catalog, stock, org, config):
     rows = audit_discrepancies(products, stores, stock.get("stock", []),
                                aliases, org, standalone_ids=standalone)
     lines = []
-    for row in rows[:20]:
+    for row in rows:
+        if "main_id" in row:
+            if row["main_id"] not in controlled or any(
+                p["product_id"] not in controlled for p in row["parallel_balances"]
+            ):
+                continue
+        elif row["parallel_id"] not in controlled:
+            continue
+        if len(lines) >= 20:
+            break
         if "main_id" in row:
             lines.append(f"{names.get(row['main_id'],row['main_id'])}: iiko {row['main_quantity']}; "
                          f"расхождение {row['negative_discrepancy']}; "
@@ -193,7 +204,9 @@ def discrepancy_text(catalog, stock, org, config):
             lines.append(f"{names.get(row['parallel_id'],row['parallel_id'])}: "
                          f"{row['parallel_quantity']}; требуется сверка")
     review = [p for p in candidates if p["status"] == "review_required"
-              and p["parallel_id"] not in aliases]
+              and p["parallel_id"] not in aliases
+              and p["parallel_id"] in controlled
+              and all(mid in controlled for mid in p["candidate_ids"])]
     if review:
         lines.append("Связи на проверку: " + ", ".join(names.get(p["parallel_id"], "") for p in review))
     return "\n".join(lines)
@@ -202,19 +215,31 @@ def discrepancy_text(catalog, stock, org, config):
 def report(conn, org, today, kind="daily", audit_config=None, query=""):
     catalog, cat_at, _ = latest(conn, org, "catalog")
     stock, stock_at, _ = latest(conn, org, "stock")
-    if kind == "stock":
-        issues = stock_issues(catalog, stock)
-        low = stock_issues(catalog, stock, include_low=True)
-        names = {p["productId"]: p.get("name", "") for p in catalog.get("products", []) if not p.get("isDeleted")}
+    if kind in {"stock","stock_raw"}:
+        products = {p["productId"]: p for p in catalog.get("products", []) if not p.get("isDeleted")}
         stores = {s["id"]: s.get("name", "") for s in catalog.get("stores", []) if not s.get("deleted")}
+        if kind == "stock_raw":
+            if not query:
+                return "Укажи название: /iiko_stock_raw молоко. Это учётные данные, не складской контроль."
+            selected = []
+            for r in stock.get("stock", []):
+                p=products.get(r.get("productId"))
+                if p and r.get("storeId") in stores and query.casefold() in p.get("name","").casefold():
+                    selected.append(f"{stores[r['storeId']]}: {p.get('name')} — {r.get('quantity')} [{LABELS[stock_mode(p,audit_config)]}]")
+            return "Исходные остатки iiko на " + str(stock_at or "н/д") + "\n" + ("\n".join(selected[:30]) or "Нет совпадений; отсутствие строки не означает нулевой остаток.")
+        issues = stock_issues(catalog, stock, audit_config=audit_config)
+        low = stock_issues(catalog, stock, include_low=True, audit_config=audit_config)
+        names = {pid:p.get("name","") for pid,p in products.items() if stock_mode(p,audit_config)=="standard"}
         selected = [f"{stores[r['storeId']]}: {names[r['productId']]} — {r.get('quantity')}" for r in stock.get("stock", [])
                     if r.get("storeId") in stores and r.get("productId") in names
                     and query.casefold() in names[r["productId"]].casefold()] if query else []
         if query:
-            return "Остатки iiko на " + str(stock_at or "н/д") + "\n" + ("\n".join(selected[:30]) or "Нет совпадений; отсутствие строки не означает нулевой остаток.")
+            return "Контролируемые остатки iiko на " + str(stock_at or "н/д") + "\n" + ("\n".join(selected[:30]) or "Нет совпадений в стандартном контроле; исходные данные: /iiko_stock_raw НАЗВАНИЕ.")
+        counts = policy_counts(products.values(),audit_config)
         return ("Склад (учётные данные iiko): " + str(stock_at or "нет данных") +
                 "\nОтрицательных остатков: " + str(len(issues)) +
                 "\nНиже настроенного минимума (ненулевые строки): " + str(len(low)-len(issues)) +
+                f"\nВ каталоге: стандартный контроль {counts['standard']}; упрощённый {counts['simplified']}; исключённый {counts['excluded']}." +
                 "\n" + "\n".join(x[2] for x in low[:25]) +
                 "\nТребуется физическая сверка; это не доступный к продаже остаток." +
                 ("\n" + discrepancy_text(catalog, stock, org, audit_config) if audit_config is not None else ""))
@@ -246,7 +271,7 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
              "Приходные документы: " + (str(len(invoices)) if ic else "н/д"),
              "Документы списаний: " + (str(len(writeoffs)) if wc else "н/д"),
              "Остатки получены: " + str(stock_at or "н/д"),
-             "Отрицательные учётные остатки: " + (str(len(stock_issues(catalog, stock))) if stock_at and cat_at else "н/д"),
+             "Отрицательные учётные остатки: " + (str(len(stock_issues(catalog, stock, audit_config=audit_config))) if stock_at and cat_at else "н/д"),
              ("Финансовые проводки: " + str(len(finance["finance"])) + " счетов; выгрузка " + str(finance_at)
               if finance_at else "Финансовые проводки: нет подтверждённых данных (не ноль)."),
              "Чистая прибыль не рассчитана: нужна сверка возвратов, проводок и расходов."]
@@ -276,7 +301,7 @@ def main():
     parser.add_argument("--organization", required=True)
     parser.add_argument("--audit-config")
     parser.add_argument("--query", default="")
-    parser.add_argument("--kind", choices=("daily", "stock", "prices", "finance"), default="daily")
+    parser.add_argument("--kind", choices=("daily", "stock", "stock_raw", "prices", "finance"), default="daily")
     args = parser.parse_args()
     with open_readonly(args.database) as conn:
         print(report(conn, args.organization, datetime.now(MSK).date(), args.kind, load_audit_config(args.audit_config), args.query))

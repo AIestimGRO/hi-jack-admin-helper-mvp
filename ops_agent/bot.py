@@ -186,6 +186,8 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
         store.advance_offset(update["update_id"] + 1)
     if getattr(agent, "staff_v14", None) is not None:
         agent.staff_v14.tick()
+    if getattr(agent, "stock_v22", None) is not None:
+        agent.stock_v22.tick()
     agent.manager.tick()
     agent.multichat.daily_tick(analyzer=agent.analyzer)
     if getattr(agent, 'iiko', None) is not None:

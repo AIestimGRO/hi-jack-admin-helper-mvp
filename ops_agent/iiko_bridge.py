@@ -14,7 +14,7 @@ from .iiko_analytics import latest, open_readonly, report, stock_issues, load_au
 
 log = logging.getLogger(__name__)
 COMMANDS = {"/iiko": "daily", "/iiko_stock": "stock", "/iiko_prices": "prices",
-            "/iiko_finance": "finance"}
+            "/iiko_finance": "finance", "/iiko_stock_raw": "stock_raw"}
 PHRASES = {"джек, покажи остатки": "stock", "джек, покажи закупочные цены": "prices",
            "джек, покажи финансы": "finance", "джек, покажи отчёт": "daily"}
 
@@ -39,11 +39,20 @@ class IikoDesk:
                 last_snapshot TEXT NOT NULL)""")
             store.conn.commit()
 
+    def audit_config(self):
+        from .stock_policy import policy_maps
+        config=load_audit_config(self.audit_path)
+        maps={k:dict(v) for k,v in policy_maps(config).items()}
+        if self.store.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='r22_policy'").fetchone():
+            for kind,key,value in self.store.conn.execute("SELECT kind,selector,mode FROM r22_policy WHERE organization_id=?", (self.org,)):
+                maps[kind][key]=value
+        return {**config,"stock_policy":maps}
+
     def command(self, text):
         word = text.strip().casefold()
         kind = COMMANDS.get(word) or PHRASES.get(word)
         query = ""
-        if not kind and word and word.split(maxsplit=1)[0] in ("/iiko_stock", "/iiko_prices") and " " in word:
+        if not kind and word and word.split(maxsplit=1)[0] in ("/iiko_stock", "/iiko_stock_raw", "/iiko_prices") and " " in word:
             prefix, query = word.split(maxsplit=1)
             kind = COMMANDS[prefix]
         if kind is None:
@@ -52,7 +61,7 @@ class IikoDesk:
             return "Интеграция iiko пока выключена."
         try:
             with open_readonly(self.path) as db:
-                return report(db, self.org, datetime.now(MSK).date(), kind, load_audit_config(self.audit_path), query)
+                return report(db, self.org, datetime.now(MSK).date(), kind, self.audit_config(), query)
         except (OSError, sqlite3.Error, ValueError, KeyError):
             return "Данные iiko пока недоступны. Проверь журнал синхронизации."
 
@@ -68,8 +77,9 @@ class IikoDesk:
             with open_readonly(self.path) as db:
                 catalog, cat_at, _ = latest(db, self.org, "catalog")
                 stock, stock_at, _ = latest(db, self.org, "stock")
+                config=self.audit_config()
                 if needs_report:
-                    text = report(db, self.org, local.date())
+                    text = report(db, self.org, local.date(), audit_config=config)
                     with self.store.conn:
                         self.store.queue(key, self.target, text)
                 if (not self.settings.management_enabled or not cat_at or not stock_at
@@ -80,7 +90,7 @@ class IikoDesk:
                     (self.org,)).fetchone()
                 if old and old[1] == stock_at:
                     return
-                issues = stock_issues(catalog, stock, include_low=True)
+                issues = stock_issues(catalog, stock, include_low=True, audit_config=config)
                 signature = hashlib.sha256(repr(sorted((s,p) for s,p,_ in issues)).encode()).hexdigest() if issues else ""
                 with self.store.conn:
                     if issues and (not old or old[0] != signature):

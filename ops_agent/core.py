@@ -26,6 +26,7 @@ from .multichat import MultichatDesk, observation_text
 from .private_profiles import load_private_profile
 from .dialogue import DialogueDesk
 from .staff_v14 import StaffDesk
+from .stock_v22 import StockDesk
 from .iiko_bridge import IikoDesk
 
 log = logging.getLogger(__name__)
@@ -456,6 +457,7 @@ class OperationsAgent:
         self.dialogue = DialogueDesk(settings, store)
         self.iiko = IikoDesk(settings, store)
         self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
+        self.stock_v22 = StockDesk(settings, store, self.iiko, self.staff_v14)
         leadership = load_private_profile(
             settings.leadership_profile_path, frozenset({"context"})
         )
@@ -531,6 +533,8 @@ class OperationsAgent:
             return
         if event_type == "message" and not message.get("sender_chat"):
             with self.store.conn:
+                if self.stock_v22.handle(update_id, message, chat_id, sender_id, text):
+                    return
                 if self.staff_v14.handle(update_id, message, role, chat_id, sender_id, text):
                     return
         if not private_owner and role is None:
@@ -636,6 +640,10 @@ class OperationsAgent:
         if not isinstance(source, dict) or not isinstance(chat, dict):
             return
         data = callback.get("data")
+        if isinstance(data, str) and data.startswith("r22:"):
+            with self.store.conn:
+                self.stock_v22.callback(update_id, callback)
+            return
         if isinstance(data, str) and data.startswith("r14:"):
             with self.store.conn:
                 self.staff_v14.callback(update_id, callback)
@@ -750,8 +758,11 @@ class OperationsAgent:
         owner_id = self.settings.owner_user_id
         answer = "Неизвестная команда. /help"
         markup: dict | None = None
-        iiko_answer = self.iiko.command(text)
-        if iiko_answer is not None:
+        stock_answer = self.stock_v22.owner_command(text, owner_id)
+        iiko_answer = self.iiko.command(text) if stock_answer is None else None
+        if stock_answer is not None:
+            answer = stock_answer
+        elif iiko_answer is not None:
             answer = iiko_answer
         elif self.staff_v14.manager_command(owner_id, update_id, text):
             return
@@ -760,6 +771,9 @@ class OperationsAgent:
                 "Hi, Jack Ops (пилот).\n"
                 "/digest — сводка и задачи\n"
                 "/iiko, /iiko_stock, /iiko_prices, /iiko_finance — данные iiko\n"
+                "/iiko_stock_raw НАЗВАНИЕ — исходный остаток без фильтра\n"
+                "/stock_policy, /stock_catalog, /stock_mode — режимы складского контроля\n"
+                "/tournament_day ДАТА ВРЕМЯ, /tournament_days, /perish_status — скоропорт\n"
                 "/board — задачи с исполнителями и сроками\n"
                 "/assign ID имя, /due ID ISO — ответственный и срок\n"
                 "/history ID — история поручения\n"
