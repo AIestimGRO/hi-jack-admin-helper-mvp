@@ -167,8 +167,8 @@ class RepoUpdater:
                     # source tree; secrets and the live repo remain inaccessible.
                     self._run(["chmod", "-R", "a+rX", str(path)])
                 self._run(
-                    [self.python, "-m", "unittest", "discover", "-s", "tests",
-                     "-p", "test_ops_*.py", "-q"],
+                    [self.python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                     *sorted(str(p.relative_to(path)) for p in (path / "tests").glob("test_ops_*.py"))],
                     cwd=path, timeout=240, sandbox_tests=True,
                 )
             except UpdateError:
