@@ -1,0 +1,20 @@
+[Unit]
+Description=Hi Jack Ops isolated release updater (owner-approved pinned commits only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/hi-jack-ops-agent-test
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=GIT_TERMINAL_PROMPT=0
+ExecStart=/opt/hi-jack-ops-agent-test/.venv/bin/python -m ops_agent.update_worker --once --repo /opt/hi-jack-ops-agent-test --database /var/lib/hi-jack-ops-agent-test/ops.sqlite --owner-id 234826011
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/hi-jack-ops-agent-test /var/lib/hi-jack-ops-agent-test
+TimeoutStartSec=10min

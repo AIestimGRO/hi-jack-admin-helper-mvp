@@ -1,0 +1,21 @@
+[Unit]
+Description=Hi Jack one-time resumable six-month iiko backfill
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=hjops
+Group=hjops
+WorkingDirectory=/opt/hi-jack-ops-agent-test
+EnvironmentFile=/etc/hi-jack-ops-iiko.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+LoadCredential=iiko.json:/etc/hi-jack-ops-iiko-test.json
+ExecStart=/opt/hi-jack-ops-agent-test/.venv/bin/python -m ops_agent.iiko_scheduler --backfill --credentials %d/iiko.json --database /var/lib/hi-jack-ops-iiko-test/inventory.sqlite --organization ${HJOPS_IIKO_ORGANIZATION}
+TimeoutStartSec=45min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hi-jack-ops-iiko-test
