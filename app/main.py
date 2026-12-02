@@ -73,6 +73,7 @@ from app.telegram_safety_hotfix import install_telegram_safety_hotfix
 from app.telegram_scheduler import install_telegram_scheduler
 from app.telegram_transport import install_telegram_transport
 from app.vault_audit_ui import install_vault_audit_ui
+from app.ops_integration_api import install_ops_api
 
 apply_vault_activation_policy(_main_impl_module, _admin_access_control_module)
 
@@ -145,7 +146,7 @@ def _install_extensions(application):
     application = install_member_host_routing(application)
     application = install_admin_vault_scanner(application)
     application = install_vault_audit_ui(application)
-    return _session_middleware_outermost(application)
+    return install_ops_api(_session_middleware_outermost(application))
 
 
 def create_app(settings=None):
