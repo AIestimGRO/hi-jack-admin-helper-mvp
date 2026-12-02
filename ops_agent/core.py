@@ -32,6 +32,7 @@ from .media_v1 import MediaDesk
 from .shift_checklist import ShiftChecklist
 from .iiko_bridge import IikoDesk
 from .jackside import JacksideDesk
+from .jackclub.desk import ClubDesk
 
 log = logging.getLogger(__name__)
 
@@ -461,6 +462,7 @@ class OperationsAgent:
         self.dialogue = DialogueDesk(settings, store)
         self.iiko = IikoDesk(settings, store)
         self.jackside = JacksideDesk(settings, store)
+        self.jackclub = ClubDesk(settings, store, dialogue_analyzer or self.analyzer)
         self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
         self.stock_v22 = StockDesk(settings, store, self.iiko, self.staff_v14)
         self.memory_v2 = MemoryDesk(settings, store)
@@ -545,6 +547,8 @@ class OperationsAgent:
                 if role in {"operations","strategy","staff","dealer"} and not self.store.conn.execute(
                         "SELECT 1 FROM processed_updates WHERE update_id=?", (update_id,)).fetchone():
                     self.memory_v2.observe(chat_id, role, message)
+                if self.jackclub.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
+                    return
                 if self.shift_checklist.handle(update_id, message, chat_id, sender_id, text):
                     return
                 if self.stock_v22.handle(update_id, message, chat_id, sender_id, text):
@@ -658,6 +662,10 @@ class OperationsAgent:
         if not isinstance(source, dict) or not isinstance(chat, dict):
             return
         data = callback.get("data")
+        if isinstance(data, str) and data.startswith("jc:"):
+            with self.store.conn:
+                self.jackclub.callback(update_id, callback)
+            return
         if isinstance(data, str) and data.startswith("rshift:"):
             with self.store.conn:
                 self.shift_checklist.callback(update_id, callback)
