@@ -528,8 +528,8 @@ def test_reassign_does_not_change_report_recipient(setup):
 def test_unknown_legacy_author_no_guessed_dm(setup):
     _,store,a,_=setup
     finding=Finding(True,"Проверить воду","operations",assignee="Артём")
-    n=store.create_item(update_id=50,chat_id=STAFF,message_id=50,source_type="operations",text="Проверить воду",finding=finding)
-    a.manager.capture(n,finding,"Проверить воду")
+    n=store.create_item(update_id=50,chat_id=STAFF,message_id=50,source_type="operations",text="Артём, проверить воду",finding=finding)
+    a.manager.capture(n,finding,"Артём, проверить воду")
     store.review(n,"pending","approved",OWNER)
     a.staff_v14.tick(today())
     a.process(msg(51,ARTEM,STAFF,f"/report {n} готово"))
