@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import struct
 import time
 import urllib.error
 import urllib.request
@@ -47,13 +48,59 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# systemd v255 may grant the service user read access through a named
+# POSIX ACL. stat then reports 0440 (ACL mask), although the owning group
+# has no permissions. Trust only the two installed credential directories.
+_SYSTEMD_CREDENTIAL_DIRS = frozenset({
+    Path("/run/credentials/hi-jack-ops-iiko-test.service"),
+    Path("/run/credentials/hi-jack-ops-iiko-history.service"),
+})
+
+
+def _private_service_acl(raw: bytes, uid: int) -> bool:
+    """Accept only root owner + exactly one named service reader, no group access."""
+    # Linux system.posix_acl_access: LE version 2, then (tag, perm, id).
+    if uid <= 0 or len(raw) != 4 + 5 * 8 or raw[:4] != b"\x02\x00\x00\x00":
+        return False
+    entries = list(struct.iter_unpack("<HHI", raw[4:]))
+    undefined = 0xFFFFFFFF
+    return set(entries) == {
+        (0x01, 4, undefined),  # ACL_USER_OBJ (root)
+        (0x02, 4, uid),        # ACL_USER (service uid)
+        (0x04, 0, undefined), # ACL_GROUP_OBJ
+        (0x10, 4, undefined), # ACL_MASK
+        (0x20, 0, undefined), # ACL_OTHER
+    }
+
+
+def _systemd_credential_allowed(path: Path, fd: int, info: os.stat_result) -> bool:
+    if (path.name != "iiko.json" or path.parent not in _SYSTEMD_CREDENTIAL_DIRS
+            or os.environ.get("CREDENTIALS_DIRECTORY") != str(path.parent)
+            or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o440):
+        return False
+    try:
+        directory = path.parent.stat(follow_symlinks=False)
+        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != 0
+                or directory.st_mode & 0o022):
+            return False
+        return _private_service_acl(os.getxattr(fd, "system.posix_acl_access"), os.geteuid())
+    except (OSError, AttributeError):
+        return False
+
+
 def load_credentials(path: str | Path) -> dict[str, str]:
-    # Refuse symlinks, world-readable files, non-regular files.
+    # Refuse symlinks, world-readable files, non-regular files. Permit only
+    # the exact systemd named-user ACL exception, never a shared 0440 file.
+    path = Path(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "r", encoding="utf-8") as file:
-        mode = os.fstat(file.fileno()).st_mode
-        if not stat.S_ISREG(mode) or stat.S_IMODE(mode) & 0o077:
-            raise ValueError("Credentials must be a private regular file (0600 or stricter)")
+        info = os.fstat(file.fileno())
+        mode = info.st_mode
+        if not stat.S_ISREG(mode) or (
+            stat.S_IMODE(mode) & 0o077
+            and not _systemd_credential_allowed(path, file.fileno(), info)
+        ):
+            raise ValueError("Credentials must be a private regular file (0600 or stricter, or protected systemd ACL)")
         try:
             data = json.load(file)
         except (ValueError, UnicodeError):
