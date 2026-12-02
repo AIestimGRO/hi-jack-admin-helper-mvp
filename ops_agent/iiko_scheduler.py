@@ -20,8 +20,8 @@ from .iiko_history import backfill
 # Only implemented jobs are enabled. Future sales/invoice/finance/report
 # jobs must not appear successful before their collectors exist.
 SCHEDULE = {"catalog": (3,), "stock": (3, 15),
-            "sales": (0, 6, 12, 18), "invoices": (0, 4, 8, 12, 16, 20),
-            "writeoffs": (0, 4, 8, 12, 16, 20),
+            "sales": (3, 15), "invoices": (3, 15),
+            "writeoffs": (3, 15),
             "directory": (3,), "finance": (12,)}
 RETRY_DELAY = timedelta(minutes=15)
 
