@@ -626,6 +626,8 @@ class OperationsAgent:
                     update_id=update_id, chat_id=chat_id, message_id=message_id,
                     source_type=source_type, text=text, finding=finding,
                 )
+                if source_type in {"operations","staff"} and chat_id in self.settings.task_suggestion_chat_ids | self.settings.staff_chat_ids:
+                    self.staff_v14.remember_origin(item_id, chat_id, sender_id if sender_id>0 and not message.get("sender_chat") else None)
                 self.manager.capture(item_id, finding, text)
                 proposed_task = self.dialogue.suggest(
                     item_id=item_id, role=source_type, chat_id=chat_id,
@@ -760,11 +762,18 @@ class OperationsAgent:
                 else:
                     self.manager.note_answer(item_id, sender_id, answer, extracted_facts)
             if self.settings.sending_enabled:
-                self.store.queue(
-                    f"auto-answer-owner:{update_id}", self.settings.owner_user_id,
-                    f"💬 Ответ сотрудника по задаче #{question['item_id']}: "
-                    f"{answer[:700]}\nОткрой /digest для списка задач.",
-                )
+                item=self.store.get_item(int(question["item_id"]))
+                if self.staff_v14.active() and self.staff_v14.eligible(item):
+                    target=self.staff_v14.author(item)
+                    if target is not None and target!=sender_id:
+                        self.staff_v14.queue(f"review:{item['id']}:{update_id}:{target}",target,
+                            f"💬 Ответ сотрудника по задаче #{item['id']}: {answer[:700]}")
+                else:
+                    self.store.queue(
+                        f"auto-answer-owner:{update_id}", self.settings.owner_user_id,
+                        f"💬 Ответ сотрудника по задаче #{question['item_id']}: "
+                        f"{answer[:700]}\nОткрой /digest для списка задач.",
+                    )
             if second_question:
                 self.store.queue_auto_question(
                     int(question["item_id"]), second_question, reply_to=message_id,

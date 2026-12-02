@@ -92,13 +92,16 @@ def today(h=14,m=0):
     return datetime.now(MSK).replace(hour=h,minute=m,second=0,microsecond=0)
 
 
-def create_task(setup,who="Артём",text="Проверить холодильник"):
+def create_task(setup,who="Артём",text="Проверить холодильник",origin=STAFF,author=OWNER):
     s,store,agent,api=setup
-    agent.process(msg(10,OWNER,OWNER,f"/newtask {who} | {text}"))
-    n=store.conn.execute("SELECT max(id) FROM work_items").fetchone()[0]
-    drain(s,store,api)
-    mid=button(store,OWNER,f"r14:approve:{n}")
-    agent.process(callback(11,OWNER,OWNER,mid,f"r14:approve:{n}"))
+    desk=agent.staff_v14
+    finding=Finding(True,text,"operations",assignee=who if who!="смена" else "")
+    n=store.create_item(update_id=10,chat_id=origin,message_id=10,
+        source_type="operations" if origin==STAFF else "staff",text=text,finding=finding)
+    desk.remember_origin(n,origin,author)
+    agent.manager.capture(n,finding,text)
+    desk.assign(n,desk.resolve(who),author,who!="смена")
+    store.review(n,"pending","approved",OWNER)
     agent.staff_v14.tick(today(14,1))
     drain(s,store,api)
     return n
@@ -189,11 +192,11 @@ def test_unassigned_approved_task_routes_to_actual_shift(setup):
     assert agent.staff_v14.task(n)["personal"]==0
 
 
-def test_cards_shared_and_boards_pinned_without_public_leaks(setup):
+def test_cards_scoped_and_boards_pinned_without_public_leaks(setup):
     s,store,agent,api=setup
     n=create_task(setup)
-    assert {r["target_chat_id"] for r in out(store,"r14:card:")}=={STAFF,ALL}
-    assert {p["chat_id"] for m,p in api.calls if m=="pinChatMessage"}=={STAFF,ALL}
+    assert {r["target_chat_id"] for r in out(store,"r14:card:")}=={STAFF}
+    assert {p["chat_id"] for m,p in api.calls if m=="pinChatMessage"}=={STAFF}
     assert all(p["chat_id"] not in {PUBLIC,COMMENTS,EXPRESS,DEALERS} for m,p in api.calls)
     assert all("tg://user?id=" in r["text"] for r in out(store,"r14:card:"))
     first=len(out(store,"r14:card:"))
@@ -223,11 +226,12 @@ def test_sensitive_task_not_mirrored_into_all_staff(setup):
 def test_wrong_assignee_and_forged_callback_denied(setup):
     s,store,agent,api=setup
     n=create_task(setup)
-    mid=button(store,ALL,f"r14:accept:{n}")
-    agent.process(callback(20,ILYA,ALL,mid,f"r14:accept:{n}"))
-    agent.process(callback(21,ARTEM,ALL,999999,f"r14:accept:{n}"))
+    mid=button(store,STAFF,f"r14:accept:{n}")
+    agent.process(callback(20,ILYA,STAFF,mid,f"r14:accept:{n}"))
+    agent.process(callback(21,ARTEM,STAFF,999999,f"r14:accept:{n}"))
+    agent.process(callback(23,ARTEM,ALL,mid,f"r14:accept:{n}"))
     assert agent.staff_v14.task(n)["accepted_at"] is None
-    agent.process(callback(22,ARTEM,ALL,mid,f"r14:accept:{n}"))
+    agent.process(callback(22,ARTEM,STAFF,mid,f"r14:accept:{n}"))
     assert agent.staff_v14.task(n)["accepted_at"]
     agent.staff_v14.tick(today())
     drain(s,store,api)
@@ -241,6 +245,8 @@ def test_non_assignee_report_not_accepted(setup):
     agent.process(msg(21,777,STAFF,f"/report {n} готово"))
     assert agent.staff_v14.task(n)["reported_at"] is None
     agent.process(msg(22,ARTEM,ALL,f"/report {n} готово"))
+    assert agent.staff_v14.task(n)["reported_at"] is None
+    agent.process(msg(23,ARTEM,STAFF,f"/report {n} готово"))
     assert agent.staff_v14.task(n)["reported_by"]==ARTEM
     assert store.get_item(n)["status"]=="approved"
 
@@ -248,11 +254,11 @@ def test_non_assignee_report_not_accepted(setup):
 def test_photo_report_and_manager_review(setup):
     s,store,agent,api=setup
     n=create_task(setup)
-    mid=button(store,ALL,f"r14:report:{n}")
-    agent.process(callback(20,ARTEM,ALL,mid,f"r14:report:{n}"))
+    mid=button(store,STAFF,f"r14:report:{n}")
+    agent.process(callback(20,ARTEM,STAFF,mid,f"r14:report:{n}"))
     drain(s,store,api)
     prompt=out(store,"r14:prompt:20")[0]["sent_message_id"]
-    agent.process(msg(21,ARTEM,ALL,"",photo=[{"file_id":"test-file-id"}],reply_to_message={"message_id":prompt}))
+    agent.process(msg(21,ARTEM,STAFF,"",photo=[{"file_id":"test-file-id"}],reply_to_message={"message_id":prompt}))
     assert agent.staff_v14.task(n)["reported_by"]==ARTEM
     drain(s,store,api)
     assert any(m=="sendPhoto" and p["chat_id"]==OWNER for m,p in api.calls)
@@ -271,9 +277,12 @@ def test_report_return_and_stas_authorization(setup):
     agent.process(msg(20,STAS,STAS,"/start"))
     agent.process(msg(21,ARTEM,STAFF,f"/report {n} сделал"))
     drain(s,store,api)
+    assert not any(r["target_chat_id"]==STAS for r in out(store,"r14:review:"))
+    agent.staff_v14.tick(today())
+    drain(s,store,api)
     data=f"r14:return:{n}:{agent.staff_v14.task(n)['revision']}"
-    mid=button(store,STAS,data)
-    agent.process(callback(22,STAS,STAS,mid,data))
+    mid=button(store,STAFF,data)
+    agent.process(callback(22,STAS,STAFF,mid,data))
     assert agent.staff_v14.task(n)["reported_at"] is None
     assert store.get_item(n)["status"]=="approved"
     agent.process(msg(23,STAS,STAS,"/update"))
@@ -449,7 +458,7 @@ def test_other_group_members_can_read_shared_board_but_not_report(setup):
     s,store,agent,api=setup
     n=create_task(setup)
     agent.process(msg(20,666,ALL,"/tasks"))
-    assert f"#{n}" in out(store,"r14:group:20")[0]["text"]
+    assert f"#{n}" not in out(store,"r14:group:20")[0]["text"]
     agent.process(msg(21,666,ALL,f"/report {n} сделано"))
     assert agent.staff_v14.task(n)["reported_at"] is None
 
@@ -460,3 +469,103 @@ def test_natural_task_without_colon_is_pending(setup):
     row=store.conn.execute("SELECT id,status,summary FROM work_items").fetchone()
     assert row["status"]=="pending" and row["summary"]=="проверить турнир"
     assert agent.staff_v14.task(row["id"])["user_id"]==ARTEM
+
+
+def test_all_staff_task_only_stays_in_all_staff(setup):
+    s,store,a,api=setup
+    n=create_task(setup,origin=ALL,author=STAS)
+    assert {r["target_chat_id"] for r in out(store,"r14:card:")}=={ALL}
+    a.process(msg(20,STAS,STAS,"/start"))
+    a.process(msg(21,ARTEM,ALL,f"/report {n} результат для ALL"))
+    a.staff_v14.tick(today())
+    assert {r["target_chat_id"] for r in out(store,"r14:review:")}=={STAS}
+    assert not out(store,"r14:origin_report:")
+    assert not any(r["target_chat_id"]==STAFF and "результат для ALL" in r["text"] for r in store.pending_outgoing())
+
+
+def test_private_report_goes_to_origin_and_creator_only(setup):
+    s,store,a,api=setup
+    n=create_task(setup,author=STAS)
+    a.process(msg(20,STAS,STAS,"/start"))
+    a.process(msg(21,ARTEM,ARTEM,"/start"))
+    a.process(msg(22,ARTEM,ARTEM,f"/report {n} отчёт из лички",photo=[{"file_id":"proof-file"}]))
+    assert {r["target_chat_id"] for r in out(store,"r14:origin_report:")}=={STAFF}
+    assert {r["target_chat_id"] for r in out(store,"r14:review:")}=={STAS}
+    assert {r["target_chat_id"] for r in out(store,"r14:proof:")}=={STAFF,STAS}
+    drain(s,store,api)
+    assert {p["chat_id"] for m,p in api.calls if m=="sendPhoto"}=={STAFF,STAS}
+    assert not any(p["chat_id"]==ALL for m,p in api.calls)
+
+
+def test_private_task_stays_private_and_report_only_to_author(setup):
+    s,store,a,api=setup
+    a.process(msg(20,STAS,STAS,"/start"))
+    a.process(msg(21,STAS,STAS,"/newtask Артём | Частное поручение"))
+    n=store.conn.execute("SELECT id FROM work_items").fetchone()[0]
+    assert a.staff_v14.origin(a.staff_v14.task(n))==(STAS,STAS)
+    store.review(n,"pending","approved",OWNER)
+    a.staff_v14.tick(today())
+    assert not out(store,"r14:card:")
+    assert out(store,"r14:private:undelivered:")
+    a.process(msg(22,ARTEM,ARTEM,"/start"))
+    a.staff_v14.tick(today())
+    a.process(msg(23,ARTEM,STAFF,f"/report {n} готово"))
+    assert not a.staff_v14.task(n)["reported_at"]
+    a.process(msg(24,ARTEM,ARTEM,f"/report {n} приватный результат"))
+    assert {r["target_chat_id"] for r in out(store,"r14:review:")}=={STAS}
+    assert not out(store,"r14:origin_report:")
+
+
+def test_reassign_does_not_change_report_recipient(setup):
+    _,store,a,_=setup
+    n=create_task(setup,author=STAS)
+    a.process(msg(20,STAS,STAS,"/start"))
+    a.staff_v14.assign(n,ILYA,OWNER)
+    a.process(msg(21,ILYA,STAFF,f"/report {n} новый исполнитель"))
+    assert {r["target_chat_id"] for r in out(store,"r14:review:")}=={STAS}
+
+
+def test_unknown_legacy_author_no_guessed_dm(setup):
+    _,store,a,_=setup
+    finding=Finding(True,"Проверить воду","operations",assignee="Артём")
+    n=store.create_item(update_id=50,chat_id=STAFF,message_id=50,source_type="operations",text="Проверить воду",finding=finding)
+    a.manager.capture(n,finding,"Проверить воду")
+    store.review(n,"pending","approved",OWNER)
+    a.staff_v14.tick(today())
+    a.process(msg(51,ARTEM,STAFF,f"/report {n} готово"))
+    assert a.staff_v14.task(n)["reported_at"]
+    assert not out(store,"r14:review:")
+
+
+def test_legacy_mirrored_card_redacted_not_reposted(setup):
+    s,store,a,api=setup
+    n=create_task(setup)
+    # Simulate an old R1.4 card that has already been delivered.
+    with store.conn:
+        oid=store.queue(f"r14:card:{ALL}:{n}:1",ALL,"Старая карточка STAFF")
+        store.sent(oid,999)
+        store.conn.execute("INSERT INTO r14_render(kind,chat_id,item_id,version,signature,base_id) VALUES('card',?,?,?,?,?)",(ALL,n,1,"legacy",oid))
+    a.staff_v14.tick(today())
+    drain(s,store,api)
+    assert any(m=="editMessageText" and p["chat_id"]==ALL and p["message_id"]==999 and "перенесена" in p["text"] for m,p in api.calls)
+    assert not any(m=="sendMessage" and p["chat_id"]==ALL for m,p in api.calls)
+
+
+def test_old_pending_review_to_wrong_manager_is_blocked(setup):
+    s,store,a,api=setup
+    n=create_task(setup)
+    a.process(msg(20,STAS,STAS,"/start"))
+    drain(s,store,api)
+    with store.conn:
+        store.queue(f"r14:review:{n}:60:{STAS}",STAS,"старый дубль отчёта")
+    drain(s,store,api)
+    assert not any("старый дубль" in p.get("text","") for m,p in api.calls)
+
+
+def test_live_group_origin_captured_from_sender_not_approver(setup):
+    _,store,a,_=setup
+    a.process(msg(20,STAS,STAFF,"Артём, нужно проверить воду"))
+    row=store.conn.execute("SELECT id FROM work_items WHERE update_id=20").fetchone()
+    assert row is not None
+    item=store.get_item(row[0])
+    assert a.staff_v14.origin(item)==(STAFF,STAS)

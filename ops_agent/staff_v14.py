@@ -70,6 +70,32 @@ def ready(db, user):
     return db.execute("SELECT 1 FROM r14_private WHERE user_id=?", (user,)).fetchone() is not None
 
 
+RETIRED_CARD = "Карточка перенесена в чат постановки задачи."
+
+def task_origin(settings, db, item):
+    """Original chat and actual author, never the latest approver/assignee."""
+    saved=db.execute("SELECT chat_id,author_id FROM r14_origins WHERE item_id=?",(item["id"],)).fetchone()
+    if saved: return saved[0],saved[1]
+    chat=item["source_chat_id"]
+    author=None
+    if item["source_type"]=="r14":
+        # Old R1.4 private creation stored owner as source even for Stas.
+        row=db.execute("SELECT actor_user_id FROM task_history WHERE item_id=? AND action='r14_assignment' ORDER BY id LIMIT 1",(item["id"],)).fetchone()
+        if row and row[0] in managers(settings):
+            author=row[0];chat=author
+    elif chat in task_groups(settings):
+        row=db.execute("SELECT sender_id FROM observations WHERE chat_id=? AND message_id=?",(chat,item["source_message_id"])).fetchone()
+        if row and type(row[0]) is int and row[0]>0: author=row[0]
+    return chat,author
+
+def author_dm(settings,db,item):
+    _,author=task_origin(settings,db,item)
+    if author is None: return None
+    if author==settings.owner_user_id: return author
+    if author in (managers(settings)|set(_ids(db).values())) and ready(db,author):
+        return author
+    return None
+
 def authorize_outgoing(settings, store, row):
     """Separate fail-closed R1.4 delivery policy. Never authorizes iiko/public writes."""
     db = store.conn
@@ -80,8 +106,26 @@ def authorize_outgoing(settings, store, row):
     try:
         if not enabled(settings, db):
             return False
-        if key.startswith("r14:proof:"):
-            return target in managers(settings) and (target == settings.owner_user_id or ready(db, target))
+        # Reports and their proof can go only to source group and/or verified
+        # original author. Old queued review copies fail the same check.
+        report=re.fullmatch(r"r14:(review|proof|origin_report):(\d+):(-?\d+):(-?\d+)",key)
+        if report:
+            item=store.get_item(int(report[2]))
+            if not item or target!=int(report[4]): return False
+            source,_=task_origin(settings,db,item)
+            if report[1]=="review":
+                return target==author_dm(settings,db,item)
+            if report[1]=="origin_report":
+                return target==source and target in task_groups(settings)
+            return (target==source and target in task_groups(settings)) or target==author_dm(settings,db,item)
+        if key.startswith(("r14:review:","r14:proof:","r14:origin_report:")):
+            return False
+        card=re.fullmatch(r"r14:(edit:)?card:(-?\d+):(\d+):\d+",key)
+        if card:
+            item=store.get_item(int(card[3]))
+            if not item or target!=int(card[2]) or target not in task_groups(settings): return False
+            source,_=task_origin(settings,db,item)
+            return target==source or (bool(card[1]) and row["text"]==RETIRED_CARD and not row["reply_markup_json"])
         if target in task_groups(settings):
             return key.startswith(("r14:card:", "r14:board:", "r14:edit:", "r14:group:",
                                    "r14:attendance:", "r14:prompt:"))
@@ -130,7 +174,31 @@ class StaffDesk:
         CREATE TABLE IF NOT EXISTS r14_occurrences(
           repeat_id INTEGER NOT NULL,day TEXT NOT NULL,item_id INTEGER NOT NULL,
           PRIMARY KEY(repeat_id,day));
+        CREATE TABLE IF NOT EXISTS r14_origins(
+          item_id INTEGER PRIMARY KEY,chat_id INTEGER NOT NULL,author_id INTEGER);
+        CREATE TABLE IF NOT EXISTS r14_scope_migration(version INTEGER PRIMARY KEY);
         """)
+        if not self.db.execute("SELECT 1 FROM r14_scope_migration WHERE version=1").fetchone():
+            with self.db:
+                # Do not deliver old mirrored cards/boards, stale report prompts
+                # or previously queued cross-chat reminders after upgrade.
+                self.db.execute("""UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP
+                    WHERE sent_at IS NULL AND (event_key GLOB 'r14:card:*'
+                    OR event_key GLOB 'r14:board:-*' OR event_key GLOB 'r14:edit:card:*'
+                    OR event_key GLOB 'r14:edit:board:*' OR event_key GLOB 'r14:group:reminder:*'
+                    OR event_key GLOB 'r14:group:[0-9]*' OR event_key GLOB 'r14:prompt:*'
+                    OR event_key GLOB 'r14:private:overdue:*' OR event_key GLOB 'r14:private:handoff:*')""")
+                self.db.execute("UPDATE r14_render SET signature=''")
+                self.db.execute("INSERT INTO r14_scope_migration VALUES(1)")
+
+    def remember_origin(self,item_id,chat,author):
+        self.db.execute("INSERT OR IGNORE INTO r14_origins VALUES(?,?,?)",(item_id,chat,author))
+
+    def origin(self,item):
+        return task_origin(self.s,self.db,item)
+
+    def author(self,item):
+        return author_dm(self.s,self.db,item)
 
     def active(self):
         return enabled(self.s, self.db)
@@ -257,6 +325,8 @@ class StaffDesk:
             LEFT JOIN task_details d ON d.item_id=w.id WHERE w.status IN ('pending','approved')""").fetchall():
             if not self.eligible(row):
                 continue
+            source,author=self.origin(row)
+            self.remember_origin(row["id"],source,author)
             meta = self.meta(row["id"])
             explicit = self.resolve(row["assignee"] or "")
             if meta is None:
@@ -280,8 +350,10 @@ class StaffDesk:
                 if statuses.get(meta["user_id"], ("",""))[0] == "left":
                     suggested = self.recommend(row["summary"],now)
                     if suggested and suggested != meta["user_id"]:
-                        self.queue(f"private:handoff:{row['id']}:{meta['revision']}",self.s.owner_user_id,
-                            f"#{row['id']}: сотрудник закончил смену. Можно передать {self.name(suggested)} через /assign.")
+                        target=self.author(row)
+                        if target is not None:
+                            self.queue(f"private:handoff:{row['id']}:{meta['revision']}",target,
+                                f"#{row['id']}: сотрудник закончил смену. Можно передать {self.name(suggested)} через /assign.")
 
     def task(self, item_id):
         return self.db.execute("""SELECT w.*,m.user_id,m.personal,m.assigned_by,m.accepted_at,m.issue,m.request_due,
@@ -319,7 +391,7 @@ class StaffDesk:
                 f"Срок: {esc(_show_date(row['due_at_utc']))}\n"
                 f"Приоритет: {'высокий' if row['priority']=='high' else 'обычный'}")
         if private:
-            if row["report"]: text += "\nОтчёт: "+esc(row["report"][:500])
+            if row["report"]: text += "\nОтчёт: "+esc(row["report"][:1000])
             if row["issue"]: text += "\nПроблема: "+esc(row["issue"][:350])
             if row["request_due"]: text += "\nЗапрос срока: "+esc(row["request_due"][:200])
         buttons=[]
@@ -366,16 +438,15 @@ class StaffDesk:
             (kind,chat,item,version,signature,base_id))
 
     def visible(self,row,chat):
-        if chat not in self.s.staff_chat_ids:
-            return True
-        return not re.search(r"зарплат|оклад|парол|api[_ -]?key|токен|паспорт|реквизит|конфиденц", row["summary"],re.I)
+        return chat in task_groups(self.s) and self.origin(row)[0]==chat
 
     def refresh(self):
         if not self.s.sending_enabled: return
         active=self.task_rows()
         for chat in task_groups(self.s):
             visible=[r for r in active if self.visible(r,chat)]
-            self.render("board",chat,0,self.board(visible,"📋 Задачи команды"))
+            if visible or self.db.execute("SELECT 1 FROM r14_render WHERE kind='board' AND chat_id=? AND item_id=0",(chat,)).fetchone():
+                self.render("board",chat,0,self.board(visible,"📋 Задачи команды"))
             ids={r["id"] for r in visible}
             ids.update(r[0] for r in self.db.execute("SELECT item_id FROM r14_render WHERE kind='card' AND chat_id=?",(chat,)))
             for n in sorted(ids):
@@ -383,13 +454,19 @@ class StaffDesk:
                 if row and row["status"]!="pending" and self.visible(row,chat):
                     text,markup=self.card(row)
                     self.render("card",chat,n,text,markup)
+                elif row and not self.visible(row,chat):
+                    # Only edit an existing mirrored card. Never post a new
+                    # notice in an unrelated chat or keep stale action buttons.
+                    previous=self.db.execute("SELECT r.base_id,o.sent_message_id FROM r14_render r JOIN outgoing o ON o.id=r.base_id WHERE r.kind='card' AND r.chat_id=? AND r.item_id=?",(chat,n)).fetchone()
+                    if previous and previous["sent_message_id"]:
+                        self.render("card",chat,n,RETIRED_CARD,None)
 
     def list_private(self,user,update):
         rows=self.task_rows(None if user in managers(self.s) else user, user in managers(self.s))
         self.queue(f"personal:{update}",user,self.board(rows,"Мои задачи" if user not in managers(self.s) else "Управление задачами"),
             {"inline_keyboard":[[_button(f"Открыть #{r['id']}",f"r14:open:{r['id']}")] for r in rows[:16]]},raw=True)
 
-    def report(self,row,sender,text,photo,update):
+    def report(self,row,sender,text,photo,update,chat):
         text=clean(text,1000)
         if not text and not photo: return False
         n=row["id"]
@@ -405,19 +482,29 @@ class StaffDesk:
             self.db.execute("DELETE FROM r14_proofs WHERE item_id=?",(n,))
         updated=self.task(n)
         card,markup=self.card(updated,True)
-        for target in managers(self.s):
-            if target!=self.s.owner_user_id and not ready(self.db,target): continue
-            self.queue(f"review:{n}:{update}:{target}",target,card,markup,raw=True)
-            if photo:
-                oid=self.queue(f"proof:{n}:{update}:{target}",target,f"Фотоотчёт по задаче #{n}")
+        source,_=self.origin(updated)
+        target=self.author(updated)
+        destinations=[]
+        # If submitted inside the source chat, that report is already there.
+        # Otherwise publish the report back only to the original group.
+        if source in task_groups(self.s) and chat!=source:
+            self.queue(f"origin_report:{n}:{update}:{source}",source,card,markup,raw=True)
+            destinations.append(source)
+        if target is not None and target!=sender:
+            self.queue(f"review:{n}:{update}:{target}",target,card,markup if target in managers(self.s) else None,raw=True)
+            destinations.append(target)
+        if photo:
+            for dest in dict.fromkeys(destinations):
+                oid=self.queue(f"proof:{n}:{update}:{dest}",dest,f"Фотоотчёт по задаче #{n}")
                 if oid: self.db.execute("INSERT OR IGNORE INTO r14_photo_outbox VALUES(?,?)",(oid,photo))
         return True
 
     def request(self,row,sender,action,text,photo,update,chat):
         if row["status"]!="approved" or row["reported_at"] or row["user_id"]!=sender: return
+        if chat!=sender and not self.visible(row,chat): return
         if action=="report":
-            ok=self.report(row,sender,text,photo,update)
-            if ok: self.queue(f"prompt:ack:{update}",chat,"Отчёт принят на проверку руководством.")
+            ok=self.report(row,sender,text,photo,update,chat)
+            if ok: self.queue(f"prompt:ack:{update}",chat,"Отчёт сохранён. Статус задачи обновится в исходном чате.")
             return
         value=clean(text,500)
         if not value: return
@@ -432,11 +519,15 @@ class StaffDesk:
         else:
             self.db.execute("UPDATE r14_tasks SET issue=? WHERE item_id=?",(value,row["id"]))
         self.manager._history(row["id"],"r14_"+action,sender,value)
-        for target in managers(self.s):
-            if target!=self.s.owner_user_id and not ready(self.db,target): continue
-            card,markup=self.card(self.task(row["id"]),True)
-            self.queue(f"review:{row['id']}:{update}:{target}",target,card,markup,raw=True)
-        self.queue(f"prompt:ack:{update}",chat,"Передал руководству.")
+        updated=self.task(row["id"])
+        card,markup=self.card(updated,True)
+        source,_=self.origin(updated)
+        target=self.author(updated)
+        if source in task_groups(self.s) and source!=chat:
+            self.queue(f"origin_report:{row['id']}:{update}:{source}",source,card,markup,raw=True)
+        if target is not None and target!=sender:
+            self.queue(f"review:{row['id']}:{update}:{target}",target,card,markup if target in managers(self.s) else None,raw=True)
+        self.queue(f"prompt:ack:{update}",chat,"Запрос сохранён в карточке задачи.")
 
     def newtask(self,actor,update,text):
         # A manager explicitly specifies a person or the shift, not a model guess.
@@ -447,8 +538,9 @@ class StaffDesk:
         user=self.resolve(role)
         # Private manager message uses its original update id, never a synthetic source from iiko.
         finding=Finding(True,summary,"operations","normal",assignee=self.name(user) if user else "")
-        n=self.store.create_item(update_id=update,chat_id=self.s.owner_user_id,message_id=0,
+        n=self.store.create_item(update_id=update,chat_id=actor,message_id=0,
                                  source_type="r14",text=summary,finding=finding)
+        self.remember_origin(n,actor,actor)
         self.manager.capture(n,finding,summary)
         self.assign(n,user,actor,bool(user))
         card,markup=self.card(self.task(n),True)
@@ -640,9 +732,9 @@ class StaffDesk:
         if cmd=="/report":
             if self.store.record_update(update):
                 row=self.task(int(parts[1])) if len(parts)>1 and parts[1].isdigit() else None
-                if row and row["user_id"]==sender:
+                if row and row["user_id"]==sender and (private or self.visible(row,chat)):
                     self.request(row,sender,"report",parts[2] if len(parts)==3 else "",file_id,update,chat)
-                else: self.queue(f"prompt:denied:{update}",chat,"Отчёт может отправить назначенный исполнитель.")
+                else: self.queue(f"prompt:denied:{update}",chat,"Отчёт может отправить назначенный исполнитель в исходном чате или в личке с JACK.")
             return True
         if cmd in {"/tasks","/mytasks","/r14_tasks","/board","/onshift"}:
             if self.store.record_update(update):
@@ -749,7 +841,8 @@ class StaffDesk:
             if self.db.execute("SELECT 1 FROM r14_occurrences WHERE repeat_id=? AND day=?",(row["id"],day)).fetchone(): continue
             update=-(2**62+int.from_bytes(hashlib.sha256(f"r14:{row['id']}:{day}".encode()).digest()[:7],"big"))
             finding=Finding(True,row["summary"],"operations","normal")
-            n=self.store.create_item(update_id=update,chat_id=self.s.owner_user_id,message_id=0,source_type="r14",text=row["summary"],finding=finding)
+            n=self.store.create_item(update_id=update,chat_id=row["creator"],message_id=0,source_type="r14",text=row["summary"],finding=finding)
+            self.remember_origin(n,row["creator"],row["creator"])
             self.manager.capture(n,finding,row["summary"])
             user=self.team().get(row["role"])
             self.assign(n,user,row["creator"],bool(user))
@@ -773,10 +866,17 @@ class StaffDesk:
             if self.db.execute("SELECT 1 FROM outgoing WHERE event_key IN (?,?)",keys).fetchone():
                 return
             if ready(self.db,user):
-                self.queue(f"personal:reminder:{key}:{user}",user,text)
-            elif self.s.task_suggestion_chat_ids:
-                chat=min(self.s.task_suggestion_chat_ids)
-                self.queue(f"group:reminder:{key}:{user}",chat,self.mention(user)+", "+esc(text),raw=True)
+                self.queue(f"personal:reminder:{key}:{user}",user,text,
+                           _markup([_button(f"Открыть #{row['id']}",f"r14:open:{row['id']}")]) if key.startswith("assigned:") else None)
+            else:
+                chat,_=self.origin(row)
+                if chat in task_groups(self.s):
+                    self.queue(f"group:reminder:{key}:{user}",chat,self.mention(user)+", "+esc(text),raw=True)
+                elif key.startswith("assigned:"):
+                    target=self.author(row)
+                    if target is not None:
+                        self.queue(f"private:undelivered:{row['id']}:{row['revision']}",target,
+                                   f"Задача #{row['id']} сохранена. Исполнителю нужно открыть личку JACK и нажать /start. В группы не публикую.")
         active=self.task_rows()
         for row in active:
             if not row["user_id"] or row["reported_at"]: continue
@@ -790,14 +890,20 @@ class StaffDesk:
             if remaining<=-1800:
                 notify(row,f"late:{n}:{rev}:{row['due_at_utc']}",f"Задача #{n} просрочена. Укажи причину и новый срок в карточке.")
             if remaining<=-86400:
-                for target in managers(self.s):
-                    if target==self.s.owner_user_id or ready(self.db,target):
-                        self.queue(f"private:overdue:{n}:{rev}:{target}:{day}",target,f"Просрочка более суток: #{n} {row['summary'][:200]}, {self.name(row['user_id'])}.")
+                target=self.author(row)
+                if target is not None:
+                    self.queue(f"private:overdue:{n}:{rev}:{target}:{day}",target,f"Просрочка более суток: #{n} {row['summary'][:200]}, {self.name(row['user_id'])}.")
         if local.hour==13 and local.minute>=30:
             for uid in self.team().values():
                 rows=[r for r in active if r["user_id"]==uid and not r["reported_at"]]
                 if rows:
-                    notify(rows[0],f"daily:{day}", "Незакрытые задачи: "+", ".join(f"#{r['id']}" for r in rows[:25])+". Открой /tasks.")
+                    if ready(self.db,uid):
+                        notify(rows[0],f"daily:{day}", "Незакрытые задачи: "+", ".join(f"#{r['id']}" for r in rows[:25])+". Открой /tasks.")
+                    else:
+                        for chat in task_groups(self.s):
+                            scoped=[r for r in rows if self.visible(r,chat)]
+                            if scoped:
+                                notify(scoped[0],f"daily:{day}:{chat}", "Незакрытые задачи этого чата: "+", ".join(f"#{r['id']}" for r in scoped[:25])+". Открой /tasks.")
 
     def tick(self,now=None):
         if not self.active() or not self.s.sending_enabled: return
