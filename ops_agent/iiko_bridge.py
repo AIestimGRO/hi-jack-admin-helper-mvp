@@ -42,13 +42,17 @@ class IikoDesk:
     def command(self, text):
         word = text.strip().casefold()
         kind = COMMANDS.get(word) or PHRASES.get(word)
+        query = ""
+        if not kind and word and word.split(maxsplit=1)[0] in ("/iiko_stock", "/iiko_prices") and " " in word:
+            prefix, query = word.split(maxsplit=1)
+            kind = COMMANDS[prefix]
         if kind is None:
             return None
         if not self.enabled:
             return "Интеграция iiko пока выключена."
         try:
             with open_readonly(self.path) as db:
-                return report(db, self.org, datetime.now(MSK).date(), kind, load_audit_config(self.audit_path))
+                return report(db, self.org, datetime.now(MSK).date(), kind, load_audit_config(self.audit_path), query)
         except (OSError, sqlite3.Error, ValueError, KeyError):
             return "Данные iiko пока недоступны. Проверь журнал синхронизации."
 
@@ -76,11 +80,11 @@ class IikoDesk:
                     (self.org,)).fetchone()
                 if old and old[1] == stock_at:
                     return
-                issues = stock_issues(catalog, stock)
+                issues = stock_issues(catalog, stock, include_low=True)
                 signature = hashlib.sha256(repr(sorted((s,p) for s,p,_ in issues)).encode()).hexdigest() if issues else ""
                 with self.store.conn:
                     if issues and (not old or old[0] != signature):
-                        summary = "Сверить отрицательные остатки iiko с фактическим наличием и документами."
+                        summary = "Сверить отрицательные остатки и позиции ниже минимума с фактическим наличием и документами."
                         detail = summary + "\n" + "\n".join(x[2] for x in issues[:30])
                         # Synthetic update IDs are negative and namespaced. This item
                         # has no real Telegram source message; it remains private.
