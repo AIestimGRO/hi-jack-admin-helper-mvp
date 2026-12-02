@@ -247,7 +247,8 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
              "Документы списаний: " + (str(len(writeoffs)) if wc else "н/д"),
              "Остатки получены: " + str(stock_at or "н/д"),
              "Отрицательные учётные остатки: " + (str(len(stock_issues(catalog, stock))) if stock_at and cat_at else "н/д"),
-             "Финансовые счета: " + str(len(finance.get("finance", []))) + "; выгрузка " + str(finance_at or "н/д"),
+             ("Финансовые проводки: " + str(len(finance["finance"])) + " счетов; выгрузка " + str(finance_at)
+              if finance_at else "Финансовые проводки: нет подтверждённых данных (не ноль)."),
              "Чистая прибыль не рассчитана: нужна сверка возвратов, проводок и расходов."]
     for job in ("sales", "invoices", "writeoffs", "finance"):
         run = conn.execute("SELECT status,requested_at FROM iiko_sync_runs WHERE organization_id=? AND job=? ORDER BY slot_at DESC LIMIT 1", (org,job)).fetchone()
@@ -258,6 +259,10 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
         else:
             lines.append(f"{job}: обновлено {run[1]}")
     if kind == "finance":
+        directory, directory_at, _ = latest(conn, org, "directory")
+        lines.append("Справочник счетов: " + (str(len(directory.get("accounts", []))) if directory_at else "н/д"))
+        if not finance_at:
+            lines.append("Доступна базовая аналитика OLAP; получение проводок требует отдельной проверки API.")
         for account in finance.get("finance", [])[:35]:
             lines.append(f"{account.get('name')}: изменение за период {fmt(number(account.get('periodChangeAmount')))}")
         lines.append("Изменения разных счетов не суммируются (двойная запись).")
