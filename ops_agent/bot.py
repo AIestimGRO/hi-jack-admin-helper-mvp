@@ -192,6 +192,8 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
     agent.multichat.daily_tick(analyzer=agent.analyzer)
     if getattr(agent, 'iiko', None) is not None:
         agent.iiko.tick(agent.manager)
+    if getattr(agent, 'jackside', None) is not None:
+        agent.jackside.tick()
     deliver_pending(api, settings, store)
     return len(result)
 
