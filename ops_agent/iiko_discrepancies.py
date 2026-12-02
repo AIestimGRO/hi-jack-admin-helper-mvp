@@ -15,8 +15,9 @@ def _name(value):
 
 def _parallel_name(value):
     name = _name(value)
-    # A standalone prefix/suffix only; never strip arbitrary substrings.
-    pattern = r"^бш[\s:._-]+|[\s:._-]+бш$"
+    # Recognize explicit wording and compact suffixes as audit candidates.
+    # A candidate is not a confirmed identity or a saleable balance.
+    pattern = r"^(?:бш|без штрихкода)[\s:._-]+|[\s:._-]*бш$|[\s:._-]+без штрихкода$"
     stripped = re.sub(pattern, "", name).strip()
     return stripped if stripped != name and stripped else None
 
@@ -45,7 +46,8 @@ def candidate_pairs(products):
         if name is None:
             continue
         matches = [mid for mid, m in index.items()
-                   if mid != pid and _parallel_name(m.get("name")) is None
+                   if mid != pid and m.get("type") != "OUTER"
+                   and p.get("type") != "OUTER" and _parallel_name(m.get("name")) is None
                    and _name(m.get("name")) == name and _same_unit(m, p)]
         result.append({"parallel_id": pid, "candidate_ids": sorted(matches),
                        "status": "review_required"})
@@ -81,6 +83,8 @@ def audit_discrepancies(products, stores, stock, approved_pairs, organization_id
             raise ValueError("Mapping contains missing or inactive product")
         if (_parallel_name(index[parallel].get("name")) is None
                 or _parallel_name(index[main].get("name")) is not None
+                or index[parallel].get("type") == "OUTER"
+                or index[main].get("type") == "OUTER"
                 or not _same_unit(index[parallel], index[main])):
             raise ValueError("Mapping requires a BШ alias and equal units")
     balances = {}
