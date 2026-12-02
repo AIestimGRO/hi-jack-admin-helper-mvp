@@ -30,6 +30,12 @@ def latest_slot(job, now):
 
 
 def collect_catalog(client, org):
+    organizations = client.read("/api/1/organizations", {})
+    if not isinstance(organizations, dict) or not any(
+        isinstance(o, dict) and o.get("id") == org
+        for o in organizations.get("organizations", [])
+    ):
+        raise ValueError("Configured organization not available")
     stores = client.read("/api/inventory/v2/storages/list", {"limit": 100, "offset": 0})
     rows = stores.get("stores") if isinstance(stores, dict) else None
     if not isinstance(rows, list) or len(rows) >= 100:
@@ -73,6 +79,13 @@ def run_due(store, client, org, *, clock=lambda: datetime.now(timezone.utc)):
     prepare(conn)
     now = clock()
     results = {}
+    recent_global_failure = conn.execute(
+        "SELECT finished_at FROM iiko_sync_runs WHERE organization_id=? "
+        "AND status='failed' AND (error LIKE '%HTTP 429%' OR error LIKE '%HTTP 401%') "
+        "ORDER BY finished_at DESC LIMIT 1", (org,)
+    ).fetchone()
+    if recent_global_failure and now - datetime.fromisoformat(recent_global_failure[0]) < RETRY_DELAY:
+        return {"api": "retry cooldown"}
     for job in SCHEDULE:
         slot = _utc(latest_slot(job, now))
         row = conn.execute(
