@@ -24,6 +24,11 @@ SCHEDULE = {"catalog": (3,), "stock": (3, 15),
             "writeoffs": (3, 15),
             "directory": (3,), "finance": (12,)}
 RETRY_DELAY = timedelta(minutes=15)
+CORE_JOBS = tuple(job for job in SCHEDULE if job != "finance")
+
+
+def enabled_jobs(finance_enabled=False):
+    return tuple(SCHEDULE) if finance_enabled else CORE_JOBS
 
 
 def latest_slot(job, now):
@@ -97,7 +102,7 @@ def run_due(store, client, org, *, clock=lambda: datetime.now(timezone.utc), job
     ).fetchone()
     if recent_global_failure and now - datetime.fromisoformat(recent_global_failure[0]) < RETRY_DELAY:
         return {"api": "retry cooldown"}
-    for job in (SCHEDULE if jobs is None else jobs):
+    for job in (enabled_jobs() if jobs is None else jobs):
         slot = _utc(latest_slot(job, now))
         row = conn.execute(
             "SELECT status,attempts,finished_at FROM iiko_sync_runs "
@@ -152,13 +157,17 @@ def main():
     parser = argparse.ArgumentParser(description="iiko inventory scheduler, one tick")
     parser.add_argument("--run", action="store_true", help="Execute due jobs (default: show plan)")
     parser.add_argument("--backfill", action="store_true", help="Backfill six months, resume from saved windows")
+    parser.add_argument("--finance", action="store_true", help="Opt in to experimental account postings")
     parser.add_argument("--credentials")
     parser.add_argument("--database")
     parser.add_argument("--organization")
     args = parser.parse_args()
     now = datetime.now(timezone.utc)
-    for job in SCHEDULE:
+    jobs = enabled_jobs(args.finance or os.getenv("HJOPS_IIKO_FINANCE_ENABLED", "").lower() == "true")
+    for job in jobs:
         print(job, "latest slot:", latest_slot(job, now).isoformat())
+    if "finance" not in jobs:
+        print("finance: disabled (experimental account postings; basic OLAP available)")
     if not args.run and not args.backfill:
         print("PLAN ONLY; no API or database access")
         return
@@ -180,11 +189,12 @@ def main():
             if args.backfill:
                 print("New history windows:", backfill(store, client, args.organization))
                 return
-            results = run_due(store, client, args.organization)
+            results = run_due(store, client, args.organization, jobs=jobs)
             for job, result in results.items():
                 print(job, result)
-            print("Database integrity:", store.conn.execute("PRAGMA integrity_check").fetchone()[0])
-            if any(r.startswith("failed:") or r == "retry cooldown" for r in results.values()):
+            integrity = store.conn.execute("PRAGMA integrity_check").fetchone()[0]
+            print("Database integrity:", integrity)
+            if integrity != "ok" or any(r.startswith("failed:") or r == "retry cooldown" for r in results.values()):
                 raise SystemExit(1)
         finally:
             os.close(fd)
