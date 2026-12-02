@@ -14,7 +14,9 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
+from urllib.parse import quote
+import re
 
 from .ai import OpenAIAnalyzer, RuleAnalyzer
 from .core import OperationsAgent, Settings, Store
@@ -30,6 +32,7 @@ class TelegramAPI:
         if not token:
             raise ValueError("Set HJOPS_TELEGRAM_BOT_TOKEN for a dedicated ops bot")
         self._base_url = f"https://api.telegram.org/bot{token}/"
+        self._file_url = f"https://api.telegram.org/file/bot{token}/"
 
     def call(self, method: str, payload: dict) -> object:
         request = Request(
@@ -47,6 +50,31 @@ class TelegramAPI:
         if not isinstance(decoded, dict) or not decoded.get("ok"):
             raise TelegramError("Telegram returned an unsuccessful response")
         return decoded.get("result")
+
+
+    def download_file(self, file_id: str, max_bytes: int) -> bytes:
+        # Never pass a token-bearing Telegram URL to the model. Fixed host,
+        # bounded read, no redirects and no arbitrary URL or directory traversal.
+        info = self.call("getFile", {"file_id": file_id})
+        if not isinstance(info,dict):
+            raise TelegramError("Invalid Telegram file")
+        path=info.get("file_path")
+        size=info.get("file_size")
+        if (not isinstance(path,str) or not re.fullmatch(r"[A-Za-z0-9_./-]{1,512}",path)
+                or any(p in {"",".",".."} for p in path.split("/"))
+                or isinstance(size,int) and size>max_bytes):
+            raise TelegramError("Invalid or oversized Telegram file")
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self,req,fp,code,msg,headers,newurl):
+                return None
+        try:
+            with build_opener(NoRedirect()).open(Request(self._file_url+quote(path,safe="/")),timeout=20) as response:
+                data=response.read(max_bytes+1)
+        except (HTTPError,URLError,TimeoutError,OSError,ValueError):
+            raise TelegramError("Telegram file download failed") from None
+        if not data or len(data)>max_bytes:
+            raise TelegramError("Telegram file exceeds configured limit")
+        return data
 
 
 def verify_bot_identity(api: TelegramAPI, expected_username: str) -> str:
@@ -123,6 +151,13 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
             if key.startswith("r14:board:") and type(message_id) is int:
                 try:
                     api.call("pinChatMessage",{"chat_id":target,"message_id":message_id,"disable_notification":True})
+                    if key.startswith("r14:board:shift:"):
+                        previous=store.conn.execute("SELECT sent_message_id FROM outgoing WHERE target_chat_id=? AND event_key LIKE 'r14:board:shift:%' AND id<? AND sent_message_id IS NOT NULL ORDER BY id DESC LIMIT 1",(target,row["id"])).fetchone()
+                        if previous and previous[0]!=message_id:
+                            try:
+                                api.call("unpinChatMessage",{"chat_id":target,"message_id":previous[0]})
+                            except TelegramError:
+                                logging.info("Previous shift card could not be unpinned")
                 except TelegramError:
                     logging.info("R1.4 board is available but pin permission is missing")
             count += 1
@@ -188,6 +223,10 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
         agent.staff_v14.tick()
     if getattr(agent, "stock_v22", None) is not None:
         agent.stock_v22.tick()
+    if getattr(agent, "shift_checklist", None) is not None:
+        agent.shift_checklist.tick()
+    if getattr(agent, "media_v1", None) is not None:
+        agent.media_v1.tick()
     agent.manager.tick()
     agent.multichat.daily_tick(analyzer=agent.analyzer)
     if getattr(agent, 'iiko', None) is not None:
@@ -286,6 +325,7 @@ def main() -> None:
     agent = OperationsAgent(settings, store, analyzer=analyzer,
                             strategy_analyzer=strategy_analyzer,
                             dialogue_analyzer=dialogue_analyzer)
+    agent.media_v1.download = api.download_file
     if args.once:
         poll_once(api, settings, store, agent)
     else:

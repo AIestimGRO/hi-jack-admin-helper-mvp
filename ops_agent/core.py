@@ -27,6 +27,9 @@ from .private_profiles import load_private_profile
 from .dialogue import DialogueDesk
 from .staff_v14 import StaffDesk
 from .stock_v22 import StockDesk
+from .memory_v2 import MemoryDesk
+from .media_v1 import MediaDesk
+from .shift_checklist import ShiftChecklist
 from .iiko_bridge import IikoDesk
 
 log = logging.getLogger(__name__)
@@ -458,6 +461,10 @@ class OperationsAgent:
         self.iiko = IikoDesk(settings, store)
         self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
         self.stock_v22 = StockDesk(settings, store, self.iiko, self.staff_v14)
+        self.memory_v2 = MemoryDesk(settings, store)
+        self.dialogue.memory = self.memory_v2
+        self.media_v1 = MediaDesk(settings, store, dialogue_analyzer or self.analyzer)
+        self.shift_checklist = ShiftChecklist(settings, store, self.staff_v14, self.stock_v22)
         leadership = load_private_profile(
             settings.leadership_profile_path, frozenset({"context"})
         )
@@ -533,9 +540,16 @@ class OperationsAgent:
             return
         if event_type == "message" and not message.get("sender_chat"):
             with self.store.conn:
+                if role in {"operations","strategy","staff","dealer"} and not self.store.conn.execute(
+                        "SELECT 1 FROM processed_updates WHERE update_id=?", (update_id,)).fetchone():
+                    self.memory_v2.observe(chat_id, role, message)
+                if self.shift_checklist.handle(update_id, message, chat_id, sender_id, text):
+                    return
                 if self.stock_v22.handle(update_id, message, chat_id, sender_id, text):
                     return
                 if self.staff_v14.handle(update_id, message, role, chat_id, sender_id, text):
+                    return
+                if self.media_v1.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return
         if not private_owner and role is None:
             return
@@ -640,6 +654,10 @@ class OperationsAgent:
         if not isinstance(source, dict) or not isinstance(chat, dict):
             return
         data = callback.get("data")
+        if isinstance(data, str) and data.startswith("rshift:"):
+            with self.store.conn:
+                self.shift_checklist.callback(update_id, callback)
+            return
         if isinstance(data, str) and data.startswith("r22:"):
             with self.store.conn:
                 self.stock_v22.callback(update_id, callback)
@@ -758,9 +776,18 @@ class OperationsAgent:
         owner_id = self.settings.owner_user_id
         answer = "Неизвестная команда. /help"
         markup: dict | None = None
-        stock_answer = self.stock_v22.owner_command(text, owner_id)
-        iiko_answer = self.iiko.command(text) if stock_answer is None else None
-        if stock_answer is not None:
+        new_answer = self.media_v1.apply_voice(text, update_id, self.staff_v14)
+        if new_answer is None:
+            new_answer = self.memory_v2.owner_command(text)
+        if new_answer is None:
+            new_answer = self.media_v1.owner_command(text)
+        if new_answer is None:
+            new_answer = self.shift_checklist.owner_command(text)
+        stock_answer = self.stock_v22.owner_command(text, owner_id) if new_answer is None else None
+        iiko_answer = self.iiko.command(text) if new_answer is None and stock_answer is None else None
+        if new_answer is not None:
+            answer = new_answer
+        elif stock_answer is not None:
             answer = stock_answer
         elif iiko_answer is not None:
             answer = iiko_answer
@@ -774,6 +801,9 @@ class OperationsAgent:
                 "/iiko_stock_raw НАЗВАНИЕ — исходный остаток без фильтра\n"
                 "/stock_policy, /stock_catalog, /stock_mode — режимы складского контроля\n"
                 "/tournament_day ДАТА ВРЕМЯ, /tournament_days, /perish_status — скоропорт\n"
+                "/people, /person_set, /memory_find — память и люди\n"
+                "/media_status, /media_on, /media_chat — медиа (явное включение)\n"
+                "/checklist_template, /checklist_set, /checklist_status — чек-лист смены\n"
                 "/board — задачи с исполнителями и сроками\n"
                 "/assign ID имя, /due ID ISO — ответственный и срок\n"
                 "/history ID — история поручения\n"
