@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from fastapi.responses import JSONResponse
 PREFIX = "/api/integrations/v1"
 READ_SCOPES = frozenset({
     "vault.catalog.read", "vault.cards.read", "vault.events.read",
+    "vault.reconciliation.read",
 })
 RESERVED_SCOPES = frozenset({
     "quiz.history.read", "quiz.questions.read", "quiz.draft.create",
@@ -164,6 +166,34 @@ def build_ops_api(db_path: Path) -> FastAPI:
         """, clauses, params, "r.id", limit,
             ("created_at","valid_from","valid_until","activated_at",
              "activation_expires_at","redeemed_at","cancelled_at"))
+
+    @api.get(PREFIX + "/vault/reconciliation", dependencies=[Depends(_require("vault.reconciliation.read"))])
+    def reconciliation(after_id: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+                       since: datetime | None = None, until: datetime | None = None):
+        # Closed cards only. Never return the numeric activation code, card
+        # bearer code, or a fingerprint of a currently redeemable card.
+        # The service token holder can enumerate the 10,000 possible codes;
+        # this is a transport/storage minimization measure, not anonymity.
+        clauses = ["r.id>?", "r.status IN ('redeemed','expired','cancelled')"]
+        params = [after_id]
+        _range(clauses, params, "r.activated_at", since, until)
+        page = _page(db_path, """
+            SELECT r.id,r.catalog_reward_id,r.status,r.activated_at,
+                   r.activation_expires_at,r.redeemed_at,r.cancelled_at,
+                   r.activation_code
+            FROM vault_member_rewards r
+        """, clauses, params, "r.id", limit,
+            ("activated_at","activation_expires_at","redeemed_at","cancelled_at"))
+        key = hmac.digest(os.environ["HJC_OPS_API_TOKEN"].encode(),
+                          b"jackside/reconciliation/key/v1", "sha256")
+        for row in page["items"]:
+            code = row.pop("activation_code")
+            row["code_fingerprint"] = (
+                hmac.digest(key, f"card:{row['id']}:{code}".encode(), "sha256").hex()
+                if isinstance(code, str) and re.fullmatch(r"[0-9]{4}", code)
+                and row["activated_at"] and row["activation_expires_at"] else None
+            )
+        return page
 
     @api.get(PREFIX + "/vault/events", dependencies=[Depends(_require("vault.events.read"))])
     def events(after_id: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
