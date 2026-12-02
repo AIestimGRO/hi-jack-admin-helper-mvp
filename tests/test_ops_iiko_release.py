@@ -6,7 +6,7 @@ import pytest
 
 from ops_agent.iiko_analytics import day_rows, purchase_prices, stock_issues, report
 from ops_agent.iiko_history import history_start, windows, prepare_history
-from ops_agent.iiko_scheduler import prepare, latest_slot
+from ops_agent.iiko_scheduler import prepare, latest_slot, enabled_jobs, run_due, CORE_JOBS
 from ops_agent.iiko_finance import collect_finance
 from ops_agent.iiko_storage import InventoryStore
 from ops_agent.core import Settings, Store, OperationsAgent
@@ -136,3 +136,34 @@ def test_report_target_cannot_be_staff(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         OperationsAgent(settings, ops)
     ops.conn.close()
+
+
+def test_financial_postings_explicit_opt_in():
+    assert "finance" not in enabled_jobs()
+    assert "finance" in enabled_jobs(True)
+    assert set(CORE_JOBS) == {"catalog", "stock", "sales", "invoices", "writeoffs", "directory"}
+
+
+def test_default_sync_never_calls_experimental_finance(inventory, monkeypatch):
+    from ops_agent import iiko_scheduler as scheduler
+    calls = []
+    def collect(client, org, job, at):
+        calls.append(job)
+        return {job: []}
+    def directory(client):
+        calls.append("directory")
+        return {"accounts": [], "suppliers": []}
+    def finance(*args):
+        pytest.fail("Experimental finance called without opt-in")
+    monkeypatch.setattr(scheduler, "collect", collect)
+    monkeypatch.setattr(scheduler, "collect_directory", directory)
+    monkeypatch.setattr(scheduler, "collect_finance", finance)
+    result = run_due(inventory, object(), ORG, clock=lambda: NOW)
+    assert set(calls) == set(CORE_JOBS)
+    assert all(v.startswith("ok:") for v in result.values())
+
+
+def test_missing_finance_report_does_not_claim_zero(inventory):
+    text = report(inventory.conn, ORG, TODAY, "finance")
+    assert "нет подтверждённых данных (не ноль)" in text
+    assert "Чистая прибыль не рассчитана" in text
