@@ -126,7 +126,23 @@ def purchase_prices(invoices):
     return result
 
 
-def stock_issues(catalog, stock):
+def minimum_for_store(product, store):
+    explicit = product.get("minimumStoreBalanceLevels")
+    if explicit is not None and not isinstance(explicit, list):
+        return None
+    matches = [r for r in (explicit or []) if isinstance(r, dict) and r.get("storeId") == store]
+    if len(matches) > 1:
+        return None
+    if matches:
+        flag = matches[0].get("valueAssigned")
+        if flag is True:
+            return number(matches[0].get("value"))
+        if flag is not False:
+            return None
+    return number(product.get("defaultMinimumStoreBalanceLevel"))
+
+
+def stock_issues(catalog, stock, *, include_low=False):
     products = {p["productId"]: p for p in catalog.get("products", []) if not p.get("isDeleted")}
     stores = {s["id"]: s for s in catalog.get("stores", []) if not s.get("deleted")}
     issues = []
@@ -139,6 +155,10 @@ def stock_issues(catalog, stock):
         # Do not silently normalize BSH or infer sellable quantities.
         if qty < 0:
             issues.append((sid, pid, f"{s.get('name')}: {p.get('name')} — {qty}"))
+        elif include_low and p.get("type") == "GOODS":
+            minimum = minimum_for_store(p, sid)
+            if minimum is not None and minimum > 0 and qty < minimum:
+                issues.append((sid, pid, f"{s.get('name')}: {p.get('name')} — {qty}, минимум {minimum} (сверить)"))
     return issues
 
 
