@@ -72,3 +72,17 @@ def test_deleted_warehouse_excluded():
 def test_duplicate_stock_rejected():
     with pytest.raises(ValueError):
         audit([row("main", 40), row("alias", -15), row("alias", -15)])
+
+
+@pytest.mark.parametrize("label", ["напитокбш", "напиток без штрихкода", "без штрихкода напиток"])
+def test_extended_labels_are_review_candidates(label):
+    products = [
+        {"productId": "p", "name": label, "amountUnitId": "bottle", "type": "GOODS"},
+        {"productId": "m", "name": "напиток", "amountUnitId": "bottle", "type": "GOODS"},
+        {"productId": "external", "name": "напиток", "amountUnitId": "bottle", "type": "OUTER"},
+    ]
+    assert candidate_pairs(products) == [
+        {"parallel_id": "p", "candidate_ids": ["m"], "status": "review_required"}
+    ]
+    with pytest.raises(ValueError):
+        audit([], {"p": "external"}, products=products)
