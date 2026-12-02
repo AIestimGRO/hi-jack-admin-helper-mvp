@@ -226,9 +226,9 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
         directory, _, _ = latest(conn, org, "directory")
         suppliers = {p["id"]: p.get("name", "") for p in directory.get("suppliers", [])}
         lines = [f"История закупок: {covered}/{(today-start).days} дней; сравнимых групп: {len(prices)}"]
-        for (pid, unit, container, supplier), values in sorted(prices.items(), key=lambda x: x[1][-1][0], reverse=True)[:20]:
-            if query and query.casefold() not in products.get(pid,pid).casefold():
-                continue
+        matching = [(key, values) for key, values in prices.items()
+                    if not query or query.casefold() in products.get(key[0],key[0]).casefold()]
+        for (pid, unit, container, supplier), values in sorted(matching, key=lambda x: x[1][-1][0], reverse=True)[:20]:
             lines.append(f"{products.get(pid,pid)} / {suppliers.get(supplier,supplier)}: "
                          f"посл. {fmt(values[-1][1])}; мин–макс {fmt(min(v[1] for v in values))}–{fmt(max(v[1] for v in values))}; "
                          f"строк {len(values)}")
@@ -249,6 +249,14 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
              "Отрицательные учётные остатки: " + (str(len(stock_issues(catalog, stock))) if stock_at and cat_at else "н/д"),
              "Финансовые счета: " + str(len(finance.get("finance", []))) + "; выгрузка " + str(finance_at or "н/д"),
              "Чистая прибыль не рассчитана: нужна сверка возвратов, проводок и расходов."]
+    for job in ("sales", "invoices", "writeoffs", "finance"):
+        run = conn.execute("SELECT status,requested_at FROM iiko_sync_runs WHERE organization_id=? AND job=? ORDER BY slot_at DESC LIMIT 1", (org,job)).fetchone()
+        if not run:
+            lines.append(f"{job}: нет синхронизации")
+        elif run[0] != "ok":
+            lines.append(f"{job}: последняя попытка неуспешна; использована история, если доступна")
+        else:
+            lines.append(f"{job}: обновлено {run[1]}")
     if kind == "finance":
         for account in finance.get("finance", [])[:35]:
             lines.append(f"{account.get('name')}: изменение за период {fmt(number(account.get('periodChangeAmount')))}")
