@@ -13,10 +13,13 @@ from pathlib import Path
 
 from .iiko import IikoClient, IikoError, MSK, load_credentials
 from .iiko_storage import InventoryStore, _normalize, _utc
+from .iiko_feeds import collect_feed
 
 # Only implemented jobs are enabled. Future sales/invoice/finance/report
 # jobs must not appear successful before their collectors exist.
-SCHEDULE = {"catalog": (3,), "stock": (3, 15)}
+SCHEDULE = {"catalog": (3,), "stock": (3, 15),
+            "sales": (0, 6, 12, 18), "invoices": (0, 4, 8, 12, 16, 20),
+            "writeoffs": (0, 4, 8, 12, 16, 20)}
 RETRY_DELAY = timedelta(minutes=15)
 
 
@@ -50,6 +53,8 @@ def collect(client, org, job, at):
         data = collect_catalog(client, org)
     elif job == "stock":
         data = {"stock": client.stock(org, at)}
+    elif job in ("sales", "invoices", "writeoffs"):
+        return collect_feed(client, org, job, at)
     else:
         raise ValueError("Unknown job")
     return {kind: list(_normalize(kind, rows, org).values()) for kind, rows in data.items()}
@@ -73,7 +78,7 @@ def prepare(conn):
     conn.commit()
 
 
-def run_due(store, client, org, *, clock=lambda: datetime.now(timezone.utc)):
+def run_due(store, client, org, *, clock=lambda: datetime.now(timezone.utc), jobs=None):
     """Caller holds the process lock. Publish only validated complete datasets."""
     conn = store.conn
     prepare(conn)
@@ -86,7 +91,7 @@ def run_due(store, client, org, *, clock=lambda: datetime.now(timezone.utc)):
     ).fetchone()
     if recent_global_failure and now - datetime.fromisoformat(recent_global_failure[0]) < RETRY_DELAY:
         return {"api": "retry cooldown"}
-    for job in SCHEDULE:
+    for job in (SCHEDULE if jobs is None else jobs):
         slot = _utc(latest_slot(job, now))
         row = conn.execute(
             "SELECT status,attempts,finished_at FROM iiko_sync_runs "
