@@ -11,7 +11,8 @@ DOC_FIELDS = ("documentId", "date", "number", "processed", "deleted",
               "dateModified", "sumWithoutVat", "sum", "revision")
 ITEM_FIELDS = ("productId", "product", "amount", "quantity", "amountUnitId",
                "unitId", "storeId", "storageId", "price", "sum", "sumWithoutVat",
-               "cost", "costSum", "amountUnit", "containerId")
+               "cost", "costSum", "amountUnit", "containerId", "actualAmount",
+               "priceWithoutVat", "num", "productArticle", "isAdditionalExpense", "vatPercent")
 SALES_GROUP = ["OpenDate.Typed", "DishId", "DishName", "DishCategory",
                "Storned", "OrderDeleted", "DeletedWithWriteoff"]
 SALES_SUM = ["DishAmountInt", "DishDiscountSumInt", "DishReturnSum",
@@ -34,10 +35,12 @@ def _reference(value):
     return value if _scalar(value) else None
 
 
-def collect_feed(client, org, job, at):
+def collect_feed(client, org, job, at, *, date_from=None, date_to=None):
     today = at.astimezone(MSK).date()
-    start = (today - timedelta(days=WINDOW_DAYS)).isoformat()
-    end = today.isoformat()
+    start = (date_from or today - timedelta(days=WINDOW_DAYS)).isoformat()
+    end = (date_to or today).isoformat()
+    if start >= end:
+        raise ValueError("Invalid date window")
     window = {"from": start, "to": end}
     if job == "sales":
         response = client.read("/api/reporting/v1/olap/get", {
