@@ -129,3 +129,48 @@ def test_event_cursor_and_period(integration):
                           params={"since": "2026-12-01T13:00:00+03:00",
                                   "until": "2026-12-01T13:16:00+03:00"}).json()
     assert [e["id"] for e in filtered["items"]] == [1]
+
+
+def test_reconciliation_scope_closed_only_and_fingerprint(integration, monkeypatch):
+    import hmac
+    client, headers, path, legacy = integration
+    with sqlite3.connect(path) as conn:
+        conn.execute("""
+            INSERT INTO vault_member_rewards
+            SELECT 4,client_id,catalog_reward_id,source_type,price_paid_jc,
+                   'active',created_at,valid_from,valid_until,activated_at,
+                   activation_expires_at,NULL,NULL,NULL,NULL,'active-secret','0123'
+            FROM vault_member_rewards WHERE id=1
+        """)
+        conn.execute("UPDATE vault_member_rewards SET activation_code='0123' WHERE id=1")
+    before = path.read_bytes()
+    url = PREFIX + "/vault/reconciliation"
+    token = headers["Authorization"].removeprefix("Bearer ")
+    key = hmac.digest(token.encode(), b"jackside/reconciliation/key/v1", "sha256")
+    expected = hmac.digest(key, b"card:1:0123", "sha256").hex()
+    monkeypatch.setenv("HJC_OPS_API_SCOPES", "vault.cards.read")
+    assert client.get(url, headers=headers).status_code == 403
+    monkeypatch.setenv("HJC_OPS_API_SCOPES", "vault.reconciliation.read")
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=headers).status_code == 200
+    response = client.get(url, headers=headers)
+    rows = response.json()["items"]
+    assert [r["id"] for r in rows] == [1, 2, 3]
+    assert rows[0]["code_fingerprint"] == expected
+    assert rows[1]["code_fingerprint"] is None
+    assert rows[2]["code_fingerprint"] is None
+    assert all("activation_code" not in r and "code" not in r for r in rows)
+    assert "secret" not in response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    first = client.get(url, headers=headers, params={"limit": 1}).json()
+    assert first["has_more"]
+    assert first["next_cursor"] == 1
+    assert [r["id"] for r in client.get(url, headers=headers,
+        params={"after_id": 1}).json()["items"]] == [2, 3]
+    assert client.get(url, headers=headers, params={"since": "2026-12-01T10:00:00"}).status_code == 422
+    assert [r["id"] for r in client.get(url, headers=headers,
+        params={"since": "2026-12-01T10:00:00+00:00",
+                "until": "2026-12-01T10:02:00+00:00"}).json()["items"]] == [1]
+    assert client.get(PREFIX + "/vault/cards", headers=headers).status_code == 403
+    assert path.read_bytes() == before
+    assert not legacy
