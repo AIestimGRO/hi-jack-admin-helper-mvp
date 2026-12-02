@@ -4,6 +4,8 @@ on:
     branches:
       - feature/hj-ops-r14-candidate-20261202
       - feature/hj-ops-agent-pilot-20261201
+      - feature/hj-ops-memory-vision-shift
+      - feature/hj-ops-unified-r31c-intelligence
   pull_request:
     paths:
       - 'ops_agent/**'

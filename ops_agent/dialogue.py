@@ -107,13 +107,26 @@ class DialogueDesk:
             "INSERT OR IGNORE INTO dialogue_checks(update_id,chat_id) VALUES(?,?)",
             (update_id, chat_id),
         )
-        # Current conversation only, never cross-chat context. Stored texts are redacted.
+        # Current conversation plus scoped retrieval; never cross-chat context.
         history = self.store.conn.execute(
-            "SELECT sender_id,body FROM observations WHERE chat_id=? "
+            "SELECT sender_id,body,message_id FROM observations WHERE chat_id=? "
             "ORDER BY id DESC LIMIT 12", (chat_id,),
         ).fetchall()
         context = "\n".join(f"{row['sender_id']}: {row['body'][:450]}"
                             for row in reversed(history))[:4000]
+        memory = getattr(self, "memory", None)
+        if memory is not None:
+            sender_id = (message.get("from") or {}).get("id")
+            if type(sender_id) is int:
+                context = memory.context(chat_id, sender_id, text, history)
+                if direct:
+                    who = memory.who(chat_id, sender_id, text)
+                    if who:
+                        sent = self.store.conn.execute("SELECT COUNT(*) FROM dialogue_sends WHERE chat_id=? AND created_at>=datetime('now','-1 hour')",(chat_id,)).fetchone()[0]
+                        if sent < _MAX_REPLIES_PER_HOUR:
+                            self.store.queue(f"dialogue:{update_id}",chat_id,who,reply_to=message_id)
+                            self.store.conn.execute("INSERT OR IGNORE INTO dialogue_sends(update_id,chat_id) VALUES(?,?)",(update_id,chat_id))
+                        return
         topic = str(session["topic"]) if session is not None else ""
         try:
             decision = model(role=role, topic=topic, message=observation_text(text)[:1200],
