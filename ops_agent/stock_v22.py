@@ -366,6 +366,13 @@ class StockDesk:
             chat=min(self.s.task_suggestion_chat_ids)
             attendance={r["user_id"]:r["status"] for r in self.db.execute("SELECT user_id,status FROM r14_attendance WHERE day=?",(day,))}
             team=set(self.staff.team().values())
+            if local.date().isoformat()!=day:
+                # The R1.4 register writes a departure after midnight under
+                # the new calendar day. Apply only that explicit departure to
+                # the previous tournament, not a new-day arrival or ETA.
+                for uid,status in self.db.execute("SELECT user_id,status FROM r14_attendance WHERE day=?",(local.date().isoformat(),)):
+                    if uid in team and status=="left" and attendance.get(uid)=="present":
+                        attendance[uid]="left"
             present={u for u in team if attendance.get(u)=="present"}
             # Before start: no schedule guesses, no attendance guesses.
             if local.date().isoformat()==day and 14<=local.hour and local<=start+timedelta(hours=2):
@@ -382,7 +389,7 @@ class StockDesk:
             # /shift close for all known on-duty employees or last departure;
             # one person's early departure must not trigger the team close.
             closed={r[0] for r in self.db.execute("SELECT DISTINCT sender_user_id FROM shift_reports WHERE shift_date IN (?,?) AND phase='close' AND source_chat_id=? AND created_at>=? AND created_at<?",
-                (day,local.date().isoformat(),start.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                (day,local.date().isoformat(),chat,start.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                  (start+timedelta(hours=16)).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))) if r[0] in team}
             left={u for u in team if attendance.get(u)=="left"}
             if local>=start and ((present and present<=closed) or (not present and (closed or left))):

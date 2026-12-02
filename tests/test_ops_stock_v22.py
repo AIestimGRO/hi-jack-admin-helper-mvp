@@ -321,3 +321,16 @@ def test_live_callback_auth_and_shared_check(env,monkeypatch):
     a.process(callback(22,ARTEM,STAFF,mid,data))
     a.process(callback(23,ILYA,STAFF,mid,data))
     assert store.conn.execute("SELECT COUNT(*) FROM r22_checks").fetchone()[0]==1
+
+
+def test_after_midnight_explicit_departure_closes_previous_tournament(env):
+    _,store,a,_,_=env
+    schedule(a)
+    attend(a,ARTEM,ILYA)
+    nextday=at(23)+timedelta(hours=2)
+    a.staff_v14.mark_attendance(ARTEM,"Смену закончил",nextday)
+    a.stock_v22.tick(nextday)
+    assert not reminders(store,"close")
+    a.staff_v14.mark_attendance(ILYA,"Смену закончил",nextday+timedelta(minutes=1))
+    a.stock_v22.tick(nextday+timedelta(minutes=1))
+    assert len(reminders(store,"close"))==1
