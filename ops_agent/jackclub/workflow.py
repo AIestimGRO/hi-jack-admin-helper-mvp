@@ -33,6 +33,11 @@ class ReviewStore:
             db.execute('BEGIN IMMEDIATE');row=db.execute('SELECT digest,file_hash,state FROM reviews WHERE tournament=?',(t,)).fetchone()
             if not row or row[:2]!=(h,file_hash): raise ValueError('stale approval')
             state=row[2]
+            # Crash-safe retry across the separate workflow journal and bot database.
+            if accept and ((actor==self.artem_id and state in ('awaiting_owner','approved')) or (actor==self.owner_id and state=='approved')):
+                return state
+            if not accept and state=='rejected' and actor in (self.artem_id,self.owner_id):
+                return state
             if state=='awaiting_artem' and actor==self.artem_id: new='awaiting_owner' if accept else 'rejected'
             elif state=='awaiting_owner' and actor==self.owner_id: new='approved' if accept else 'rejected'
             else: raise ValueError('wrong reviewer or state')

@@ -19,6 +19,7 @@ from .schedule import ScheduleItem,prepare
 from .transport import clients,history,roster,source
 from .archive import Archive
 from .workflow import ReviewStore
+from .corrections import apply_corrections
 from ..media_v1 import photo_type
 
 log=logging.getLogger(__name__)
@@ -49,7 +50,15 @@ def outgoing_allowed(settings,store,row):
     if not str(row["event_key"]).startswith("jc:"): return False
     if str(row["event_key"]).startswith("jc:doc:"):
         if target not in {settings.owner_user_id,artem}: return False
-        return store.conn.execute("SELECT 1 FROM jc_documents WHERE outgoing_id=? AND target=?",(row["id"],target)).fetchone() is not None
+        doc=store.conn.execute("SELECT artifact,file_hash FROM jc_documents WHERE outgoing_id=? AND target=?",(row["id"],target)).fetchone()
+        match=re.fullmatch(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)",str(row["event_key"]))
+        if not doc or not match: return False
+        rec=store.conn.execute("SELECT state,payload FROM jc_jobs WHERE id=? AND kind='rating'",(int(match.group(1)),)).fetchone()
+        if not rec: return False
+        payload=json.loads(rec[1])
+        return (payload.get("artifact")==doc[0] and payload.get("file_hash")==doc[1]
+                and payload.get("revision")==int(match.group(2)) and
+                ((target==artem and rec[0] in ("artem","blocked")) or (target==settings.owner_user_id and rec[0]=="owner")))
     return target in {express,staff,artem,settings.owner_user_id}
 
 def document_attachment(settings,store,row):
@@ -187,18 +196,22 @@ class ClubDesk:
         p["revision"]+=1;p["tables"]=tables
         m=p["mechanics"]
         # The approved rule snapshot is independent of historical mutable settings.
-        rules=Rules(str(p["tid"]),p["title"],p["description"] or p["title"],f"jc:{i}:{p['revision']}",f"miniapp:{p['source_rule_hash']}; tables:telegram:{actor}",tables,actor,m["knockout_mode"],m["bounty_multiplier"],Decimal(m["rating_multiplier"]))
-        result=calculate(events,rules,start,end,cards)
+        rules=Rules(str(p["tid"]),p["title"],p["description"] or p["title"],f"jc:{i}:{p['revision']}",f"miniapp:{p['source_rule_hash']}; tables:telegram:{actor}; rules:{p.get('mechanics_evidence','description')}",tables,actor,m["knockout_mode"],m["bounty_multiplier"],Decimal(m["rating_multiplier"]))
+        raw_events=list(events)
+        p["raw_events_hash"]=digest([asdict(e) for e in raw_events])
+        events,source_issues=apply_corrections(raw_events,p.get("corrections",[]),start,end)
         # Keep the canonical raw report; close time is checked independently of event time.
-        current_ids={e.source_id for e in events if start<=e.time<end and classify(e.dish)[0]}
+        current_ids={e.source_id for e in raw_events if start<=e.time<end and classify(e.dish)[0]}
         open_rows=[x for x in report["items"] if x.get("source_id") in current_ids and not x.get("close_time")]
-        # Archive can reconstruct exactly from source + calculation; an open check is a separate workflow block.
+        for x in open_rows:
+            source_issues.append(Issue("open_order",x["order"],"Нет времени закрытия игрового счета"))
+        result=calculate(events,rules,start,end,cards,source_issues=source_issues)
         p["open_rows"]=len(open_rows)
         p["preview"]=None
         if result.ready and not open_rows and stage:
             try: p["preview"]=stage.post(f"/stage/tournaments/{p['tid']}/rating/preview/",{"rows":list(import_rows(result))})
             except Exception: log.warning("JACK CLUB rating staging preview rejected")
-        a=self.archive();key,fh=a.save(result,report,events,cards,p["preview"]);p["artifact"]=key;p["file_hash"]=fh
+        a=self.archive();key,fh=a.save(result,report,events,cards,p["preview"],source_issues,p.get("corrections",[]));p["artifact"]=key;p["file_hash"]=fh
         p["source_events_hash"]=digest([asdict(e) for e in events])
         n=len(result.issues)
         text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, вопросов {n}, открытых позиций {len(open_rows)}. Версия {p['revision']}."
@@ -213,19 +226,24 @@ class ClubDesk:
         a=self.archive();result,snapshot=a.load(p["artifact"]);fh=a.file_hash(p["artifact"])
         payload=self.reviews().payload(result,fh)
         read,stage=clients()
-        if not stage or not p.get("preview"):
-            self.save(i,"approved_read_only",p,actor);self.queue(f"rating-readonly:{i}:{p['revision']}",self.s.owner_user_id,"Рейтинг согласован. Запись отключена или тестовый предварительный импорт недоступен. Рабочий Mini App не изменён.");return
         t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
         if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]: raise ValueError("Tournament rules changed")
         report,events=source(read,p["tid"],result.start,result.end)
-        current=calculate(events,result.rules,result.start,result.end,roster(read))
-        if current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if any(e.source_id==x.get("source_id") and result.start<=e.time<result.end and classify(e.dish)[0] for e in events)):
+        raw_hash=digest([asdict(e) for e in events])
+        current_ids={e.source_id for e in events if result.start<=e.time<result.end and classify(e.dish)[0]}
+        events,source_issues=apply_corrections(events,p.get("corrections",[]),result.start,result.end)
+        current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues)
+        if raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
             self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.staff,"iiko или список игроков изменился после согласования. Нужен новый расчёт и два подтверждения.",[("Пересчитать",f"jc:refresh:{i}")]);return
+        if not stage or not p.get("preview"):
+            self.save(i,"approved_read_only",p,actor);self.queue(f"rating-readonly:{i}:{p['revision']}",self.s.owner_user_id,"Рейтинг согласован. Запись отключена или тестовый предварительный импорт недоступен. Рабочий Mini App не изменён.");return
         wire={"rows":list(payload["rows"]),"idempotency_key":payload["idempotency_key"],"preview_hash":p["preview"]["preview_hash"],"reviewers":[self.artem,self.s.owner_user_id]}
         reply=stage.post(f"/stage/tournaments/{p['tid']}/rating/apply/",wire)
         if reply.get("staging") is not True or reply.get("revision")!=payload["idempotency_key"]: raise ValueError("unexpected write receipt")
         regs={x["user_id"]:x for x in read.pages(f"/tournaments/{p['tid']}/participants/")}
         ok=all(u["user_id"] in regs and Decimal(regs[u["user_id"]]["points"])==u["points"] and Decimal(regs[u["user_id"]]["knockouts"])==u["knockouts"] for u in p["preview"]["rows"])
+        new_ids={x["user_id"] for x in p["preview"]["rows"]}
+        ok=ok and all(d["user_id"] in new_ids or (d["user_id"] in regs and Decimal(regs[d["user_id"]]["points"])==0 and Decimal(regs[d["user_id"]]["knockouts"])==0 and not regs[d["user_id"]]["rankings_calculated"]) for d in p["preview"]["delta"])
         self.save(i,"verified" if ok else "published",p,actor)
         self.queue(f"rating-receipt:{i}",self.s.owner_user_id,"ТЕСТОВЫЙ рейтинг записан; "+("контрольная сверка прошла." if ok else "сверка не совпала, требуется проверка."))
     def callback(self,update,cb):
@@ -233,9 +251,16 @@ class ClubDesk:
         m=CALLBACK.fullmatch(str(cb.get("data","")));msg=cb.get("message") or {};chat=msg.get("chat") or {};sender=cb.get("from") or {}
         if not m or sender.get("is_bot") or type(sender.get("id")) is not int: return
         action,i=m.group(1),int(m.group(2));actor=sender["id"];target=chat.get("id")
-        anchor=self.db.execute("SELECT reply_markup_json FROM outgoing WHERE target_chat_id=? AND sent_message_id=? AND event_key LIKE 'jc:%'",(target,msg.get("message_id"))).fetchone()
+        anchor=self.db.execute("SELECT reply_markup_json,event_key FROM outgoing WHERE target_chat_id=? AND sent_message_id=? AND event_key LIKE 'jc:%'",(target,msg.get("message_id"))).fetchone()
         if not anchor or not anchor[0] or cb["data"] not in [x.get("callback_data") for row in json.loads(anchor[0]).get("inline_keyboard",[]) for x in row]: return
-        kind,state,p=self.get(i)
+        try: kind,state,p=self.get(i)
+        except ValueError: return
+        if kind=="rating":
+            rev=p["revision"]
+            expected={"tables":f"jc:tables:{i}:{rev}","artem":f"jc:doc:{i}:{rev}:{self.artem}","owner":f"jc:doc:{i}:{rev}:{self.s.owner_user_id}","approved_pending":f"jc:doc:{i}:{rev}:{self.s.owner_user_id}"}.get(state)
+            if expected and anchor[1]!=expected: return
+            if state=="blocked" and anchor[1] not in {f"jc:doc:{i}:{rev}:{self.artem}",f"jc:rating-stale:{i}:{rev}"}: return
+            if state=="rejected" and anchor[1]!=f"jc:rating-reject:{i}:{rev}": return
         allowed=(kind=="schedule" and target==self.express and chat.get("type") in ("group","supergroup") and actor in self.approvers) or (kind=="rating" and ((target==self.staff and actor==self.artem and action in ("t2","t3","reject","refresh")) or (target==actor and chat.get("type")=="private" and actor in (self.artem,self.s.owner_user_id))))
         if not allowed or not self.store.record_update(update): return
         try:
@@ -249,7 +274,8 @@ class ClubDesk:
                     read,stage=clients()
                     if not stage or not p["preview"]:
                         self.save(i,"approved_read_only",p,actor);self.queue(f"schedule-ro:{i}",self.express,"Расписание согласовано. Запись пока отключена.");return
-                    wire={"drafts":p["wire"],"preview_hash":p["preview"]["preview_hash"],"reviewers":[p["permission_by"],actor]}
+                    p.setdefault("publish_by",actor);self.save(i,"approval",p,actor)
+                    wire={"drafts":p["wire"],"preview_hash":p["preview"]["preview_hash"],"reviewers":[p["permission_by"],p["publish_by"]]}
                     wire["idempotency_key"]=digest({"job":i,**wire})
                     out=stage.post("/stage/schedule/publish/",wire)
                     ids=out.get("created_ids")
@@ -264,7 +290,7 @@ class ClubDesk:
             elif action in ("t2","t3") and state=="tables" and actor==self.artem:
                 self.prepare_rating(i,p,actor,2 if action=="t2" else 3)
             elif action=="refresh" and state in ("blocked","rejected") and actor==self.artem:
-                self.save(i,"tables",p,actor);self.ask_tables(i,p)
+                p["revision"]+=1;self.save(i,"tables",p,actor);self.ask_tables(i,p)
             elif action=="artem" and state=="artem" and actor==self.artem and target==actor:
                 result,_=self.archive().load(p["artifact"]);fh=self.archive().file_hash(p["artifact"])
                 if fh!=p["file_hash"]: raise ValueError()
@@ -286,7 +312,7 @@ class ClubDesk:
         schedule=(chat==self.express and sender in self.approvers and (APPROVED.search(text) or text.startswith("/jc_schedule")))
         final_source=chat==self.express and sender in self.approvers and text.casefold().startswith(("джек, расписание:","/jc_source"))
         rating_cmd=(private_owner or private_artem or (chat==self.staff and sender==self.artem)) and text.startswith("/jc_rating ")
-        owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"])
+        owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"])
         if not any((schedule,final_source,rating_cmd,owner_cmd)): return False
         if not self.store.record_update(update): return True
         try:
@@ -304,12 +330,41 @@ class ClubDesk:
                 self.begin_rating(int(tid),datetime.fromisoformat(a),datetime.fromisoformat(z),sender)
             else:
                 cmd,_,query=text.partition(" ")
-                if cmd=="/jc_jobs":
+                if cmd in ("/jc_rules","/jc_adjust"):
+                    if cmd=="/jc_rules":
+                        i,mode,bm,rm,reason=query.split(maxsplit=4)
+                        i=int(i)
+                        if mode not in ("ko","bounty") or bm not in ("1","2") or rm not in ("1","1.2") or len(reason)<3: raise ValueError()
+                        kind,state,p=self.get(i)
+                        if kind!="rating" or state in ("published","verified","superseded","approved_pending"): raise ValueError()
+                        p["mechanics"]={"knockout_mode":mode,"bounty_multiplier":int(bm),"rating_multiplier":rm};p["mechanics_evidence"]="owner:"+reason[:300]
+                    else:
+                        i,raw=query.split(maxsplit=1);i=int(i)
+                        kind,state,p=self.get(i)
+                        if kind!="rating" or state not in ("blocked","rejected","artem","owner"): raise ValueError()
+                        patch=json.loads(raw);patch["actor"]=sender
+                        # Validate against latest archived calculation before retaining the overlay.
+                        if not p.get("artifact"): raise ValueError()
+                        _,saved=self.archive().load(p["artifact"])
+                        from .engine import Event
+                        es=[]
+                        for row in saved["events"]:
+                            e=dict(row);e["time"]=datetime.fromisoformat(e["time"]);e["quantity"]=Decimal(e["quantity"]);es.append(Event(**e))
+                        apply_corrections(es,[patch],datetime.fromisoformat(p["start"]),datetime.fromisoformat(p["end"]))
+                        p.setdefault("corrections",[]).append(patch)
+                    p["revision"]+=1;self.save(i,"tables",p,sender);self.ask_tables(i,p)
+                    out="Правило/исправление сохранено отдельной версией. Нужен новый расчёт и два согласования."
+                elif cmd=="/jc_jobs":
                     items=self.db.execute("SELECT id,kind,state FROM jc_jobs ORDER BY id DESC LIMIT 20").fetchall()
                     out="\n".join(f"#{x[0]} {x[1]} — {x[2]}" for x in items) or "Нет задач JACK CLUB."
                 else:
                     read,_=clients()
-                    if cmd=="/jc_tournaments":
+                    if cmd=="/jc_rating_period":
+                        a,z=query.split()
+                        date.fromisoformat(a);date.fromisoformat(z)
+                        data=read.get("/ratings/",{"from":a,"to":z,"limit":40})
+                        out="Рейтинг по учтённым регистрациям за период (историческое покрытие ещё не подтверждено):\n"+"\n".join(f"{i+1}. {x['nickname']}: {x['points']}" for i,x in enumerate(data["items"]))
+                    elif cmd=="/jc_tournaments":
                         items=history(read);items.sort(key=lambda t:t["started_at"],reverse=True)
                         out="\n".join(f"#{x['id']} {x['started_at']:%d.%m %H:%M} {x['title']} — {x['status']}" for x in items[:20])
                     else:

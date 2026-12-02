@@ -4,7 +4,7 @@ from pathlib import Path
 from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
-from .engine import Event,Rules,calculate
+from .engine import Event,Rules,Issue,calculate
 from .excel import export_review
 
 class Archive:
@@ -27,16 +27,16 @@ class Archive:
             except FileExistsError:
                 if path.is_symlink() or path.read_bytes()!=data: raise ValueError("artifact conflict")
         finally: os.unlink(tmp)
-    def save(self,result,report,events,cards,preview=None):
+    def save(self,result,report,events,cards,preview=None,source_issues=(),corrections=()):
         key=result.fingerprint()
         data={"rules":asdict(result.rules),"start":result.start.isoformat(),"end":result.end.isoformat(),
-              "events":[asdict(e) for e in events],"roster":list(cards),"source":report,"preview":preview}
+              "events":[asdict(e) for e in events],"roster":list(cards),"source":report,"preview":preview,"source_issues":[asdict(x) for x in source_issues],"corrections":list(corrections)}
         self._write(self.location(key,".json"),json.dumps(data,default=str,ensure_ascii=False,sort_keys=True).encode())
         path=self.location(key,".xlsx")
         if not path.exists():
             fd,tmp=tempfile.mkstemp(dir=self.root);os.close(fd)
             try:
-                export_review(result,tmp);self._write(path,Path(tmp).read_bytes())
+                export_review(result,tmp,events);self._write(path,Path(tmp).read_bytes())
             finally: os.unlink(tmp)
         return key,self.file_hash(key)
     def file_hash(self,key):
@@ -52,6 +52,6 @@ class Archive:
         for row in data["events"]:
             row["time"]=datetime.fromisoformat(row["time"]);row["quantity"]=Decimal(str(row["quantity"]))
             events.append(Event(**row))
-        result=calculate(events,Rules(**r),datetime.fromisoformat(data["start"]),datetime.fromisoformat(data["end"]),data["roster"])
+        result=calculate(events,Rules(**r),datetime.fromisoformat(data["start"]),datetime.fromisoformat(data["end"]),data["roster"],source_issues=[Issue(**x) for x in data.get("source_issues",[])])
         if result.fingerprint()!=key: raise ValueError("archive fingerprint mismatch")
         return result,data

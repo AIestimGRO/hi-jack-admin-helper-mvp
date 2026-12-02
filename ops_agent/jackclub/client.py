@@ -18,7 +18,7 @@ class MiniAppClient:
         self.base=base.rstrip('/');self.token=token
         self.opener=build_opener(ProxyHandler({}),NoRedirect(),HTTPSHandler(context=ssl.create_default_context()))
     def get(self,path,params=None):
-        if not re.fullmatch(r'/(?:capabilities|users(?:/[1-9]\d*(?:/history)?)?|tournaments(?:/[1-9]\d*(?:/participants|/olap)?)?|reward-templates)/',path): raise ValueError('endpoint not allowlisted')
+        if not re.fullmatch(r'/(?:capabilities|users(?:/[1-9]\d*(?:/history)?)?|tournaments(?:/[1-9]\d*(?:/participants|/olap)?)?|reward-templates|ratings)/',path): raise ValueError('endpoint not allowlisted')
         url=self.base+path+('?' + urlencode(params) if params else '')
         try:
             with self.opener.open(Request(url,headers={'Authorization':'Bearer '+self.token,'Accept':'application/json'}),timeout=15) as response:

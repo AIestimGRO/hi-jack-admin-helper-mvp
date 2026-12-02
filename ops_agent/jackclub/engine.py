@@ -104,14 +104,14 @@ class Result:
     def ready(self): return bool(self.players) and not any(i.blocking for i in self.issues)
 
 
-def calculate(events, rules, start, end, registered_cards=None):
+def calculate(events, rules, start, end, registered_cards=None, *, source_issues=()):
     """Produce a provisional calculation; unresolved identities/events block approval.
     registered_cards: authoritative normalized Mini App card list; None blocks publish.
     All event rows must already be scoped to the correct club and tournament.
     """
     start,end=stamp(start),stamp(end)
     if end<=start: raise ValueError('invalid tournament interval')
-    issues=[]; groups=defaultdict(list); excluded=Counter(); seen=set(); raw=list(events)
+    issues=list(source_issues); groups=defaultdict(list); excluded=Counter(); seen=set(); raw=list(events)
     def issue(code,subject,detail,blocking=True): issues.append(Issue(code,str(subject),detail,blocking))
     for e in raw:
         t=stamp(e.time)
@@ -157,7 +157,7 @@ def calculate(events, rules, start, end, registered_cards=None):
             kind,factor=classify(e.dish)
             try: q=D(str(e.quantity))
             except ArithmeticError: issue('invalid_quantity',identity,'Invalid quantity'); continue
-            if not q.is_finite() or q<=0 or q!=q.to_integral_value(): issue('invalid_quantity',identity,'Non-positive or non-integer quantity'); continue
+            if not q.is_finite() or q<=0 or q>100000 or q!=q.to_integral_value(): issue('invalid_quantity',identity,'Non-positive or non-integer quantity'); continue
             by_card[identity].append((kind,q*factor,e.time))
     if not recognized: issue('empty_report','source','No gaming events in interval')
     if registered_cards is None: issue('unverified_roster','source','Mini App roster not verified')

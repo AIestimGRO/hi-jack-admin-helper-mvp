@@ -55,7 +55,7 @@ def load_events(path, flat=False):
             continue
         yield Event(d.get('B',''),d.get('D',''),dt,q,d.get('C',''),d.get('A',''),d.get('E',''),f'{sheet}:{i}')
 
-def export_review(result,path):
+def export_review(result,path,source_events=()):
     import xlsxwriter
     with xlsxwriter.Workbook(str(path), {'strings_to_formulas':False,'strings_to_urls':False}) as wb:
         header=wb.add_format({'bold':True,'bg_color':'#233449','font_color':'white','text_wrap':True,'valign':'vcenter'})
@@ -71,6 +71,17 @@ def export_review(result,path):
         sh.autofilter(1,0,max(1,len(result.players)+1),len(headers)-1)
         check.write_row(0,0,['Состояние','Готов к согласованию' if result.ready else 'ЗАБЛОКИРОВАНО']); check.write_row(1,0,['Хэш расчёта',result.fingerprint()]); check.write_row(2,0,['Подтверждение столов',str(result.rules.tables_confirmed_by)]); check.write_row(3,0,['Источник правил',result.rules.evidence]); check.write_row(4,0,['Код','Игрок/заказ','Описание','Блокирует'],header); check.set_column(0,0,26);check.set_column(1,1,70);check.set_column(2,2,70);check.set_column(3,3,14);check.freeze_panes(5,0)
         for i,x in enumerate(result.issues,5): check.write_row(i,0,[x.code,x.subject,x.detail,'Да' if x.blocking else 'Нет'],red if x.blocking else yellow)
+        if result.issues and source_events:
+            subjects={x.subject for x in result.issues}
+            relevant=[e for e in source_events if e.order in subjects or e.card in subjects or e.source_id in subjects]
+            row=len(result.issues)+7
+            check.write_row(row,0,['Строки по спорным заказам / игрокам'],header)
+            row+=1
+            check.write_row(row,0,['ID источника','Заказ','Позиция','Время','Кол-во','Карта','Имя','Комментарий'],header)
+            check.set_column(4,4,14);check.set_column(5,6,20);check.set_column(7,7,48)
+            for e in relevant:
+                row+=1
+                check.write_row(row,0,[e.source_id,e.order,e.dish,e.time.isoformat(),float(e.quantity),e.card,e.name,e.comment])
         imp.write_row(0,0,['ИГР Рейт','ИГР Кил','Phone'],header);imp.set_column(0,2,18)
         if result.ready:
             for i,row in enumerate(import_rows(result),1): imp.write_row(i,0,list(row.values()))
