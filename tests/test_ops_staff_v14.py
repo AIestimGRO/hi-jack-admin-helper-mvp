@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
+import hashlib
 
 import pytest
 
@@ -256,8 +257,9 @@ def test_photo_report_and_manager_review(setup):
     drain(s,store,api)
     assert any(m=="sendPhoto" and p["chat_id"]==OWNER for m,p in api.calls)
     assert not any(m=="sendPhoto" and p["chat_id"] in {STAFF,ALL} for m,p in api.calls)
-    mid=button(store,OWNER,f"r14:close:{n}")
-    agent.process(callback(22,OWNER,OWNER,mid,f"r14:close:{n}"))
+    data=f"r14:close:{n}:{agent.staff_v14.task(n)['revision']}"
+    mid=button(store,OWNER,data)
+    agent.process(callback(22,OWNER,OWNER,mid,data))
     assert store.get_item(n)["status"]=="done"
     agent.staff_v14.tick(today())
     assert not agent.staff_v14.task_rows()
@@ -269,8 +271,9 @@ def test_report_return_and_stas_authorization(setup):
     agent.process(msg(20,STAS,STAS,"/start"))
     agent.process(msg(21,ARTEM,STAFF,f"/report {n} сделал"))
     drain(s,store,api)
-    mid=button(store,STAS,f"r14:return:{n}")
-    agent.process(callback(22,STAS,STAS,mid,f"r14:return:{n}"))
+    data=f"r14:return:{n}:{agent.staff_v14.task(n)['revision']}"
+    mid=button(store,STAS,data)
+    agent.process(callback(22,STAS,STAS,mid,data))
     assert agent.staff_v14.task(n)["reported_at"] is None
     assert store.get_item(n)["status"]=="approved"
     agent.process(msg(23,STAS,STAS,"/update"))
@@ -299,8 +302,10 @@ def test_deadline_request_manager_approval(setup):
     assert agent.staff_v14.task(n)["due_at_utc"] is None
     assert agent.staff_v14.task(n)["request_due"]
     drain(s,store,api)
-    mid=button(store,OWNER,f"r14:approve_due:{n}")
-    agent.process(callback(22,OWNER,OWNER,mid,f"r14:approve_due:{n}"))
+    token=hashlib.sha256(agent.staff_v14.task(n)["request_due"].encode()).hexdigest()[:10]
+    data=f"r14:approve_due:{n}:{token}"
+    mid=button(store,OWNER,data)
+    agent.process(callback(22,OWNER,OWNER,mid,data))
     assert agent.staff_v14.task(n)["due_at_utc"]
     assert not agent.staff_v14.task(n)["request_due"]
 
@@ -377,3 +382,81 @@ def test_public_destination_cannot_use_r14_prefix(setup):
     store.queue("r14:group:forged",COMMENTS,"forbidden")
     drain(s,store,api)
     assert not any(p["chat_id"]==COMMENTS for m,p in api.calls)
+
+
+def test_late_reports_do_not_trigger_duplicate_group_question(setup):
+    _,store,agent,_=setup
+    desk=agent.staff_v14
+    assert desk.mark_attendance(ARTEM,"Буду в 14:30 заказывать воду",today(14)) is None
+    assert desk.mark_attendance(ARTEM,"Через 20 минут",today(19)) is None
+    assert desk.mark_attendance(ARTEM,"Опаздываю, через 20 минут",today(13,59))
+    desk.tick(today(14))
+    assert not out(store,"r14:attendance:ask:")
+    desk.tick(today(14,20))
+    assert len(out(store,"r14:private:attendance:"))==1
+    assert desk.attendance(today())[ARTEM][0]=="late"
+    desk.mark_attendance(ARTEM,"Я на месте, буду готовить зал",today(14,21))
+    assert desk.attendance(today())[ARTEM][0]=="present"
+
+
+def test_legacy_proposal_assignment_overrides_tentative_name(setup):
+    s,store,agent,api=setup
+    finding=Finding(True,"Проверить воду","operations",assignee="Артём")
+    n=store.create_item(update_id=60,chat_id=STAFF,message_id=60,source_type="operations",
+        text="Артём, проверь воду",finding=finding)
+    agent.manager.capture(n,finding,"Артём, проверь воду")
+    assert agent.dialogue.suggest(item_id=n,role="operations",chat_id=STAFF,message_id=60,text="Артём, проверь воду",finding=finding)
+    agent.staff_v14.tick(today())
+    assert agent.staff_v14.task(n)["user_id"]==ARTEM
+    drain(s,store,api)
+    data=f"hj:task:ilya:{n}"
+    agent.process(callback(61,STAS,STAFF,button(store,STAFF,data),data))
+    agent.staff_v14.tick(today())
+    assert agent.staff_v14.task(n)["user_id"]==ILYA
+    assert agent.staff_v14.task(n)["assigned_by"]==STAS
+    assert store.get_item(n)["status"]=="approved"
+
+
+def test_stale_report_review_cannot_close_a_new_report(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    agent.process(msg(20,ARTEM,STAFF,f"/report {n} первый отчёт"))
+    drain(s,store,api)
+    rev=agent.staff_v14.task(n)["revision"]
+    old=f"r14:close:{n}:{rev}"
+    old_mid=button(store,OWNER,old)
+    ret=f"r14:return:{n}:{rev}"
+    agent.process(callback(21,OWNER,OWNER,button(store,OWNER,ret),ret))
+    agent.process(msg(22,ARTEM,STAFF,f"/report {n} новый отчёт"))
+    drain(s,store,api)
+    agent.process(callback(23,OWNER,OWNER,old_mid,old))
+    assert store.get_item(n)["status"]=="approved"
+    current=f"r14:close:{n}:{agent.staff_v14.task(n)['revision']}"
+    agent.process(callback(24,OWNER,OWNER,button(store,OWNER,current),current))
+    assert store.get_item(n)["status"]=="done"
+
+
+def test_reminder_channel_switch_is_not_duplicate(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    assert len(out(store,"r14:group:reminder:assigned:"))==1
+    agent.process(msg(20,ARTEM,ARTEM,"/start"))
+    agent.staff_v14.tick(today())
+    assert not out(store,"r14:personal:reminder:assigned:")
+
+
+def test_other_group_members_can_read_shared_board_but_not_report(setup):
+    s,store,agent,api=setup
+    n=create_task(setup)
+    agent.process(msg(20,666,ALL,"/tasks"))
+    assert f"#{n}" in out(store,"r14:group:20")[0]["text"]
+    agent.process(msg(21,666,ALL,f"/report {n} сделано"))
+    assert agent.staff_v14.task(n)["reported_at"] is None
+
+
+def test_natural_task_without_colon_is_pending(setup):
+    s,store,agent,api=setup
+    agent.process(msg(20,OWNER,OWNER,"Джек, поставь задачу Артёму проверить турнир"))
+    row=store.conn.execute("SELECT id,status,summary FROM work_items").fetchone()
+    assert row["status"]=="pending" and row["summary"]=="проверить турнир"
+    assert agent.staff_v14.task(row["id"])["user_id"]==ARTEM

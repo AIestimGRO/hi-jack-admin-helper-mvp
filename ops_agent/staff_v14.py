@@ -188,18 +188,22 @@ class StaffDesk:
         text = clean(text, 300)
         if re.search(r"\b(?:не\s+(?:на|приш\w*|явил\w*)|если|завтра|вчера)\b", text, re.I):
             return None
+        now = now or datetime.now(timezone.utc)
+        previous=self.attendance(now).get(sender,("",""))[0]
         if LEAVE.match(text):
             status, eta = "left", ""
-        elif (LATE.search(text) or ETA.fullmatch(text.rstrip(".! "))) and not re.search(r"\?", text):
-            status, eta = "late", (ETA.search(text).group() if ETA.search(text) else "")
-            # Do not mistake unrelated promises (e.g. "буду заказывать воду") for a shift.
-            if not (eta or re.search(r"опаздываю|задерживаюсь|еду\s+(?:в клуб|на работу)|в пути", text, re.I)):
-                return None
         elif ARRIVAL.match(text) and not re.search(r"\?", text):
             status, eta = "present", ""
+        elif not re.search(r"\?", text):
+            eta_match=ETA.search(text)
+            explicit=bool(re.search(r"\b(?:опаздываю|задерживаюсь|в пути|(?:еду|приеду|подъеду|буду)\s+(?:в клуб|на работу|на месте|на смене))\b",text,re.I))
+            short_eta=bool(re.fullmatch(r"(?:(?:я\s+)?(?:буду|приеду|подъеду)\s+)?"+ETA.pattern,text.rstrip(".! "),re.I))
+            # Bare ETA is a shift report only while opening or after an explicit late report.
+            if not explicit and not (short_eta and (previous=="late" or 13<=now.astimezone(MSK).hour<16)):
+                return None
+            status,eta="late",eta_match.group() if eta_match else ""
         else:
             return None
-        now = now or datetime.now(timezone.utc)
         self.db.execute("""INSERT INTO r14_attendance(day,user_id,status,eta,updated_at)
             VALUES(?,?,?,?,?) ON CONFLICT(day,user_id) DO UPDATE SET
             status=excluded.status,eta=excluded.eta,updated_at=excluded.updated_at""",
@@ -261,8 +265,11 @@ class StaffDesk:
                 else:
                     chosen = explicit or (self.recommend(row["summary"],now) if row["status"]=="approved" else None)
                     self.assign(row["id"],chosen,self.s.owner_user_id,bool(explicit))
-            elif meta["user_id"] is None and explicit:
-                self.assign(row["id"],explicit,self.s.owner_user_id,True)
+            elif explicit and meta["user_id"] != explicit:
+                # The legacy, verified R1.3 STAFF approval can override a tentative name.
+                audit=self.db.execute("SELECT actor_user_id FROM audit WHERE item_id=? AND event_type='item_approved' ORDER BY id DESC LIMIT 1",(row["id"],)).fetchone()
+                actor=audit[0] if audit and audit[0] in managers(self.s) else self.s.owner_user_id
+                self.assign(row["id"],explicit,actor,True)
             elif row["status"]=="approved" and meta["user_id"] is None and not meta["personal"]:
                 chosen = self.recommend(row["summary"],now)
                 if chosen:
@@ -305,9 +312,10 @@ class StaffDesk:
     def card(self,row,private=False):
         n = row["id"]
         label = self.mention(row["user_id"]) if row["user_id"] else (esc(row["assignee"]) + " (ID не подтверждён)" if row["assignee"] else "Не назначен")
-        actor = "руководство" if row["assigned_by"] else "не указан"
+        actor = ("владелец" if row["assigned_by"]==self.s.owner_user_id else
+                 "руководитель" if row["assigned_by"] in managers(self.s) else "не указан")
         text = (f"<b>Задача #{n}</b> • {esc(self.status(row))}\n{esc(clean(row['summary'],350))}\n"
-                f"Ответственный: {label}\nПостановщик/согласующий: {actor}\n"
+                f"Ответственный: {label}\nНазначил/согласовал: {actor}\n"
                 f"Срок: {esc(_show_date(row['due_at_utc']))}\n"
                 f"Приоритет: {'высокий' if row['priority']=='high' else 'обычный'}")
         if private:
@@ -319,14 +327,15 @@ class StaffDesk:
             buttons.append([_button("✅ Утвердить",f"r14:approve:{n}"),_button("❌ Отклонить",f"r14:reject:{n}")])
         if row["status"]=="approved":
             if row["reported_at"]:
-                buttons.append([_button("✅ Принять отчёт",f"r14:close:{n}"),_button("↩ На доработку",f"r14:return:{n}")])
+                buttons.append([_button("✅ Принять отчёт",f"r14:close:{n}:{row['revision']}"),_button("↩ На доработку",f"r14:return:{n}:{row['revision']}")])
             elif row["user_id"]:
                 buttons.extend([[_button("Принял в работу",f"r14:accept:{n}"),_button("Выполнено",f"r14:report:{n}")],
                     [_button("Перенести срок",f"r14:due:{n}"),_button("Есть проблема",f"r14:issue:{n}")]])
         if row["status"] in {"pending","approved"} and not row["reported_at"]:
             buttons.append([_button("Артёму",f"r14:artem:{n}"),_button("Илье",f"r14:ilya:{n}")])
         if private and row["status"]=="approved" and row["request_due"]:
-            buttons.append([_button("Согласовать срок",f"r14:approve_due:{n}"),_button("Отклонить перенос",f"r14:reject_due:{n}")])
+            token=hashlib.sha256(row["request_due"].encode()).hexdigest()[:10]
+            buttons.append([_button("Согласовать срок",f"r14:approve_due:{n}:{token}"),_button("Отклонить перенос",f"r14:reject_due:{n}:{token}")])
         return text,{"inline_keyboard":buttons}
 
     def board(self, rows, heading):
@@ -415,7 +424,9 @@ class StaffDesk:
         if action=="due":
             parsed=as_utc(value)
             if not parsed:
-                self.queue(f"prompt:ack:{update}",chat,"Укажи новый срок в формате 2026-12-03T18:00+03:00 (будущая дата).")
+                oid=self.queue(f"prompt:ack:{update}",chat,"Укажи новый срок в формате 2026-12-03T18:00+03:00 (будущая дата); ответь на это сообщение.")
+                if oid:
+                    self.db.execute("INSERT OR REPLACE INTO r14_inputs(user_id,chat_id,item_id,action,prompt_id) VALUES(?,?,?,?,?)",(sender,chat,row["id"],"due",oid))
                 return
             self.db.execute("UPDATE r14_tasks SET request_due=? WHERE item_id=?",(parsed,row["id"]))
         else:
@@ -505,7 +516,13 @@ class StaffDesk:
             self.list_private(actor,update);return True
         if cmd=="/onshift": answer=self.shift_text()
         elif cmd=="/newtask" or re.match(r"^(?:джек[, ]+)?поставь задачу\s",text,re.I):
-            answer=self.newtask(actor,update,tail if cmd=="/newtask" else re.sub(r"^(?:джек[, ]+)?поставь задачу\s+","",text,flags=re.I).replace(":", " | ",1))
+            if cmd=="/newtask":
+                brief=tail
+            else:
+                spoken=re.sub(r"^(?:джек[, ]+)?поставь задачу\s+","",text,flags=re.I)
+                m=re.match(r"^(арт[её]му|илье|смене|смена|на смену)\s*[:—-]?\s+(.+)$",spoken,re.I)
+                brief=(("смена" if m[1].casefold() in {"смене","смена","на смену"} else m[1])+" | "+m[2]) if m else spoken.replace(":"," | ",1)
+            answer=self.newtask(actor,update,brief)
         elif cmd=="/repeat": answer=self.repeat(actor,tail)
         elif cmd=="/repeats":
             answer="Повторяющиеся задачи:\n"+"\n".join(f"#{r['id']} {r['cadence']} {r['clock']} {r['summary']}" for r in self.db.execute("SELECT * FROM r14_repeat WHERE active=1"))
@@ -577,6 +594,10 @@ class StaffDesk:
         ismanager=sender in managers(self.s)
         employee=bool(self.role(sender))
         if not (ismanager or employee):
+            if chat in task_groups(self.s) and re.fullmatch(r"/(?:tasks|board)(?:@\w+)?",text.strip(),re.I):
+                if self.store.record_update(update):
+                    self.queue(f"group:{update}",chat,self.board([r for r in self.task_rows() if self.visible(r,chat)],"Задачи команды"),raw=True)
+                return True
             return bool(chat in task_groups(self.s) and re.match(r"^/report(?:@\w+)?(?:\s|$)",text.strip(),re.I))
         photo=message.get("photo")
         file_id=""
@@ -655,7 +676,7 @@ class StaffDesk:
     def callback(self,update,callback):
         data=callback.get("data")
         if not isinstance(data,str) or not data.startswith("r14:"): return False
-        match=re.fullmatch(r"r14:([a-z_]+):([1-9][0-9]{0,8})",data)
+        match=re.fullmatch(r"r14:([a-z_]+):([1-9][0-9]{0,8})(?::([0-9a-f]{1,12}))?",data)
         src=callback.get("from") or {}
         chat=(callback.get("message") or {}).get("chat") or {}
         actor=src.get("id");cid=chat.get("id")
@@ -681,6 +702,10 @@ class StaffDesk:
             return True
         row=self.task(n)
         if row is None or (not private and not self.visible(row,cid)): return True
+        if action in {"close","return"} and match.group(3)!=str(row["revision"]):
+            return True
+        if action in {"approve_due","reject_due"} and (not row["request_due"] or match.group(3)!=hashlib.sha256(row["request_due"].encode()).hexdigest()[:10]):
+            return True
         ismanager=actor in managers(self.s)
         if action=="open" and private and (ismanager or row["user_id"]==actor):
             card,markup=self.card(row,True)
@@ -734,15 +759,19 @@ class StaffDesk:
     def remind(self,now):
         local=now.astimezone(MSK);day=local.date().isoformat()
         statuses=self.attendance(now)
-        if 14<=local.hour<15 and not any(state=="present" for state,_ in statuses.values()):
-            for chat in self.s.task_suggestion_chat_ids:
-                self.queue(f"attendance:ask:{chat}:{day}",chat,
-                    "Кто сегодня на смене? Отпишитесь, кто уже на месте. Если опаздываете — через сколько будете?")
-            if local.minute>=20:
-                self.queue(f"private:attendance:{day}",self.s.owner_user_id,"14:20 МСК: пока никто не подтвердил присутствие.\n"+self.shift_text(now))
+        if 14<=local.hour<15:
+            if not any(state in {"present","late"} for state,_ in statuses.values()):
+                for chat in self.s.task_suggestion_chat_ids:
+                    self.queue(f"attendance:ask:{chat}:{day}",chat,
+                        "Кто сегодня на смене? Отпишитесь, кто уже на месте. Если опаздываете — через сколько будете?")
+            if local.minute>=20 and not any(state=="present" for state,_ in statuses.values()):
+                self.queue(f"private:attendance:{day}",self.s.owner_user_id,f"{local:%H:%M} МСК: пока никто не подтвердил присутствие.\n"+self.shift_text(now))
         def notify(row,key,text):
             user=row["user_id"]
             if not user: return
+            keys=(f"r14:personal:reminder:{key}:{user}",f"r14:group:reminder:{key}:{user}")
+            if self.db.execute("SELECT 1 FROM outgoing WHERE event_key IN (?,?)",keys).fetchone():
+                return
             if ready(self.db,user):
                 self.queue(f"personal:reminder:{key}:{user}",user,text)
             elif self.s.task_suggestion_chat_ids:
@@ -757,13 +786,13 @@ class StaffDesk:
             due=datetime.strptime(row["due_at_utc"],"%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
             remaining=(due-now).total_seconds()
             if 0<remaining<=3600:
-                notify(row,f"soon:{n}:{row['due_at_utc']}",f"До срока задачи #{n} осталось не более часа.")
+                notify(row,f"soon:{n}:{rev}:{row['due_at_utc']}",f"До срока задачи #{n} осталось не более часа.")
             if remaining<=-1800:
-                notify(row,f"late:{n}:{row['due_at_utc']}",f"Задача #{n} просрочена. Укажи причину и новый срок в карточке.")
+                notify(row,f"late:{n}:{rev}:{row['due_at_utc']}",f"Задача #{n} просрочена. Укажи причину и новый срок в карточке.")
             if remaining<=-86400:
                 for target in managers(self.s):
                     if target==self.s.owner_user_id or ready(self.db,target):
-                        self.queue(f"private:overdue:{n}:{target}:{day}",target,f"Просрочка более суток: #{n} {row['summary'][:200]}, {self.name(row['user_id'])}.")
+                        self.queue(f"private:overdue:{n}:{rev}:{target}:{day}",target,f"Просрочка более суток: #{n} {row['summary'][:200]}, {self.name(row['user_id'])}.")
         if local.hour==13 and local.minute>=30:
             for uid in self.team().values():
                 rows=[r for r in active if r["user_id"]==uid and not r["reported_at"]]

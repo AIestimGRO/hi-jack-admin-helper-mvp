@@ -15,8 +15,8 @@ or integration credentials are modified. No database or VPS deployment in this r
 - Artem and Ilya both operate the club when alone. In STAFF, their own confirmed
   "на месте", "я на работе", "пришёл" etc. record actual arrival by Moscow day.
   "опаздываю", "через 20 минут", "буду в 14:30" record lateness/ETA, not arrival.
-  If nobody confirmed at 14:00, ask the operational STAFF group once.
-  At 14:20 if still no arrival, notify owner once. Missing confirmation is not
+  If nobody reported arrival or lateness at 14:00, ask the operational STAFF group once. An unrelated ETA outside opening time does not establish a shift.
+  At or after 14:20 within the opening hour, if still no arrival, notify owner once, including known ETA. Missing confirmation is not
   proof of absence. `/onshift` shows actual known state, no invented roster.
 - If one is confirmed, a generic approved shift task can go to that person.
   If two are confirmed, explicit tournament/admin vs bar/hookah keywords suggest
@@ -32,7 +32,7 @@ or integration credentials are modified. No database or VPS deployment in this r
   a reply to the bot prompt; /report ID text is also accepted from the assigned
   user. Photos may be sent as a reply and are routed privately to verified managers,
   not to the full group. Only managers close or return a task. Deadline requests
-  require managerial approval. Actor and assignment history are stored.
+  require managerial approval. Actor and assignment history are stored. Old report-review and deadline-request buttons cannot act on newer reports/requests.
 - Private /r14_tasks or /mytasks, /onshift; /newtask Артём | текст (or Илья / смена),
   then confirmation. /assign ID имя, /due ID ISO, /history ID, /approve ID, /done ID.
   Stas uses the same task controls after starting the bot and being in the existing
@@ -48,7 +48,7 @@ or integration credentials are modified. No database or VPS deployment in this r
   context and approved club rules; no arbitrary model tools. "Джек, поставь задачу
   Артёму: ..." creates a pending task; "покажи задачи", "кто на смене", and
   "назначь задачу #N Артёму" supported by explicit patterns. "Запомни ..." creates
-  a confirmation card before changing knowledge. /knowledge_find TEXT,
+  a confirmation card before changing knowledge. /knowledge_find TEXT (lexical search),
   /knowledge_edit KEY TEXT and /knowledge_delete KEY (confirmed). The shared rule
   becomes available in club discussions; private history stays private.
 
