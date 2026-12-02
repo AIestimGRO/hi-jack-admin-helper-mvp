@@ -1,0 +1,74 @@
+import pytest
+
+from ops_agent.iiko_discrepancies import audit_discrepancies, candidate_pairs
+
+ORG = "org"
+PRODUCTS = [
+    {"productId": "main", "name": "Hoegaarden 0.5", "amountUnitId": "bottle"},
+    {"productId": "alias", "name": "БШ Hoegaarden 0.5", "amountUnitId": "bottle"},
+    {"productId": "other", "name": "Hoegaarden 0.33", "amountUnitId": "bottle"},
+]
+STORES = [{"id": "bar"}, {"id": "warehouse"}, {"id": "deleted", "deleted": True}]
+
+
+def row(pid, quantity, store="bar"):
+    return {"organizationId": ORG, "storeId": store, "productId": pid, "quantity": quantity}
+
+
+def audit(rows, pairs=None, products=PRODUCTS):
+    return audit_discrepancies(products, STORES, rows,
+                               {"alias": "main"} if pairs is None else pairs, ORG)
+
+
+def test_candidates_are_not_automatically_approved():
+    assert candidate_pairs(PRODUCTS) == [
+        {"parallel_id": "alias", "candidate_ids": ["main"], "status": "review_required"}]
+    result = audit([row("main", 40), row("alias", -15)], {})
+    assert result[0]["status"] == "unmapped_discrepancy"
+    assert "unverified_physical_estimate" not in result[0]
+
+
+def test_discrepancy_preserves_raw_balances():
+    result = audit([row("main", 40), row("alias", -15)])[0]
+    assert result["main_quantity"] == "40"
+    assert result["negative_discrepancy"] == "-15"
+    assert result["unverified_physical_estimate"] == "25"
+    assert result["available_for_sale"] is None
+    assert result["status"] == "physical_count_and_accounting_review_required"
+
+
+def test_no_cross_warehouse_inference():
+    result = audit([row("main", 40, "warehouse"), row("alias", -15)])[0]
+    assert result["main_quantity"] is None
+    assert result["unverified_physical_estimate"] is None
+
+
+def test_positive_alias_requires_review_not_addition():
+    result = audit([row("main", 40), row("alias", 15)])[0]
+    assert result["unverified_physical_estimate"] is None
+
+
+def test_negative_estimate_not_hidden():
+    assert audit([row("main", 3), row("alias", -5)])[0]["unverified_physical_estimate"] == "-2"
+
+
+def test_unit_mismatch_rejected():
+    products = [dict(p) for p in PRODUCTS]
+    products[1]["amountUnitId"] = "litre"
+    assert candidate_pairs(products)[0]["candidate_ids"] == []
+    with pytest.raises(ValueError):
+        audit([row("main", 40), row("alias", -15)], products=products)
+
+
+def test_ambiguous_names_remain_candidates_only():
+    products = PRODUCTS + [dict(PRODUCTS[0], productId="duplicate-name")]
+    assert candidate_pairs(products)[0]["candidate_ids"] == ["duplicate-name", "main"]
+
+
+def test_deleted_warehouse_excluded():
+    assert audit([row("main", 40, "deleted"), row("alias", -15, "deleted")]) == []
+
+
+def test_duplicate_stock_rejected():
+    with pytest.raises(ValueError):
+        audit([row("main", 40), row("alias", -15), row("alias", -15)])
