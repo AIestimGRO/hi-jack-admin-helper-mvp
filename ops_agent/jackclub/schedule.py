@@ -1,0 +1,38 @@
+"""Pure schedule preparation; never writes to the Mini App."""
+from dataclasses import dataclass, asdict
+from datetime import date, datetime, time
+from .engine import MSK, norm, digest
+
+COPY_FIELDS=('title','location','max_participants','max_waitlist','icon','features','general_rules')
+@dataclass(frozen=True)
+class ScheduleItem:
+    day: date
+    title: str
+
+
+def prepare(items, history, aliases=None):
+    """History must be a complete, verified snapshot; no fuzzy auto-match."""
+    aliases=aliases or {}; output=[]; seen=set()
+    for item in items:
+        if not isinstance(item.day,date) or isinstance(item.day,datetime) or not item.title.strip(): raise ValueError('invalid schedule item')
+        key=aliases.get(norm(item.title),norm(item.title))
+        start=datetime.combine(item.day,time(19,0 if item.day.weekday()>=5 else 10),MSK)
+        ident=(key,item.day)
+        if ident in seen: raise ValueError('duplicate schedule item')
+        seen.add(ident)
+        candidates=[h for h in history if aliases.get(norm(h['title']),norm(h['title']))==key]
+        if any(h['started_at'].astimezone(MSK).date()==item.day for h in candidates):
+            output.append({'title':item.title,'started_at':start.isoformat(),'status':'already_exists'}); continue
+        prior=[h for h in candidates if h['started_at'].astimezone(MSK)<start]
+        if not prior: output.append({'title':item.title,'started_at':start.isoformat(),'status':'needs_information'}); continue
+        latest=max(h['started_at'] for h in prior); matches=[h for h in prior if h['started_at']==latest]
+        if len(matches)!=1 or any(k not in matches[0] for k in COPY_FIELDS):
+            output.append({'title':item.title,'started_at':start.isoformat(),'status':'needs_information'}); continue
+        source=matches[0]; output.append({'status':'draft','source_id':source['id'],'started_at':start.isoformat(),'fields':{k:source[k] for k in COPY_FIELDS}})
+    return output
+
+
+def publication_payload(drafts, permission_by, approval_by, approved_hash, allowed_ids):
+    if permission_by not in allowed_ids or approval_by not in allowed_ids or approved_hash!=digest(drafts): raise ValueError('explicit permission and exact draft approval required')
+    if not drafts or any(d['status']!='draft' for d in drafts): raise ValueError('unresolved schedule items')
+    return {'idempotency_key':approved_hash,'drafts':drafts}
