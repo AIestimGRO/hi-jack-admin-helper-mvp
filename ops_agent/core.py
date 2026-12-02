@@ -28,6 +28,7 @@ from .dialogue import DialogueDesk
 from .staff_v14 import StaffDesk
 from .stock_v22 import StockDesk
 from .iiko_bridge import IikoDesk
+from .jackside import JacksideDesk
 
 log = logging.getLogger(__name__)
 
@@ -456,6 +457,7 @@ class OperationsAgent:
         self.multichat = MultichatDesk(settings, store)
         self.dialogue = DialogueDesk(settings, store)
         self.iiko = IikoDesk(settings, store)
+        self.jackside = JacksideDesk(settings, store)
         self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
         self.stock_v22 = StockDesk(settings, store, self.iiko, self.staff_v14)
         leadership = load_private_profile(
@@ -760,10 +762,13 @@ class OperationsAgent:
         markup: dict | None = None
         stock_answer = self.stock_v22.owner_command(text, owner_id)
         iiko_answer = self.iiko.command(text) if stock_answer is None else None
+        jackside_answer = self.jackside.command(text) if stock_answer is None and iiko_answer is None else None
         if stock_answer is not None:
             answer = stock_answer
         elif iiko_answer is not None:
             answer = iiko_answer
+        elif jackside_answer is not None:
+            answer = jackside_answer
         elif self.staff_v14.manager_command(owner_id, update_id, text):
             return
         elif command in {"/start", "/help", "/menu"}:
@@ -772,6 +777,8 @@ class OperationsAgent:
                 "/digest — сводка и задачи\n"
                 "/iiko, /iiko_stock, /iiko_prices, /iiko_finance — данные iiko\n"
                 "/iiko_stock_raw НАЗВАНИЕ — исходный остаток без фильтра\n"
+                "/jackside, /jackside_purchases, /jackside_redeemed — VAULT\n"
+                "/jackside_pending, /jackside_catalog, /jackside_player НИК — карты и каталог\n"
                 "/stock_policy, /stock_catalog, /stock_mode — режимы складского контроля\n"
                 "/tournament_day ДАТА ВРЕМЯ, /tournament_days, /perish_status — скоропорт\n"
                 "/board — задачи с исполнителями и сроками\n"
