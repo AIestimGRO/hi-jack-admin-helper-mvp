@@ -1,10 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from ops_agent.iiko_feeds import collect_feed, SALES_GROUP, SALES_SUM
 from ops_agent.iiko_discrepancies import candidate_pairs, audit_discrepancies
-from ops_agent.iiko_scheduler import latest_slot
+from ops_agent.iiko_scheduler import SCHEDULE, latest_slot
 
 AT = datetime(2026, 12, 2, 9, tzinfo=timezone.utc)
 
@@ -57,10 +57,16 @@ def test_duplicate_writeoff_rejected():
         collect_feed(Client([{"documentId": "d"}] * 2), "org", "writeoffs", AT)
 
 
-def test_new_schedules():
-    assert latest_slot("sales", AT).hour == 12
-    assert latest_slot("invoices", AT).hour == 12
-    assert latest_slot("writeoffs", AT).hour == 12
+@pytest.mark.parametrize("job", ["stock", "sales", "invoices", "writeoffs"])
+def test_new_schedules(job):
+    assert SCHEDULE[job] == (3, 15)
+    morning = AT.replace(hour=0)  # 03:00 MSK
+    evening = morning + timedelta(hours=12)  # 15:00 MSK
+    assert latest_slot(job, AT) == morning
+    assert latest_slot(job, morning) == morning
+    assert latest_slot(job, evening - timedelta(seconds=1)) == morning
+    assert latest_slot(job, evening) == evening
+    assert latest_slot(job, morning - timedelta(seconds=1)) == morning - timedelta(hours=12)
 
 
 def test_standalone_and_new_candidate():
