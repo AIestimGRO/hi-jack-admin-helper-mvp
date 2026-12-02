@@ -48,7 +48,7 @@ def store(tmp_path):
 
 
 def run(store, client, at):
-    return run_due(store, client, ORG, clock=lambda: at)
+    return run_due(store, client, ORG, clock=lambda: at, jobs=("catalog", "stock"))
 
 
 def test_moscow_slots_and_midnight():
