@@ -24,7 +24,74 @@ from .staff_v14 import authorize_outgoing
 
 
 class TelegramError(RuntimeError):
-    pass
+    def __init__(self, message, *, code=None, retry_after=0, category="transport"):
+        super().__init__(message)
+        self.code = code
+        self.retry_after = retry_after
+        self.category = category
+
+
+def telegram_failure(data, code=None):
+    # Store only bounded classification, never provider text or request URLs.
+    data = data if isinstance(data, dict) else {}
+    code = data.get("error_code", code)
+    description = str(data.get("description", "")).lower()
+    params = data.get("parameters") or {}
+    params = params if isinstance(params, dict) else {}
+    category = "api"
+    for phrase, label in (
+        ("message to be replied not found", "missing_reply"),
+        ("message is not modified", "not_modified"),
+        ("message to edit not found", "missing_edit"),
+        ("query is too old", "expired_callback"),
+        ("bot was blocked", "blocked"),
+        ("chat not found", "missing_chat"),
+        ("can't parse entities", "invalid_markup"),
+        ("message is too long", "too_long"),
+    ):
+        if phrase in description:
+            category = label
+            break
+    if params.get("migrate_to_chat_id"):
+        category = "chat_migrated"
+    retry = params.get("retry_after", 0)
+    retry = retry if type(retry) is int and retry > 0 else 0
+    return TelegramError(f"Telegram HTTP {code}: {category}",
+                         code=code, retry_after=retry, category=category)
+
+
+def delivery_schema(store):
+    store.conn.execute("""CREATE TABLE IF NOT EXISTS delivery_failures(
+        outgoing_id INTEGER PRIMARY KEY, attempts INTEGER NOT NULL,
+        category TEXT NOT NULL, http_code INTEGER, next_at INTEGER NOT NULL,
+        terminal INTEGER NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    store.conn.execute("""CREATE TABLE IF NOT EXISTS delivery_cooldown(
+        id INTEGER PRIMARY KEY CHECK(id=1), until_at INTEGER NOT NULL)""")
+    store.conn.commit()
+
+
+def record_delivery_failure(store, row, error):
+    oid = row["id"]
+    now = int(time.time())
+    old = store.conn.execute("SELECT attempts FROM delivery_failures WHERE outgoing_id=?",
+                             (oid,)).fetchone()
+    attempts = (old[0] if old else 0) + 1
+    terminal = error.code in {400, 403, 404} or attempts >= 5
+    delay = max(error.retry_after, min(300, 10 * 2 ** (attempts - 1)))
+    with store.conn:
+        store.conn.execute("""INSERT INTO delivery_failures
+            (outgoing_id,attempts,category,http_code,next_at,terminal)
+            VALUES(?,?,?,?,?,?) ON CONFLICT(outgoing_id) DO UPDATE SET
+            attempts=excluded.attempts,category=excluded.category,http_code=excluded.http_code,
+            next_at=excluded.next_at,terminal=excluded.terminal,updated_at=CURRENT_TIMESTAMP""",
+            (oid, attempts, error.category, error.code, now + delay, int(terminal)))
+        if error.code == 429:
+            store.conn.execute("""INSERT INTO delivery_cooldown VALUES(1,?)
+                ON CONFLICT(id) DO UPDATE SET until_at=MAX(until_at,excluded.until_at)""",
+                (now + delay,))
+    logging.warning("Delivery id=%s chat=%s category=%s code=%s attempt=%s terminal=%s",
+                    oid, row["target_chat_id"], error.category, error.code, attempts, terminal)
+
 
 
 class TelegramAPI:
@@ -44,11 +111,17 @@ class TelegramAPI:
         try:
             with urlopen(request, timeout=40) as response:
                 decoded = json.load(response)
-        except (HTTPError, URLError, TimeoutError, ValueError) as exc:
+        except HTTPError as exc:
+            try:
+                data = json.loads(exc.read(65536))
+            except (ValueError, OSError):
+                data = {}
+            raise telegram_failure(data, exc.code) from None
+        except (URLError, TimeoutError, ValueError, OSError) as exc:
             # Never log the full request URL: it contains the bot token.
             raise TelegramError("Telegram request failed: " + type(exc).__name__) from None
         if not isinstance(decoded, dict) or not decoded.get("ok"):
-            raise TelegramError("Telegram returned an unsuccessful response")
+            raise telegram_failure(decoded)
         return decoded.get("result")
 
 
@@ -95,7 +168,16 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
     if not settings.sending_enabled:
         return 0
     count = 0
-    for row in store.pending_outgoing():
+    delivery_schema(store)
+    now = int(time.time())
+    cooldown = store.conn.execute("SELECT until_at FROM delivery_cooldown WHERE id=1").fetchone()
+    if cooldown and cooldown[0] > now:
+        return 0
+    rows = store.conn.execute("""SELECT o.* FROM outgoing o
+        LEFT JOIN delivery_failures f ON f.outgoing_id=o.id
+        WHERE o.sent_at IS NULL AND (f.outgoing_id IS NULL OR
+        (f.terminal=0 AND f.next_at<=?)) ORDER BY o.id LIMIT 20""", (now,)).fetchall()
+    for row in rows:
         target = int(row["target_chat_id"])
         if str(row["event_key"]).startswith("r14:"):
             if not authorize_outgoing(settings, store, row):
@@ -132,18 +214,14 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
                 payload["reply_markup"] = json.loads(row["reply_markup_json"])
             try:
                 result = api.call(method, payload)
-            except TelegramError:
-                # Isolate a deleted message / blocked employee / missing permission from iiko.
-                with store.conn:
-                    store.conn.execute("CREATE TABLE IF NOT EXISTS r14_delivery_failures(outgoing_id INTEGER PRIMARY KEY, attempts INTEGER NOT NULL)")
-                    store.conn.execute("INSERT INTO r14_delivery_failures VALUES(?,1) ON CONFLICT(outgoing_id) DO UPDATE SET attempts=attempts+1",(row["id"],))
-                    failures=store.conn.execute("SELECT attempts FROM r14_delivery_failures WHERE outgoing_id=?",(row["id"],)).fetchone()[0]
-                    if failures>=3:
-                        store.sent(row["id"])
-                        if target != settings.owner_user_id:
-                            store.queue("delivery-warning:"+str(row["id"]),settings.owner_user_id,
-                                        "R1.4: не удалось доставить сообщение или обновить карточку. Проверь доступ бота к чату.")
-                continue
+            except TelegramError as error:
+                if method == "editMessageText" and error.category == "not_modified":
+                    result = {"message_id": row["reply_message_id"]}
+                else:
+                    record_delivery_failure(store, row, error)
+                    if error.code == 429:
+                        break
+                    continue
             message_id = result.get("message_id") if isinstance(result,dict) else None
             if method == "editMessageText":
                 message_id = row["reply_message_id"]
@@ -189,7 +267,13 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
                 "message_id": int(row["reply_message_id"]),
                 "allow_sending_without_reply": not source_anchored,
             }
-        sent_result = api.call("sendMessage", payload)
+        try:
+            sent_result = api.call("sendMessage", payload)
+        except TelegramError as error:
+            record_delivery_failure(store, row, error)
+            if error.code == 429:
+                break
+            continue
         message_id = (
             sent_result.get("message_id") if isinstance(sent_result, dict) else None
         )
@@ -217,7 +301,10 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
         agent.process(update)
         callback = update.get("callback_query")
         if isinstance(callback, dict) and isinstance(callback.get("id"), str):
-            api.call("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            try:
+                api.call("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            except TelegramError as error:
+                logging.warning("Callback acknowledgement failed: %s", error.category)
         store.advance_offset(update["update_id"] + 1)
     if getattr(agent, "staff_v14", None) is not None:
         agent.staff_v14.tick()
@@ -334,9 +421,11 @@ def main() -> None:
         while True:
             try:
                 poll_once(api, settings, store, agent)
-            except TelegramError:
-                logging.warning("Telegram request failed; retrying in 10 seconds")
-                time.sleep(10)
+            except TelegramError as error:
+                delay = max(10, error.retry_after)
+                logging.warning("Telegram polling failed: code=%s category=%s; retry in %ss",
+                                error.code, error.category, delay)
+                time.sleep(delay)
 
 
 if __name__ == "__main__":
