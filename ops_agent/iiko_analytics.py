@@ -199,14 +199,23 @@ def discrepancy_text(catalog, stock, org, config):
     return "\n".join(lines)
 
 
-def report(conn, org, today, kind="daily", audit_config=None):
+def report(conn, org, today, kind="daily", audit_config=None, query=""):
     catalog, cat_at, _ = latest(conn, org, "catalog")
     stock, stock_at, _ = latest(conn, org, "stock")
     if kind == "stock":
         issues = stock_issues(catalog, stock)
+        low = stock_issues(catalog, stock, include_low=True)
+        names = {p["productId"]: p.get("name", "") for p in catalog.get("products", []) if not p.get("isDeleted")}
+        stores = {s["id"]: s.get("name", "") for s in catalog.get("stores", []) if not s.get("deleted")}
+        selected = [f"{stores[r['storeId']]}: {names[r['productId']]} — {r.get('quantity')}" for r in stock.get("stock", [])
+                    if r.get("storeId") in stores and r.get("productId") in names
+                    and query.casefold() in names[r["productId"]].casefold()] if query else []
+        if query:
+            return "Остатки iiko на " + str(stock_at or "н/д") + "\n" + ("\n".join(selected[:30]) or "Нет совпадений; отсутствие строки не означает нулевой остаток.")
         return ("Склад (учётные данные iiko): " + str(stock_at or "нет данных") +
                 "\nОтрицательных остатков: " + str(len(issues)) +
-                "\n" + "\n".join(x[2] for x in issues[:25]) +
+                "\nНиже настроенного минимума (ненулевые строки): " + str(len(low)-len(issues)) +
+                "\n" + "\n".join(x[2] for x in low[:25]) +
                 "\nТребуется физическая сверка; это не доступный к продаже остаток." +
                 ("\n" + discrepancy_text(catalog, stock, org, audit_config) if audit_config is not None else ""))
     if kind == "prices":
@@ -218,6 +227,8 @@ def report(conn, org, today, kind="daily", audit_config=None):
         suppliers = {p["id"]: p.get("name", "") for p in directory.get("suppliers", [])}
         lines = [f"История закупок: {covered}/{(today-start).days} дней; сравнимых групп: {len(prices)}"]
         for (pid, unit, container, supplier), values in sorted(prices.items(), key=lambda x: x[1][-1][0], reverse=True)[:20]:
+            if query and query.casefold() not in products.get(pid,pid).casefold():
+                continue
             lines.append(f"{products.get(pid,pid)} / {suppliers.get(supplier,supplier)}: "
                          f"посл. {fmt(values[-1][1])}; мин–макс {fmt(min(v[1] for v in values))}–{fmt(max(v[1] for v in values))}; "
                          f"строк {len(values)}")
@@ -251,10 +262,11 @@ def main():
     parser.add_argument("--database", required=True)
     parser.add_argument("--organization", required=True)
     parser.add_argument("--audit-config")
+    parser.add_argument("--query", default="")
     parser.add_argument("--kind", choices=("daily", "stock", "prices", "finance"), default="daily")
     args = parser.parse_args()
     with open_readonly(args.database) as conn:
-        print(report(conn, args.organization, datetime.now(MSK).date(), args.kind, load_audit_config(args.audit_config)))
+        print(report(conn, args.organization, datetime.now(MSK).date(), args.kind, load_audit_config(args.audit_config), args.query))
 
 
 if __name__ == "__main__":
