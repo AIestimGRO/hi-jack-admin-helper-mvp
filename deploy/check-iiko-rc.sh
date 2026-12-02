@@ -3,6 +3,8 @@
 # Never starts/stops the production bot or sends Telegram messages.
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
+# R2.1 baseline explicitly excludes the unverified postings method.
+export HJOPS_IIKO_FINANCE_ENABLED=false
 : "${PYTHON:?Set PYTHON to the temporary test venv interpreter}"
 : "${HJOPS_IIKO_ORGANIZATION:?Set organization ID}"
 DB=${HJOPS_IIKO_DATABASE:-/var/lib/hi-jack-ops-iiko-test/inventory.sqlite}
@@ -36,23 +38,32 @@ from datetime import datetime
 from ops_agent.iiko import MSK
 from ops_agent.iiko_analytics import report, day_rows, purchase_prices
 from ops_agent.iiko_history import history_start
-from ops_agent.iiko_scheduler import SCHEDULE
+from ops_agent.iiko_scheduler import CORE_JOBS, latest_slot
+from ops_agent.iiko_storage import _utc
 path, org = sys.argv[1:]
-today = datetime.now(MSK).date()
+now = datetime.now(MSK)
+today = now.date()
+complete = True
 with sqlite3.connect(path) as db:
-    for job in SCHEDULE:
-        row = db.execute("SELECT status,error,payload FROM iiko_sync_runs WHERE organization_id=? AND job=? ORDER BY slot_at DESC LIMIT 1", (org,job)).fetchone()
+    for job in CORE_JOBS:
+        slot = _utc(latest_slot(job, now))
+        row = db.execute("SELECT status,error,payload FROM iiko_sync_runs WHERE organization_id=? AND job=? AND slot_at=?", (org,job,slot)).fetchone()
         if not row:
             print(job, "NO DATA")
+            complete = False
         elif row[0] != "ok":
             print(job, row[0], row[1])
+            complete = False
         else:
             data = json.loads(row[2])
             print(job, "OK", {k: len(v) for k,v in data.items()})
+    print("finance DEFERRED: posting API is optional and disabled in R2.1")
     start = history_start(today)
     for job in ("sales", "invoices", "writeoffs"):
         rows, covered = day_rows(db, org, job, start, today)
         print("History", job, covered, "/", (today-start).days, "days;", len(rows), "records")
+        if covered != (today-start).days:
+            complete = False
         if job == "invoices":
             print("Comparable purchase price groups:", len(purchase_prices(rows)))
     for kind in ("daily", "stock", "prices", "finance"):
@@ -60,7 +71,7 @@ with sqlite3.connect(path) as db:
         print("Report", kind, "generated:", bool(result), "characters:", len(result))
     integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
     print("Integrity:", integrity)
-    if integrity != "ok":
+    if integrity != "ok" or not complete:
         raise SystemExit(1)
 PY
 echo "=== RC RESULT: sync=$SYNC history=$HISTORY ==="
@@ -68,4 +79,4 @@ if [[ "$SYNC" != 0 || "$HISTORY" != 0 ]]; then
   echo "RC requires API review; running bot unchanged"
   exit 1
 fi
-echo "=== RC ACCEPTANCE COMPLETE ==="
+echo "=== RC BASELINE ACCEPTANCE COMPLETE (financial postings deferred) ==="
