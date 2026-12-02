@@ -18,7 +18,7 @@ class MiniAppClient:
         self.base=base.rstrip('/');self.token=token
         self.opener=build_opener(ProxyHandler({}),NoRedirect(),HTTPSHandler(context=ssl.create_default_context()))
     def get(self,path,params=None):
-        if not re.fullmatch(r'/(?:capabilities|users(?:/[1-9]\d*(?:/history)?)?|tournaments(?:/[1-9]\d*(?:/participants)?)?|reward-templates)/',path): raise ValueError('endpoint not allowlisted')
+        if not re.fullmatch(r'/(?:capabilities|users(?:/[1-9]\d*(?:/history)?)?|tournaments(?:/[1-9]\d*(?:/participants|/olap)?)?|reward-templates)/',path): raise ValueError('endpoint not allowlisted')
         url=self.base+path+('?' + urlencode(params) if params else '')
         try:
             with self.opener.open(Request(url,headers={'Authorization':'Bearer '+self.token,'Accept':'application/json'}),timeout=15) as response:
@@ -38,6 +38,7 @@ class MiniAppClient:
             for row in items:
                 if not isinstance(row,dict) or type(row.get('id')) is not int or row['id']<=after: raise ApiError('non-monotonic source ids')
                 after=row['id'];yield row
+            if page.get('next_cursor') != (after if items else None): raise ApiError('invalid cursor')
             if not more: return
             if not items: raise ApiError('empty continuation')
         raise ApiError('page limit exceeded')
