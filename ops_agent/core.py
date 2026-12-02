@@ -25,6 +25,7 @@ from .releases import ReleaseDesk
 from .multichat import MultichatDesk, observation_text
 from .private_profiles import load_private_profile
 from .dialogue import DialogueDesk
+from .iiko_bridge import IikoDesk
 
 log = logging.getLogger(__name__)
 
@@ -452,6 +453,7 @@ class OperationsAgent:
         self.composer = OwnerComposer(store)
         self.multichat = MultichatDesk(settings, store)
         self.dialogue = DialogueDesk(settings, store)
+        self.iiko = IikoDesk(settings, store)
         leadership = load_private_profile(
             settings.leadership_profile_path, frozenset({"context"})
         )
@@ -734,10 +736,14 @@ class OperationsAgent:
         owner_id = self.settings.owner_user_id
         answer = "Неизвестная команда. /help"
         markup: dict | None = None
-        if command in {"/start", "/help", "/menu"}:
+        iiko_answer = self.iiko.command(text)
+        if iiko_answer is not None:
+            answer = iiko_answer
+        elif command in {"/start", "/help", "/menu"}:
             answer = (
                 "Hi, Jack Ops (пилот).\n"
                 "/digest — сводка и задачи\n"
+                "/iiko, /iiko_stock, /iiko_prices, /iiko_finance — данные iiko\n"
                 "/board — задачи с исполнителями и сроками\n"
                 "/assign ID имя, /due ID ISO — ответственный и срок\n"
                 "/history ID — история поручения\n"

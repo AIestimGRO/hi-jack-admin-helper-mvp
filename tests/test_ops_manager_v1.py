@@ -6,11 +6,12 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from ops_agent.ai import Finding
 from ops_agent.bot import deliver_pending, poll_once
 from ops_agent.core import OperationsAgent, Settings, Store
-from ops_agent.manager import Manager, as_utc
+from ops_agent.manager import MSK, Manager, as_utc
 from ops_agent.skillbook import load_skillbook
 
 
@@ -188,10 +189,28 @@ class ManagerTest(unittest.TestCase):
 
     def test_opening_report_prevents_false_escalation(self) -> None:
         _, store, agent, _ = self.create()
-        agent.process(update(1, -1001, 200, "/shift open Бар и столы готовы"))
-        agent.manager.tick(datetime(2026, 12, 1, 11, 25, tzinfo=timezone.utc))
+        now = datetime(2026, 12, 1, 11, 25, tzinfo=timezone.utc)
+        with patch("ops_agent.manager.datetime", wraps=datetime) as clock:
+            clock.now.return_value = (now - timedelta(minutes=30)).astimezone(MSK)
+            agent.process(update(1, -1001, 200, "/shift open Бар и столы готовы"))
+        self.assertEqual(store.conn.execute(
+            "SELECT shift_date FROM shift_reports"
+        ).fetchone()[0], "2026-12-01")
+        agent.manager.tick(now)
         self.assertFalse(any(
             "нет подтверждённого" in row["text"] for row in store.pending_outgoing()
+        ))
+
+    def test_previous_day_opening_report_does_not_suppress_today_escalation(self) -> None:
+        _, store, agent, _ = self.create()
+        now = datetime(2026, 12, 2, 11, 25, tzinfo=timezone.utc)
+        with patch("ops_agent.manager.datetime", wraps=datetime) as clock:
+            clock.now.return_value = (now - timedelta(days=1, minutes=30)).astimezone(MSK)
+            agent.process(update(1, -1001, 200, "/shift open Бар и столы готовы"))
+        agent.manager.tick(now)
+        self.assertTrue(any(
+            "нет подтверждённого" in row["text"] for row in store.pending_outgoing()
+            if row["target_chat_id"] == 101
         ))
 
     def test_threaded_reply_can_fill_assignee_deadline_and_report(self) -> None:

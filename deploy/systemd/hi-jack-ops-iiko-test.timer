@@ -1,0 +1,11 @@
+[Unit]
+Description=Check due Hi Jack iiko jobs every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00
+Persistent=true
+AccuracySec=1s
+Unit=hi-jack-ops-iiko-test.service
+
+[Install]
+WantedBy=timers.target

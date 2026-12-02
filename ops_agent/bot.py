@@ -74,8 +74,14 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
             and str(row["event_key"]).startswith("dialogue:")
             and row["reply_message_id"] is not None
         )
+        iiko_report = (
+            os.getenv("HJOPS_IIKO_ENABLED", "").lower() == "true"
+            and target in settings.strategy_chat_ids
+            and str(target) == os.getenv("HJOPS_IIKO_REPORT_CHAT_ID", "").strip()
+            and str(row["event_key"]).startswith("iiko-report:")
+        )
         if (target != settings.owner_user_id and target not in settings.operations_chat_ids
-                and not scoped_dialogue):
+                and not scoped_dialogue and not iiko_report):
             # Only a source-threaded, opt-in dialogue may leave for strategy/staff/dealer.
             raise RuntimeError(f"Blocked outgoing message id={row['id']} outside allowlist")
         payload: dict = {"chat_id": target, "text": row["text"]}
@@ -121,6 +127,8 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
         store.advance_offset(update["update_id"] + 1)
     agent.manager.tick()
     agent.multichat.daily_tick(analyzer=agent.analyzer)
+    if getattr(agent, 'iiko', None) is not None:
+        agent.iiko.tick(agent.manager)
     deliver_pending(api, settings, store)
     return len(result)
 
