@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .ai import Finding
 from .iiko import MSK
-from .iiko_analytics import latest, open_readonly, report, stock_issues
+from .iiko_analytics import latest, open_readonly, report, stock_issues, load_audit_config
 
 log = logging.getLogger(__name__)
 COMMANDS = {"/iiko": "daily", "/iiko_stock": "stock", "/iiko_prices": "prices",
@@ -25,6 +25,7 @@ class IikoDesk:
         self.enabled = os.getenv("HJOPS_IIKO_ENABLED", "").lower() == "true"
         self.path = Path(os.getenv("HJOPS_IIKO_DATABASE", "/var/lib/hi-jack-ops-iiko-test/inventory.sqlite"))
         self.org = os.getenv("HJOPS_IIKO_ORGANIZATION", "")
+        self.audit_path = os.getenv("HJOPS_IIKO_AUDIT_CONFIG", "/var/lib/hi-jack-ops-iiko-test/audit.json")
         self.target = None
         if self.enabled:
             if not self.org:
@@ -47,7 +48,7 @@ class IikoDesk:
             return "Интеграция iiko пока выключена."
         try:
             with open_readonly(self.path) as db:
-                return report(db, self.org, datetime.now(MSK).date(), kind)
+                return report(db, self.org, datetime.now(MSK).date(), kind, load_audit_config(self.audit_path))
         except (OSError, sqlite3.Error, ValueError, KeyError):
             return "Данные iiko пока недоступны. Проверь журнал синхронизации."
 
