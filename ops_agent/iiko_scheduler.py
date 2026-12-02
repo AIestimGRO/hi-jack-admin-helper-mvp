@@ -14,12 +14,15 @@ from pathlib import Path
 from .iiko import IikoClient, IikoError, MSK, load_credentials
 from .iiko_storage import InventoryStore, _normalize, _utc
 from .iiko_feeds import collect_feed
+from .iiko_finance import collect_directory, collect_finance
+from .iiko_history import backfill
 
 # Only implemented jobs are enabled. Future sales/invoice/finance/report
 # jobs must not appear successful before their collectors exist.
 SCHEDULE = {"catalog": (3,), "stock": (3, 15),
             "sales": (0, 6, 12, 18), "invoices": (0, 4, 8, 12, 16, 20),
-            "writeoffs": (0, 4, 8, 12, 16, 20)}
+            "writeoffs": (0, 4, 8, 12, 16, 20),
+            "directory": (3,), "finance": (12,)}
 RETRY_DELAY = timedelta(minutes=15)
 
 
@@ -27,6 +30,9 @@ def latest_slot(job, now):
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("Timezone-aware time required")
     local = now.astimezone(MSK)
+    if job == "directory":
+        monday = (local - timedelta(days=local.weekday())).replace(hour=3, minute=0, second=0, microsecond=0)
+        return monday if monday <= local else monday - timedelta(days=7)
     candidates = [local.replace(hour=h, minute=0, second=0, microsecond=0)
                   for h in SCHEDULE[job]]
     return max(s if s <= local else s - timedelta(days=1) for s in candidates)
@@ -107,7 +113,16 @@ def run_due(store, client, org, *, clock=lambda: datetime.now(timezone.utc), job
         error = None
         payload = None
         try:
-            datasets = collect(client, org, job, requested)
+            if job == "directory":
+                datasets = collect_directory(client)
+            elif job == "finance":
+                directory = conn.execute(
+                    "SELECT payload FROM iiko_sync_runs WHERE organization_id=? AND job='directory' AND status='ok' ORDER BY slot_at DESC LIMIT 1", (org,)).fetchone()
+                if not directory:
+                    raise ValueError("No account directory")
+                datasets = collect_finance(client, org, requested, json.loads(directory[0])["accounts"])
+            else:
+                datasets = collect(client, org, job, requested)
             payload = json.dumps(datasets, ensure_ascii=False, sort_keys=True, allow_nan=False)
             status = "ok"
             results[job] = "ok: " + ", ".join(f"{k}={len(v)}" for k,v in datasets.items())
@@ -136,6 +151,7 @@ def run_due(store, client, org, *, clock=lambda: datetime.now(timezone.utc), job
 def main():
     parser = argparse.ArgumentParser(description="iiko inventory scheduler, one tick")
     parser.add_argument("--run", action="store_true", help="Execute due jobs (default: show plan)")
+    parser.add_argument("--backfill", action="store_true", help="Backfill six months, resume from saved windows")
     parser.add_argument("--credentials")
     parser.add_argument("--database")
     parser.add_argument("--organization")
@@ -143,7 +159,7 @@ def main():
     now = datetime.now(timezone.utc)
     for job in SCHEDULE:
         print(job, "latest slot:", latest_slot(job, now).isoformat())
-    if not args.run:
+    if not args.run and not args.backfill:
         print("PLAN ONLY; no API or database access")
         return
     if not all((args.credentials, args.database, args.organization)):
@@ -161,6 +177,9 @@ def main():
                 print("Another synchronization is running; skipped")
                 return
             client = IikoClient(load_credentials(args.credentials))
+            if args.backfill:
+                print("New history windows:", backfill(store, client, args.organization))
+                return
             results = run_due(store, client, args.organization)
             for job, result in results.items():
                 print(job, result)
