@@ -51,5 +51,9 @@ class TestEngine(unittest.TestCase):
     def test_schedule(self):
         h=dict(id=1,title='Classic',location='Club',max_participants=40,max_waitlist=10,icon='x',features=['a'],general_rules='rules',started_at=T)
         d=prepare([ScheduleItem(date(2026,12,4),'classic'),ScheduleItem(date(2026,12,5),'classic')],[h]);self.assertIn('19:10',d[0]['started_at']);self.assertIn('19:00',d[1]['started_at']);self.assertEqual(d[0]['source_id'],1);self.assertEqual(publication_payload(d,1,2,digest(d),{1,2})['drafts'],d)
+    def test_schedule_dev_fields(self):
+        h=dict(id=1,title='classic',started_at=datetime(2026,12,1,19,10,tzinfo=MSK),**{k:'x' for k in COPY_FIELDS if k!='title'},buy_in=1000,currency='RUB',registerable=True)
+        d=prepare([ScheduleItem(date(2026,12,4),'classic')],[h])[0]
+        self.assertEqual((d['fields']['buy_in'],d['fields']['currency'],d['fields']['registerable']),(1000,'RUB',True))
     def test_schedule_unknown(self): self.assertEqual(prepare([ScheduleItem(date(2026,12,4),'new')],[])[0]['status'],'needs_information')
 if __name__=='__main__': unittest.main()

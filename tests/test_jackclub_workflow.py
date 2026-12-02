@@ -24,9 +24,17 @@ class ReviewTests(unittest.TestCase):
         r=calc([ev('Энтри')])
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'review.xlsx';export_review(r,p)
-            self.assertIn('ЗАБЛОКИРОВАНО',list(read_sheet(p,'Импорт'))[1][1]['A'])
+            rows=list(read_sheet(p,'Импорт'))
+            self.assertIn('ЗАБЛОКИРОВАНО',rows[1][1]['A'])
+            self.assertNotIn('ИГР Рейт',str(rows))
+            with ZipFile(p) as z: self.assertIn(b'activeTab="2"',z.read('xl/workbook.xml'))
             db=ReviewStore(Path(d)/'review.sqlite',123,456)
             with self.assertRaises(ValueError): db.submit(r,'0'*64)
+    def test_review_preview_deltas(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'review.xlsx';r=calc([ev('Энтри'),ev('Финишгейм',60)])
+            export_review(r,p,preview={'delta':[{'user_id':123,'points_delta':-50,'knockouts_delta':1}]})
+            self.assertIn({'A':'123','B':'-50','C':'1'},[x[1] for x in read_sheet(p,'Проверка')])
     def test_client_rejects_bad_host(self):
         with self.assertRaises(ValueError): MiniAppClient('http://club/api/ops/v1','a'*48,'club')
         with self.assertRaises(ValueError): MiniAppClient('https://other/api/ops/v1','a'*48,'club')

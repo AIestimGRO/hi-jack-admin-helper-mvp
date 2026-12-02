@@ -4,6 +4,7 @@ from datetime import date, datetime, time
 from .engine import MSK, norm, digest
 
 COPY_FIELDS=('title','location','max_participants','max_waitlist','icon','features','general_rules')
+OPTIONAL_COPY_FIELDS=('buy_in','currency','registerable')
 @dataclass(frozen=True)
 class ScheduleItem:
     day: date
@@ -28,7 +29,7 @@ def prepare(items, history, aliases=None):
         latest=max(h['started_at'] for h in prior); matches=[h for h in prior if h['started_at']==latest]
         if len(matches)!=1 or any(k not in matches[0] for k in COPY_FIELDS):
             output.append({'title':item.title,'started_at':start.isoformat(),'status':'needs_information'}); continue
-        source=matches[0]; output.append({'status':'draft','source_id':source['id'],'started_at':start.isoformat(),'fields':{k:source[k] for k in COPY_FIELDS}})
+        source=matches[0]; output.append({'status':'draft','source_id':source['id'],'started_at':start.isoformat(),'fields':{k:source[k] for k in COPY_FIELDS+OPTIONAL_COPY_FIELDS if k in source}})
     return output
 
 

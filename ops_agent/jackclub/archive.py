@@ -36,7 +36,7 @@ class Archive:
         if not path.exists():
             fd,tmp=tempfile.mkstemp(dir=self.root);os.close(fd)
             try:
-                export_review(result,tmp,events);self._write(path,Path(tmp).read_bytes())
+                export_review(result,tmp,events,preview);self._write(path,Path(tmp).read_bytes())
             finally: os.unlink(tmp)
         return key,self.file_hash(key)
     def file_hash(self,key):

@@ -55,7 +55,7 @@ def load_events(path, flat=False):
             continue
         yield Event(d.get('B',''),d.get('D',''),dt,q,d.get('C',''),d.get('A',''),d.get('E',''),f'{sheet}:{i}')
 
-def export_review(result,path,source_events=()):
+def export_review(result,path,source_events=(),preview=None):
     import xlsxwriter
     with xlsxwriter.Workbook(str(path), {'strings_to_formulas':False,'strings_to_urls':False}) as wb:
         header=wb.add_format({'bold':True,'bg_color':'#233449','font_color':'white','text_wrap':True,'valign':'vcenter'})
@@ -82,7 +82,18 @@ def export_review(result,path,source_events=()):
             for e in relevant:
                 row+=1
                 check.write_row(row,0,[e.source_id,e.order,e.dish,e.time.isoformat(),float(e.quantity),e.card,e.name,e.comment])
-        imp.write_row(0,0,['ИГР Рейт','ИГР Кил','Phone'],header);imp.set_column(0,2,18)
+        row=check.dim_rowmax+3
+        check.write_row(row,0,['Предварительная сверка с Mini App'],header)
+        if preview is None:
+            check.write(row+1,0,'Предварительный импорт недоступен. Запись отключена.',yellow)
+        else:
+            check.write_row(row+1,0,['ID игрока','Изменение рейтинга','Изменение килов'],header)
+            for j,d in enumerate(preview.get('delta',[]),row+2):
+                check.write_row(j,0,[d['user_id'],d['points_delta'],d['knockouts_delta']])
+        imp.activate();imp.set_column(0,2,18)
         if result.ready:
+            imp.write_row(0,0,['ИГР Рейт','ИГР Кил','Phone'],header)
             for i,row in enumerate(import_rows(result),1): imp.write_row(i,0,list(row.values()))
-        else: imp.write(1,0,'ЗАБЛОКИРОВАНО: см. Проверка',red)
+        else:
+            imp.write(0,0,'ИМПОРТ ЗАБЛОКИРОВАН',red)
+            imp.write(1,0,'ЗАБЛОКИРОВАНО: см. Проверка',red)

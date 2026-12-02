@@ -241,9 +241,14 @@ class ClubDesk:
         reply=stage.post(f"/stage/tournaments/{p['tid']}/rating/apply/",wire)
         if reply.get("staging") is not True or reply.get("revision")!=payload["idempotency_key"]: raise ValueError("unexpected write receipt")
         regs={x["user_id"]:x for x in read.pages(f"/tournaments/{p['tid']}/participants/")}
-        ok=all(u["user_id"] in regs and Decimal(regs[u["user_id"]]["points"])==u["points"] and Decimal(regs[u["user_id"]]["knockouts"])==u["knockouts"] for u in p["preview"]["rows"])
+        ok=all(u["user_id"] in regs and Decimal(regs[u["user_id"]]["points"])==u["points"] and Decimal(regs[u["user_id"]]["knockouts"])==u["knockouts"] and ("place" not in u or regs[u["user_id"]].get("place")==u["place"]) for u in p["preview"]["rows"])
         new_ids={x["user_id"] for x in p["preview"]["rows"]}
         ok=ok and all(d["user_id"] in new_ids or (d["user_id"] in regs and Decimal(regs[d["user_id"]]["points"])==0 and Decimal(regs[d["user_id"]]["knockouts"])==0 and not regs[d["user_id"]]["rankings_calculated"]) for d in p["preview"]["delta"])
+        if p["preview"].get("prior_user_totals"):
+            prior={x["user_id"]:x for x in p["preview"]["prior_user_totals"]}
+            for d in p["preview"]["delta"]:
+                before=prior[d["user_id"]];actual=read.get(f"/users/{d['user_id']}/")["item"]
+                ok=ok and Decimal(actual["points"])==before["rating"]+d["points_delta"] and Decimal(actual["knockouts"])==before["knockouts"]+d["knockouts_delta"] and actual.get("rating_initial")==before["rating_initial"] and actual.get("knockouts_initial")==before["knockouts_initial"]
         self.save(i,"verified" if ok else "published",p,actor)
         self.queue(f"rating-receipt:{i}",self.s.owner_user_id,"ТЕСТОВЫЙ рейтинг записан; "+("контрольная сверка прошла." if ok else "сверка не совпала, требуется проверка."))
     def callback(self,update,cb):
