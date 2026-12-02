@@ -1,0 +1,159 @@
+"""R2.1.3: one-shot scheduler for independent read-only inventory feeds.
+
+Invoke periodically from a dedicated service. No Telegram, OpenAI or iiko writes.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .iiko import IikoClient, IikoError, MSK, load_credentials
+from .iiko_storage import InventoryStore, _normalize, _utc
+
+# Only implemented jobs are enabled. Future sales/invoice/finance/report
+# jobs must not appear successful before their collectors exist.
+SCHEDULE = {"catalog": (3,), "stock": (3, 15)}
+RETRY_DELAY = timedelta(minutes=15)
+
+
+def latest_slot(job, now):
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("Timezone-aware time required")
+    local = now.astimezone(MSK)
+    candidates = [local.replace(hour=h, minute=0, second=0, microsecond=0)
+                  for h in SCHEDULE[job]]
+    return max(s if s <= local else s - timedelta(days=1) for s in candidates)
+
+
+def collect_catalog(client, org):
+    stores = client.read("/api/inventory/v2/storages/list", {"limit": 100, "offset": 0})
+    rows = stores.get("stores") if isinstance(stores, dict) else None
+    if not isinstance(rows, list) or len(rows) >= 100:
+        raise ValueError("stores: completeness not confirmed")
+    return {"stores": rows, "units": client.pages(
+        "/api/inventory/v1/measure_units/list", {}, key="entities"),
+        "products": client.products()}
+
+
+def collect(client, org, job, at):
+    if job == "catalog":
+        data = collect_catalog(client, org)
+    elif job == "stock":
+        data = {"stock": client.stock(org, at)}
+    else:
+        raise ValueError("Unknown job")
+    return {kind: list(_normalize(kind, rows, org).values()) for kind, rows in data.items()}
+
+
+def prepare(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS iiko_sync_runs (
+            organization_id TEXT NOT NULL,
+            job TEXT NOT NULL,
+            slot_at TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('ok','failed')),
+            attempts INTEGER NOT NULL,
+            requested_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL,
+            payload TEXT,
+            error TEXT,
+            PRIMARY KEY (organization_id,job,slot_at)
+        )
+    """)
+    conn.commit()
+
+
+def run_due(store, client, org, *, clock=lambda: datetime.now(timezone.utc)):
+    """Caller holds the process lock. Publish only validated complete datasets."""
+    conn = store.conn
+    prepare(conn)
+    now = clock()
+    results = {}
+    for job in SCHEDULE:
+        slot = _utc(latest_slot(job, now))
+        row = conn.execute(
+            "SELECT status,attempts,finished_at FROM iiko_sync_runs "
+            "WHERE organization_id=? AND job=? AND slot_at=?", (org, job, slot)
+        ).fetchone()
+        if row and row[0] == "ok":
+            results[job] = "already complete"
+            continue
+        if row and clock() - datetime.fromisoformat(row[2]) < RETRY_DELAY:
+            results[job] = "retry cooldown"
+            continue
+        requested = clock()
+        error = None
+        payload = None
+        try:
+            datasets = collect(client, org, job, requested)
+            payload = json.dumps(datasets, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            status = "ok"
+            results[job] = "ok: " + ", ".join(f"{k}={len(v)}" for k,v in datasets.items())
+        except Exception as exc:
+            status = "failed"
+            # Never persist raw API responses or arbitrary exception text.
+            error = str(exc) if isinstance(exc, IikoError) else type(exc).__name__
+            results[job] = "failed: " + error
+        with conn:
+            conn.execute("""
+                INSERT INTO iiko_sync_runs
+                    (organization_id,job,slot_at,status,attempts,requested_at,finished_at,payload,error)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(organization_id,job,slot_at) DO UPDATE SET
+                    status=excluded.status,attempts=excluded.attempts,
+                    requested_at=excluded.requested_at,finished_at=excluded.finished_at,
+                    payload=excluded.payload,error=excluded.error
+            """, (org, job, slot, status, (row[1] if row else 0)+1,
+                  _utc(requested), _utc(clock()), payload, error))
+        # A global rate limit or authorization failure should not trigger further API calls.
+        if status == "failed" and error and ("HTTP 429" in error or "HTTP 401" in error):
+            break
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description="iiko inventory scheduler, one tick")
+    parser.add_argument("--run", action="store_true", help="Execute due jobs (default: show plan)")
+    parser.add_argument("--credentials")
+    parser.add_argument("--database")
+    parser.add_argument("--organization")
+    args = parser.parse_args()
+    now = datetime.now(timezone.utc)
+    for job in SCHEDULE:
+        print(job, "latest slot:", latest_slot(job, now).isoformat())
+    if not args.run:
+        print("PLAN ONLY; no API or database access")
+        return
+    if not all((args.credentials, args.database, args.organization)):
+        parser.error("--run requires credentials, database and organization")
+    os.umask(0o077)
+    store = InventoryStore(args.database)
+    try:
+        # The private directory has already been validated by InventoryStore.
+        lock = Path(args.database).with_suffix(".sync.lock")
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("Another synchronization is running; skipped")
+                return
+            client = IikoClient(load_credentials(args.credentials))
+            results = run_due(store, client, args.organization)
+            for job, result in results.items():
+                print(job, result)
+            print("Database integrity:", store.conn.execute("PRAGMA integrity_check").fetchone()[0])
+            if any(r.startswith("failed:") or r == "retry cooldown" for r in results.values()):
+                raise SystemExit(1)
+        finally:
+            os.close(fd)
+    finally:
+        store.close()
+
+
+if __name__ == "__main__":
+    main()
