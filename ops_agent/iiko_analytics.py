@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from .iiko import MSK
 from .iiko_history import history_start
+from .iiko_discrepancies import audit_discrepancies, candidate_pairs
 
 
 def number(value):
@@ -141,7 +142,44 @@ def stock_issues(catalog, stock):
     return issues
 
 
-def report(conn, org, today, kind="daily"):
+def load_audit_config(path):
+    if not path or not Path(path).exists():
+        return {}
+    with Path(path).open(encoding="utf-8") as file:
+        data = json.load(file)
+    if not isinstance(data, dict):
+        raise ValueError("Invalid local audit configuration")
+    return data
+
+
+def discrepancy_text(catalog, stock, org, config):
+    products = catalog.get("products", [])
+    stores = catalog.get("stores", [])
+    names = {p["productId"]: p.get("name", "") for p in products}
+    aliases = config.get("approved_pairs", {})
+    standalone = config.get("standalone_ids", [])
+    if not isinstance(aliases, dict) or not isinstance(standalone, list):
+        raise ValueError("Invalid local alias configuration")
+    candidates = candidate_pairs(products, standalone_ids=standalone)
+    rows = audit_discrepancies(products, stores, stock.get("stock", []),
+                               aliases, org, standalone_ids=standalone)
+    lines = []
+    for row in rows[:20]:
+        if "main_id" in row:
+            lines.append(f"{names.get(row['main_id'],row['main_id'])}: iiko {row['main_quantity']}; "
+                         f"расхождение {row['negative_discrepancy']}; "
+                         f"гипотеза для физической сверки {row['unverified_physical_estimate'] or 'н/д'}")
+        elif row["status"] != "standalone_accounting_position":
+            lines.append(f"{names.get(row['parallel_id'],row['parallel_id'])}: "
+                         f"{row['parallel_quantity']}; требуется сверка")
+    review = [p for p in candidates if p["status"] == "review_required"
+              and p["parallel_id"] not in aliases]
+    if review:
+        lines.append("Связи на проверку: " + ", ".join(names.get(p["parallel_id"], "") for p in review))
+    return "\n".join(lines)
+
+
+def report(conn, org, today, kind="daily", audit_config=None):
     catalog, cat_at, _ = latest(conn, org, "catalog")
     stock, stock_at, _ = latest(conn, org, "stock")
     if kind == "stock":
@@ -149,7 +187,8 @@ def report(conn, org, today, kind="daily"):
         return ("Склад (учётные данные iiko): " + str(stock_at or "нет данных") +
                 "\nОтрицательных остатков: " + str(len(issues)) +
                 "\n" + "\n".join(x[2] for x in issues[:25]) +
-                "\nТребуется физическая сверка; это не доступный к продаже остаток.")
+                "\nТребуется физическая сверка; это не доступный к продаже остаток." +
+                ("\n" + discrepancy_text(catalog, stock, org, audit_config) if audit_config is not None else ""))
     if kind == "prices":
         start = history_start(today)
         docs, covered = day_rows(conn, org, "invoices", start, today)
@@ -191,10 +230,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--database", required=True)
     parser.add_argument("--organization", required=True)
+    parser.add_argument("--audit-config")
     parser.add_argument("--kind", choices=("daily", "stock", "prices", "finance"), default="daily")
     args = parser.parse_args()
     with open_readonly(args.database) as conn:
-        print(report(conn, args.organization, datetime.now(MSK).date(), args.kind))
+        print(report(conn, args.organization, datetime.now(MSK).date(), args.kind, load_audit_config(args.audit_config)))
 
 
 if __name__ == "__main__":
