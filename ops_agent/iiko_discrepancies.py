@@ -37,10 +37,11 @@ def _same_unit(a, b):
     return bool(a.get("amountUnitId")) and a["amountUnitId"] == b.get("amountUnitId")
 
 
-def candidate_pairs(products):
+def candidate_pairs(products, *, standalone_ids=()):
     """Propose exact name/unit matches; never approve them automatically."""
     index = _products(products)
     result = []
+    standalone_ids = set(standalone_ids)
     for pid, p in index.items():
         name = _parallel_name(p.get("name"))
         if name is None:
@@ -50,7 +51,8 @@ def candidate_pairs(products):
                    and p.get("type") != "OUTER" and _parallel_name(m.get("name")) is None
                    and _name(m.get("name")) == name and _same_unit(m, p)]
         result.append({"parallel_id": pid, "candidate_ids": sorted(matches),
-                       "status": "review_required"})
+                       "status": ("standalone" if pid in standalone_ids and not matches
+                                  else "review_required")})
     return result
 
 
@@ -66,7 +68,7 @@ def _quantity(value):
     return result
 
 
-def audit_discrepancies(products, stores, stock, approved_pairs, organization_id):
+def audit_discrepancies(products, stores, stock, approved_pairs, organization_id, *, standalone_ids=()):
     """Compare same-store balances for manually verified ID pairs.
 
     Missing main balances are unknown, not zero. Positive parallel balances
@@ -76,6 +78,9 @@ def audit_discrepancies(products, stores, stock, approved_pairs, organization_id
     index = _products(products)
     active = {s["id"] for s in stores if s.get("id") and not s.get("deleted")}
     pairs = dict(approved_pairs)
+    standalone_ids = set(standalone_ids)
+    if standalone_ids & set(pairs):
+        raise ValueError("SKU cannot be standalone and linked")
     if set(pairs) & set(pairs.values()):
         raise ValueError("Chained or self-linked SKU mapping")
     for parallel, main in pairs.items():
@@ -104,6 +109,13 @@ def audit_discrepancies(products, stores, stock, approved_pairs, organization_id
         if pid not in index or _parallel_name(index[pid].get("name")) is None:
             continue
         if qty == 0:
+            continue
+        if pid in standalone_ids:
+            result.append({"store_id": store, "parallel_id": pid,
+                           "parallel_quantity": str(qty),
+                           "status": ("negative_standalone_review" if qty < 0
+                                      else "standalone_accounting_position"),
+                           "available_for_sale": None})
             continue
         main = pairs.get(pid)
         if main is None:
