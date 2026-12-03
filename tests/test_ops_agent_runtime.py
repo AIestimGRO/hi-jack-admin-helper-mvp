@@ -33,6 +33,8 @@ class Telegram:
         if self.fail and payload.get("chat_id")==STAFF: raise TelegramError("lost response")
         self.number+=1
         return {"message_id":self.number}
+    def send_document(self,data,name,mime,chat_id,caption):
+        return self.call("sendDocument",{"chat_id":chat_id,"data":data,"name":name,"mime":mime,"caption":caption})
 
 @pytest.fixture
 def env(tmp_path,monkeypatch):
@@ -442,3 +444,74 @@ def test_followup_to_finished_mission_starts_new_context_without_approvals(env):
     ctx=json.loads(m["context"])
     assert ctx[0]["previous_mission"]==240
     assert "Задачи проверены" in ctx[0]["previous_answer"]
+
+
+def test_file_ingestion_cross_tool_document_delivery(env,monkeypatch):
+    e=env
+    monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    e.a.files.download=Mock(return_value="Игрок,Очки\nТест,125\n".encode())
+    msg(e.a,300,"",document={"file_id":"telegram-file","file_name":"rating.csv","file_size":24})
+    assert e.a.missions.row(300) is None
+    assert e.st.conn.execute("SELECT name FROM agent_sources WHERE id=300").fetchone()[0]=="rating.csv"
+    msg(e.a,301,"Сопоставь файл с задачами и сделай отчёт")
+    route(e)
+    step(e,action("attachment_read",{"source_id":300}));step(e)
+    s=last_step(e,301);assert s["state"]=="done"
+    assert "125" in json.loads(s["result"])["data"]["text_segments"][0]
+    step(e,action("tasks"));step(e)
+    assert len(json.loads(e.model.calls[-1]["input"])["prior_steps"])==1
+    plan={"title":"Отчёт","sections":[],"tables":[{"name":"Рейтинг","rows":[["Игрок","Очки"],["Тест",125]]}]}
+    step(e,action("artifact_render",{"format":"xlsx","name":"report","plan":json.dumps(plan,ensure_ascii=False)}));step(e)
+    artifact_step=last_step(e,301);assert artifact_step["state"]=="done"
+    data=json.loads(artifact_step["result"])["data"]
+    assert data["delivery"]=="not_sent"
+    step(e,action("artifact_send",{"artifact_id":data["artifact_id"],"sha":data["sha"],"chat":str(EXPRESS),"caption":"Отчёт по файлу"}))
+    drain(e)
+    assert not any(c[0]=="sendDocument" for c in e.tg.calls)
+    click(e,302,301,"run");step(e)
+    assert status(e,301)=="waiting_delivery"
+    drain(e);e.a.missions.reconcile()
+    assert status(e,301)=="plan"
+    sent=[v for method,v in e.tg.calls if method=="sendDocument"]
+    assert len(sent)==1 and sent[0]["chat_id"]==EXPRESS
+    from ops_agent.filedesk import read_document
+    assert "125" in read_document(sent[0]["name"],sent[0]["data"])[0]
+    drain(e)
+    assert len([v for method,v in e.tg.calls if method=="sendDocument"])==1
+
+def test_photo_becomes_mission_evidence_metered(env,monkeypatch):
+    e=env
+    monkeypatch.setenv("HJOPS_VISION_MODEL","test-standard")
+    rates=json.loads(__import__("os").environ["HJOPS_API_RATES_JSON"])
+    rates["test-standard"]["media_reserve_usd"]=0.05
+    monkeypatch.setenv("HJOPS_API_RATES_JSON",json.dumps(rates))
+    with e.st.conn:e.st.conn.execute("INSERT INTO rmedia_optin VALUES(?,1)",(OWNER,))
+    e.a.media_v1.download=Mock(return_value=b"\x89PNG\r\n\x1a\nimage-fixture")
+    msg(e.a,310,"Изучи фотографию расписания",photo=[{"file_id":"photo"}])
+    route(e)
+    step(e,action("attachment_visual",{"source_id":310,"question":"Что написано?"}))
+    step(e,"Видно расписание")
+    data=json.loads(last_step(e,310)["result"])["data"]
+    assert data["source_id"]==310 and "расписание" in data["analysis"]
+    with connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM api_mission_usage WHERE mission='jack6:456:310'").fetchone()[0]==3
+    assert "image-fixture" not in json.dumps(e.a.missions.evidence(310))
+
+def test_attachment_reply_continues_question(env,monkeypatch):
+    e=env;monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    msg(e.a,320,"Проверь таблицу");route(e)
+    step(e,action(kind="ask",message="Пришли таблицу"));drain(e)
+    m=e.a.missions.row(320);mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
+    e.a.files.download=Mock(return_value=b"a,b\n1,2\n")
+    msg(e.a,321,"",document={"file_id":"f","file_name":"test.csv"},reply_to_message={"message_id":mid})
+    assert status(e,320)=="plan" and e.a.missions.row(321) is None
+    assert json.loads(e.a.missions.row(320)["context"])[0]["attachment_id"]==321
+
+def test_artifact_tamper_and_invalid_plan(env,monkeypatch):
+    e=env;monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    from ops_agent.agent_documents import parse_plan,render,send
+    with pytest.raises(ToolBlocked):parse_plan('{"title":"t","sections":[],"tables":[{"name":"t","rows":[[true]]}]}')
+    plan={"title":"t","sections":[{"heading":"h","paragraphs":["text"]}],"tables":[]}
+    v=render(e.tools,{"format":"txt","name":"report","plan":json.dumps(plan)},{"id":700,"actor":OWNER,"mission_id":701})["data"]
+    with e.st.conn:e.st.conn.execute("UPDATE agent_artifacts SET data=? WHERE id=700",(b"tamper",))
+    with pytest.raises(ToolBlocked):send(e.tools,{"artifact_id":700,"sha":v["sha"],"chat":"owner","caption":"test"},{"id":702,"actor":OWNER,"mission_id":701})
