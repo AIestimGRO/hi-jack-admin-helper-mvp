@@ -13,6 +13,7 @@ import stat
 import subprocess
 import time
 import urllib.request
+import urllib.parse
 from pathlib import Path
 
 REPO=Path("/opt/hi-jack-ops-agent-test")
@@ -28,6 +29,7 @@ ALLOWED={f"ops_agent/{x}.py" for x in "ai dialogue filedesk iiko_analytics iiko_
 SHA=re.compile(r"[0-9a-f]{40}")
 ENV={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","HOME":"/nonexistent","LANG":"C.UTF-8","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0","PYTHONDONTWRITEBYTECODE":"1"}
 class InstallError(RuntimeError): pass
+class CIPending(InstallError): pass
 def command(args,timeout=60):
     try:
         p=subprocess.run(args,cwd=REPO,env=ENV,capture_output=True,text=True,timeout=timeout,check=False)
@@ -62,8 +64,15 @@ def write_result(fd,name,obj):
         with contextlib.suppress(FileNotFoundError): os.unlink(tmp,dir_fd=fd)
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**kw): return None
-def api(path):
-    req=urllib.request.Request(API+path,headers={"Accept":"application/vnd.github+json","User-Agent":"JACK-pinned-installer"})
+def api(path,body=None,*,method=None):
+    headers={"Accept":"application/vnd.github+json","User-Agent":"JACK-pinned-installer"}
+    token=os.getenv("HJDEV_GITHUB_TOKEN","")
+    if body is not None:
+        if not token: raise InstallError("Нет токена для синхронизации GitHub.")
+        headers.update({"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+    elif token:
+        headers["Authorization"]="Bearer "+token
+    req=urllib.request.Request(API+path,data=None if body is None else json.dumps(body).encode(),headers=headers,method=method)
     try:
         with urllib.request.build_opener(NoRedirect()).open(req,timeout=30) as f:
             raw=f.read(4*1024*1024+1)
@@ -185,6 +194,62 @@ def manual_rollback():
         raise InstallError("Откат не подтверждён: "+(str(exc) if isinstance(exc,InstallError) else type(exc).__name__)+". Проверь сервер по SSH.") from None
     record_release(job,"rolled_back")
     return f"Откат выполнен: {current[:12]} → {previous[:12]}. Бот подтвердил рабочий цикл Telegram. База не перезаписывалась; копия: {Path(saved).name}. GitHub не изменён."
+def reconcile_rollback(ctl):
+    """Only restore the exact tree of the release that was just rolled back.
+    Never overwrite another commit; persist the proposed revert before pushing.
+    """
+    if ctl["action"]!="rollback" or control_state()!=ctl: raise InstallError("Команда отката изменилась.")
+    if git("status","--porcelain","--untracked-files=no"): raise InstallError("Есть локальные изменения.")
+    current=git("rev-parse","HEAD")
+    entry=last_release()
+    aborted=ledger_entry("aborted.json")
+    if aborted.get("epoch")==ctl["epoch"] and aborted.get("job",{}).get("base")==current:
+        entry=aborted
+    if entry.get("status") not in {"rolled_back","aborted"}: raise InstallError("Нет подтверждённого отката для синхронизации.")
+    job=entry["job"];validate_request(job,job["id"])
+    base,merged=job["base"],job["merged"]
+    if current!=base: raise InstallError("Локальная версия не совпадает с версией отката.")
+    validate_diff(job)
+    if not healthy(time.time()-300): raise InstallError("Бот не подтвердил работоспособность после отката.")
+    tree=git("rev-parse",base+"^{tree}")
+    remote=api("/git/ref/heads/"+BASE)["object"]["sha"]
+    if remote==base: return "GitHub уже соответствует локальной версии."
+    saved=ledger_entry("reconcile.json")
+    target=saved.get("target") if saved.get("merged")==merged and saved.get("base")==base else None
+    if remote!=merged and remote!=target:
+        raise InstallError("В GitHub появились другие коммиты. Автоматическая отмена запрещена.")
+    if not target:
+        target=api("/git/commits",{"message":f"Rollback JACK PR #{job['pr']} to previous verified tree","tree":tree,"parents":[merged]})["sha"]
+        if not SHA.fullmatch(target): raise InstallError("Некорректный SHA отмены.")
+        fd=safe_dir(LEDGER)
+        try: write_result(fd,"reconcile.json",{"base":base,"merged":merged,"target":target})
+        finally: os.close(fd)
+    if not isinstance(target,str) or not SHA.fullmatch(target): raise InstallError("Некорректный журнал отмены.")
+    commit=api("/git/commits/"+target)
+    if commit.get("tree",{}).get("sha")!=tree or [p["sha"] for p in commit.get("parents",[])]!=[merged]:
+        raise InstallError("Коммит отмены не совпадает с проверенным деревом.")
+    if control_state()!=ctl: raise InstallError("Команда отката изменилась.")
+    if remote==merged:
+        if api("/git/ref/heads/"+BASE)["object"]["sha"]!=merged: raise InstallError("Ветка изменилась.")
+        # No force: a concurrent branch advance makes this update non-fast-forward.
+        api("/git/refs/heads/"+BASE,{"sha":target,"force":False},method="PATCH")
+    if api("/git/ref/heads/"+BASE)["object"]["sha"]!=target: raise InstallError("GitHub не подтвердил отмену.")
+    git("fetch","--no-tags",ORIGIN,"refs/heads/"+BASE)
+    if git("rev-parse","FETCH_HEAD")!=target or git("rev-parse",target+"^{tree}")!=tree:
+        raise InstallError("Загруженное дерево не совпадает с версией отката.")
+    # Current and target trees are identical. Only history advances.
+    git("merge","--ff-only",target)
+    if git("rev-parse","HEAD")!=target or needs_reconcile(): raise InstallError("Сверка после отмены не прошла.")
+    return f"GitHub и сервер синхронизированы новым коммитом {target[:12]}. История сохранена."
+
+def acknowledge_reconciled():
+    """Root-only maintenance after a manually verified fast-forward."""
+    ctl=control_state();ack=previous_ack()
+    if ctl["action"] not in ("stop","rollback") or ctl["epoch"]<0 or ack.get("epoch")!=ctl["epoch"] or ack.get("action")!=ctl["action"] or ack.get("status")!="done":
+        raise InstallError("Нет подтверждённой остановки/отката.")
+    if needs_reconcile() or git("status","--porcelain","--untracked-files=no"):
+        raise InstallError("Версии GitHub и сервера не совпадают.")
+    ack_control(ctl,"GitHub и сервер сверены. Разработка остаётся остановленной. /dev_resume")
 def validate_request(job,n):
     if not isinstance(job,dict) or type(n) is not int or n<=0 or job.get("id")!=n or type(job.get("epoch",0)) is not int or job.get("epoch",0)<0 or any(type(job.get(k)) is not int or not 0<job[k]<2**63 for k in ("pr","run")):
         raise InstallError("Некорректный запрос установки.")
@@ -196,8 +261,21 @@ def validate_remote(job):
         raise InstallError("GitHub не подтверждает согласованное слияние.")
     run=api(f"/actions/runs/{job['run']}")
     if (run.get("event")!="pull_request" or run.get("head_sha")!=job["head"] or run.get("status")!="completed" or run.get("conclusion")!="success"
-        or run.get("path","").split("@")[0]!=WORKFLOW or not any(p.get("number")==job["pr"] and p.get("base",{}).get("sha")==job["base"] and p.get("head",{}).get("sha")==job["head"] for p in run.get("pull_requests",[]))):
-        raise InstallError("Нет успешного профильного CI именно для согласованного коммита и базы.")
+        or run.get("path","").split("@")[0]!=WORKFLOW):
+        raise InstallError("Нет успешного профильного CI для согласованного кандидата.")
+    links=run.get("pull_requests") or []
+    if links and not any(p.get("number")==job["pr"] and p.get("base",{}).get("sha")==job["base"] and p.get("head",{}).get("sha")==job["head"] for p in links):
+        raise InstallError("Проверка PR относится к другой базе.")
+    # GitHub can erase pull_requests associations after a PR closes.
+    # Require fresh independent push CI for the exact merged SHA on BASE,
+    # even if the historical PR association is still present.
+    query=urllib.parse.urlencode({"head_sha":job["merged"],"branch":BASE,"event":"push","per_page":20})
+    rows=api("/actions/workflows/hi-jack-ops-regression.yml/runs?"+query).get("workflow_runs",[])
+    matches=[r for r in rows if r.get("head_sha")==job["merged"] and r.get("head_branch")==BASE and r.get("event")=="push" and r.get("path","").split("@")[0]==WORKFLOW]
+    if not matches: raise CIPending("Ожидается запуск профильного CI итогового коммита.")
+    latest=max(matches,key=lambda r:(r["id"],r.get("run_attempt",1)))
+    if latest.get("status")!="completed": raise CIPending("Профильный CI итогового коммита выполняется.")
+    if latest.get("conclusion")!="success": raise InstallError("Профильный CI итогового коммита не прошёл. Установка запрещена.")
 def validate_diff(job):
     base,head,merged=job["base"],job["head"],job["merged"]
     if git("rev-parse",merged+"^1")!=base or git("rev-parse",merged+"^2")!=head or git("rev-parse",merged+"^{tree}")!=git("rev-parse",head+"^{tree}"):
@@ -303,7 +381,15 @@ def once():
             if ack.get("epoch")!=ctl["epoch"] or ack.get("action")!="rollback":
                 try:
                     stop_worker()
-                    message=manual_rollback()
+                    # A rollback that already restored code must not roll back a second release.
+                    entry=last_release()
+                    if entry.get("status")=="rolled_back" and entry.get("job",{}).get("base")==git("rev-parse","HEAD"):
+                        message="Предыдущий код уже восстановлен."
+                    else:
+                        message=manual_rollback()
+                    if needs_reconcile():
+                        try: message+="\n"+reconcile_rollback(ctl)
+                        except InstallError as exc: message+="\nСинхронизация остановлена: "+str(exc)
                 except Exception as exc: message=str(exc) if isinstance(exc,InstallError) else "Ошибка отката: "+type(exc).__name__
                 ack_control(ctl,message,resume_blocked=needs_reconcile())
             return
@@ -318,6 +404,9 @@ def once():
                 try:
                     job=read_json(reqfd,name);validate_request(job,n)
                     message=install(job);ok=True
+                except CIPending:
+                    # No terminal result; timer retries validation, without touching live code.
+                    continue
                 except Exception as exc:
                     message=str(exc) if isinstance(exc,InstallError) else "Ошибка отдельной службы установки: "+type(exc).__name__
                     ok=False
@@ -342,8 +431,13 @@ if __name__=="__main__":
     group.add_argument("--control",action="store_true")
     group.add_argument("--stop",action="store_true")
     group.add_argument("--rollback",action="store_true")
+    group.add_argument("--ack-reconciled",action="store_true")
     args=parser.parse_args()
-    if args.control: control_once()
+    if args.ack_reconciled:
+        if os.geteuid()!=0: raise SystemExit("requires root")
+        acknowledge_reconciled()
+        print("GitHub and server reconciled; development remains paused.")
+    elif args.control: control_once()
     elif args.stop or args.rollback: emergency_cli("rollback" if args.rollback else "stop")
     else: once()
 

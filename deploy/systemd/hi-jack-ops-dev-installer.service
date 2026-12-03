@@ -7,6 +7,7 @@ Type=oneshot
 User=root
 Group=root
 WorkingDirectory=/usr/local/lib/hjops-deploy
+EnvironmentFile=-/etc/hi-jack-ops-developer-github.env
 ExecStart=/usr/bin/python3 -I /usr/local/lib/hjops-deploy/installer.py
 UMask=0022
 NoNewPrivileges=true

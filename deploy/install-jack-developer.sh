@@ -47,10 +47,27 @@ install -m 0644 deploy/systemd/hi-jack-ops-developer.timer /etc/systemd/system/
 install -d -m 0755 /etc/systemd/system/hi-jack-ops-agent-test.service.d
 printf '[Service]\nReadWritePaths=/var/lib/hi-jack-ops-developer\nEnvironment=HJOPS_DEVELOPER_ENABLED=true\nUnsetEnvironment=HJOPS_UPDATES_ENABLED\n' > /etc/systemd/system/hi-jack-ops-agent-test.service.d/93-developer.conf
 systemctl daemon-reload
-systemctl enable --now hi-jack-ops-developer.timer hi-jack-ops-dev-installer.timer hi-jack-ops-dev-control.timer hi-jack-ops-dev-control.path
+systemctl enable hi-jack-ops-developer.timer
+systemctl enable --now hi-jack-ops-dev-installer.timer hi-jack-ops-dev-control.timer hi-jack-ops-dev-control.path
 systemctl restart hi-jack-ops-agent-test.service
 systemctl is-active --quiet hi-jack-ops-agent-test.service
-systemctl is-active --quiet hi-jack-ops-developer.timer
+if python3 - <<'PY'
+import json
+from pathlib import Path
+p=Path("/var/lib/hi-jack-ops-developer/control/state.json")
+state=json.loads(p.read_text()) if p.exists() else {"action":"resume","epoch":0}
+if state.get("action")!="resume": raise SystemExit(1)
+if state.get("epoch")!=0:
+    ack=json.loads(Path("/var/lib/hi-jack-ops-developer/install_results/control.json").read_text())
+    if ack.get("epoch")!=state["epoch"] or ack.get("action")!="resume" or ack.get("status")!="done": raise SystemExit(1)
+PY
+then
+    systemctl start hi-jack-ops-developer.timer
+    systemctl is-active --quiet hi-jack-ops-developer.timer
+else
+    systemctl stop hi-jack-ops-developer.timer hi-jack-ops-developer.service
+    echo "Development remains paused."
+fi
 systemctl is-active --quiet hi-jack-ops-dev-installer.timer
 systemctl is-active --quiet hi-jack-ops-dev-control.timer
 systemctl is-active --quiet hi-jack-ops-dev-control.path

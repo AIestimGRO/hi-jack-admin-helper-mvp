@@ -206,3 +206,68 @@ def test_root_stop_waits_for_install_lock_before_ack(tmp_path):
 def mock_open_for_lock():
     from unittest.mock import mock_open
     return mock_open()
+
+
+def test_closed_pr_missing_association_requires_green_merge_push():
+    m=installer_module()
+    job=install_job()
+    merged_pr={"merged":True,"merge_commit_sha":MERGED,"head":{"sha":HEAD},"base":{"ref":m.BASE}}
+    historical={"event":"pull_request","head_sha":HEAD,"status":"completed","conclusion":"success","path":m.WORKFLOW,"pull_requests":[]}
+    push={"id":77,"event":"push","head_sha":MERGED,"head_branch":m.BASE,"status":"completed","conclusion":"success","path":m.WORKFLOW}
+    with patch.object(m,"api",side_effect=[merged_pr,historical,{"workflow_runs":[push]}]):
+        m.validate_remote(job)
+    with patch.object(m,"api",side_effect=[merged_pr,historical,{"workflow_runs":[{**push,"head_sha":HEAD}]}]):
+        with pytest.raises(m.CIPending):
+            m.validate_remote(job)
+    with patch.object(m,"api",side_effect=[merged_pr,historical,{"workflow_runs":[{**push,"status":"in_progress"}]}]):
+        with pytest.raises(m.CIPending):
+            m.validate_remote(job)
+    with patch.object(m,"api",side_effect=[merged_pr,historical,{"workflow_runs":[{**push,"conclusion":"failure"}]}]):
+        with pytest.raises(m.InstallError,match="не прошёл"):
+            m.validate_remote(job)
+    with patch.object(m,"api",side_effect=[merged_pr,{**historical,"pull_requests":[{"number":P,"base":{"sha":"0"*40},"head":{"sha":HEAD}}]}]):
+        with pytest.raises(m.InstallError,match="другой базе"):
+            m.validate_remote(job)
+
+
+def test_reconcile_rollback_refuses_unrelated_remote_change():
+    m=installer_module();job=install_job();ctl={"epoch":1,"action":"rollback"}
+    def git(*args):
+        if args[0]=="status":return ""
+        if args==("rev-parse","HEAD"):return BASE_SHA
+        if args==("rev-parse",BASE_SHA+"^{tree}"):return "f"*40
+        raise AssertionError(args)
+    with patch.object(m,"control_state",return_value=ctl),patch.object(m,"last_release",return_value={"status":"rolled_back","job":job}),patch.object(m,"ledger_entry",return_value={}),patch.object(m,"git",side_effect=git),patch.object(m,"validate_diff"),patch.object(m,"healthy",return_value=True),patch.object(m,"api",return_value={"object":{"sha":"0"*40}}) as api:
+        with pytest.raises(m.InstallError,match="другие коммиты"):
+            m.reconcile_rollback(ctl)
+        assert all(len(c.args)==1 for c in api.call_args_list)
+
+def test_reconcile_rollback_creates_nonforce_revert_with_identical_tree():
+    m=installer_module();job=install_job();ctl={"epoch":1,"action":"rollback"};target="e"*40;tree="f"*40;current=[BASE_SHA];remote=[MERGED];writes=[]
+    def git(*args):
+        if args[0]=="status":return ""
+        if args==("rev-parse","HEAD"):return current[0]
+        if args==("rev-parse","FETCH_HEAD"):return target
+        if args[0]=="rev-parse" and args[1].endswith("^{tree}"):return tree
+        if args[0]=="fetch":return ""
+        if args==("merge","--ff-only",target):current[0]=target;return ""
+        raise AssertionError(args)
+    def api(path,body=None,*,method=None):
+        if body is not None:writes.append((path,body,method))
+        if path=="/git/commits":return {"sha":target}
+        if path=="/git/commits/"+target:return {"tree":{"sha":tree},"parents":[{"sha":MERGED}]}
+        if path=="/git/refs/heads/"+m.BASE:
+            assert body=={"sha":target,"force":False} and method=="PATCH"
+            remote[0]=target;return {}
+        if path=="/git/ref/heads/"+m.BASE:return {"object":{"sha":remote[0]}}
+        raise AssertionError(path)
+    with patch.object(m,"control_state",return_value=ctl),patch.object(m,"last_release",return_value={"status":"rolled_back","job":job}),patch.object(m,"ledger_entry",return_value={}),patch.object(m,"git",side_effect=git),patch.object(m,"validate_diff"),patch.object(m,"healthy",return_value=True),patch.object(m,"api",side_effect=api),patch.object(m,"safe_dir",return_value=9),patch.object(m,"write_result"),patch.object(m.os,"close"):
+        assert target[:12] in m.reconcile_rollback(ctl)
+    assert current[0]==target and remote[0]==target
+    assert writes[0][1]["parents"]==[MERGED] and writes[0][1]["tree"]==tree
+
+def test_ack_reconciled_preserves_pause():
+    m=installer_module();ctl={"epoch":1,"action":"rollback"}
+    with patch.object(m,"control_state",return_value=ctl),patch.object(m,"previous_ack",return_value={**ctl,"status":"done","resume_blocked":True}),patch.object(m,"needs_reconcile",return_value=False),patch.object(m,"git",return_value=""),patch.object(m,"ack_control") as ack:
+        m.acknowledge_reconciled()
+        assert ack.call_args.args[0]==ctl
