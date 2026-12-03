@@ -289,7 +289,16 @@ class ClubDesk:
         p["write_wire"]=wire
         self.save(i,"approved_pending",p,actor)
         prefix="" if live else "/stage"
-        reply=writer.post(f"{prefix}/tournaments/{p['tid']}/rating/apply/",wire)
+        from .client import ApiError
+        try:
+            reply=writer.post(f"{prefix}/tournaments/{p['tid']}/rating/apply/",wire)
+        except ApiError as exc:
+            if str(exc)=="HTTP 409" and not p.get("write_receipt"):
+                self.reviews().invalidate(p["tid"],actor)
+                self.save(i,"blocked",p,actor)
+                self.queue(f"rating-conflict:{i}:{p['revision']}",self.s.owner_user_id,"Mini App изменился после проверки. Импорт отклонён; нужен новый расчёт. /jc_recheck "+str(p["tid"]))
+                return
+            raise
         if reply.get("staging") is not (not bool(live)) or reply.get("revision")!=wire["idempotency_key"]: raise ValueError("unexpected write receipt")
         if live and (reply.get("tournament_id")!=p["tid"] or reply.get("rows")!=len(p["preview"]["rows"])): raise ValueError("unexpected live receipt")
         p["write_receipt"]=reply
@@ -305,6 +314,9 @@ class ClubDesk:
                 ok=ok and Decimal(actual["points"])==before["rating"]+d["points_delta"] and Decimal(actual["knockouts"])==before["knockouts"]+d["knockouts_delta"] and actual.get("rating_initial")==before["rating_initial"] and actual.get("knockouts_initial")==before["knockouts_initial"]
         self.save(i,"verified" if ok else "published",p,actor)
         self.queue(f"rating-receipt:{i}:{p['revision']}",self.s.owner_user_id,("Рейтинг записан в Mini App; " if live else "ТЕСТОВЫЙ рейтинг записан; ")+("контрольная сверка прошла." if ok else "сверка не совпала, требуется проверка."))
+        if live and ok:
+            from ..report_profiles import tournament_summary
+            self.queue(f"rating-summary:{i}:{p['revision']}",self.express,tournament_summary(self.db,result.start.astimezone(MSK).date()))
     def callback(self,update,cb):
         if not self.cfg or not self.s.sending_enabled: return
         m=CALLBACK.fullmatch(str(cb.get("data","")));msg=cb.get("message") or {};chat=msg.get("chat") or {};sender=cb.get("from") or {}

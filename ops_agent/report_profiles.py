@@ -20,7 +20,7 @@ def change(db,actor,text,anchored=False):
     t=text.strip().casefold().replace("ё","е")
     cmd,_,tail=t.partition(" ")
     version,active=current(db)
-    if cmd=="/report_profile": return "Шаблон ежедневного отчёта iiko, версия "+str(version)+": "+", ".join(FIELDS[x] for x in (active or DEFAULT))+". "+("Стандартный подробный отчёт." if active is None else "Только выбранные показатели.")
+    if cmd=="/report_profile": return "Шаблон ежедневного отчёта iiko, версия "+str(version)+": "+", ".join(FIELDS[x] for x in (active or DEFAULT))+". "+("Стандартная краткая сводка." if active is None else "Только выбранные показатели.")
     if cmd in ("/report_profile_undo","/report_profile_reset"):
         previous=db.execute("SELECT fields FROM iiko_report_profiles ORDER BY id DESC LIMIT 1 OFFSET 1").fetchone() if cmd.endswith("undo") else None
         n=save(db,actor,json.loads(previous[0]) if previous and previous[0] else None,text)

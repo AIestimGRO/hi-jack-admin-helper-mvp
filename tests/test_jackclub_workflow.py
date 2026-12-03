@@ -53,3 +53,39 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(db.decide('1',fp,h,456,True),'approved')
                 self.assertEqual(db.approved_by(r,h),reviewer)
                 with self.assertRaises(ValueError): db.payload(r,h)
+
+    def test_invalidate_approved_file_requires_both_reviews_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=calc([ev('Энтри'),ev('Финишгейм',60)])
+            db=ReviewStore(Path(d)/'review.sqlite',123,456)
+            h='a'*64;fp=r.fingerprint()
+            db.submit(r,h);db.decide('1',fp,h,123,True);db.decide('1',fp,h,456,True)
+            db.invalidate(1,456)
+            with self.assertRaises(ValueError): db.approved_by(r,h)
+            self.assertEqual(db.submit(r,'b'*64),'awaiting_artem')
+            with self.assertRaises(ValueError): db.decide('1',fp,h,456,True)
+            with self.assertRaises(ValueError): db.decide('1',fp,'b'*64,456,True)
+            db.decide('1',fp,'b'*64,123,True)
+            db.decide('1',fp,'b'*64,456,True)
+            self.assertEqual(db.approved_by(r,'b'*64),123)
+
+    def test_production_client_only_rating_endpoints(self):
+        from unittest.mock import patch
+        from ops_agent.jackclub.transport import RatingClient
+        with patch.dict("os.environ",{"HJOPS_JACKCLUB_RATING_WRITE_ENABLED":"true"}):
+            c=RatingClient("https://club/api/ops/v1","x"*64,"club")
+            with self.assertRaises(ValueError): c.post("/stage/schedule/publish/",{})
+            with self.assertRaises(ValueError): c.post("/users/1/",{})
+
+    def test_report_latest_revision_and_privacy(self):
+        import sqlite3,json
+        from datetime import date
+        from ops_agent.report_profiles import tournament_summary
+        db=sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE jc_jobs(id INTEGER,kind TEXT,state TEXT,payload TEXT)")
+        p={"tid":125,"start":"2026-12-02T16:00:00+03:00","title":"Test","top3":[{"place":1,"name":"Nickname +79990000001","points":100}],"preview_mode":"live"}
+        db.execute("INSERT INTO jc_jobs VALUES(1,'rating','verified',?)",(json.dumps(p),))
+        report=tournament_summary(db,date(2026,12,2))
+        self.assertIn("Nickname",report);self.assertIn("100 очков",report);self.assertNotIn("79990000001",report)
+        db.execute("INSERT INTO jc_jobs VALUES(2,'rating','tables',?)",(json.dumps(p),))
+        self.assertNotIn("100 очков",tournament_summary(db,date(2026,12,2)))

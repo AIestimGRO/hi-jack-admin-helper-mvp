@@ -52,7 +52,7 @@ class IikoDesk:
 
     def daily_report(self, db, today, config):
         _,fields=report_profiles.current(self.store.conn)
-        return report_profiles.render(db,self.org,today,fields or report_profiles.DEFAULT,config,
+        return report_profiles.render(db,self.org,today,[f for f in (fields or report_profiles.DEFAULT) if f not in ("stock","finance","writeoffs")],config,
             rating_text=report_profiles.tournament_summary(self.store.conn,today-timedelta(days=1)),compact=True)
 
     def preference(self, update, message, role, chat, sender, text, private_owner):
