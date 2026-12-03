@@ -31,7 +31,23 @@ class Archive:
         key=result.fingerprint()
         data={"rules":asdict(result.rules),"start":result.start.isoformat(),"end":result.end.isoformat(),
               "events":[asdict(e) for e in events],"roster":list(cards),"source":report,"preview":preview,"source_issues":[asdict(x) for x in source_issues],"corrections":list(corrections)}
-        self._write(self.location(key,".json"),json.dumps(data,default=str,ensure_ascii=False,sort_keys=True).encode())
+        metadata=self.location(key,".json")
+        encoded=json.dumps(data,default=str,ensure_ascii=False,sort_keys=True).encode()
+        if metadata.exists():
+            if metadata.is_symlink() or metadata.stat().st_mode & 0o077: raise ValueError("unsafe archive metadata")
+            # A failed export can leave metadata without a workbook. Preserve the
+            # original snapshot; only the polling timestamp and row order may vary.
+            def comparable(raw):
+                obj=json.loads(raw)
+                source=obj.get("source")
+                if isinstance(source,dict):
+                    source.pop("fetched_at",None)
+                    if isinstance(source.get("items"),list):
+                        source["items"].sort(key=lambda item: json.dumps(item,sort_keys=True,ensure_ascii=False))
+                return obj
+            if comparable(metadata.read_bytes())!=comparable(encoded): raise ValueError("artifact conflict")
+        else:
+            self._write(metadata,encoded)
         path=self.location(key,".xlsx")
         if not path.exists():
             fd,tmp=tempfile.mkstemp(dir=self.root);os.close(fd)
