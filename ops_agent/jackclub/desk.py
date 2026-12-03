@@ -167,7 +167,7 @@ class ClubDesk:
         if private:
             p["permission_by"]=actor
             raw=message.get("text") or message.get("caption") or ""
-            tail=re.sub(r"^/jc_schedule(?:@\\w+)?\\s*","",raw,flags=re.I).strip() if raw.startswith("/") else ""
+            tail=re.sub(r"^/jc_schedule(?:@\w+)?\s*","",raw,flags=re.I).strip() if raw.startswith("/") else ""
             if tail or message.get("photo"):
                 src=self.source_message(dict(message,reply_to_message=None))
                 src["text"]=tail
@@ -502,7 +502,7 @@ class ClubDesk:
         private_artem=chat==sender and sender in self.reviewers and (message.get("chat") or {}).get("type")=="private"
         private_schedule=private_owner and owner_capabilities.authenticated(self.s,message)
         schedule_scope=(chat==self.express and sender in self.approvers) or private_schedule
-        schedule=schedule_scope and (APPROVED.search(text) or re.match(r"^/jc_schedule(?:@\\w+)?(?:\\s|$)",text,re.I))
+        schedule=schedule_scope and (APPROVED.search(text) or re.match(r"^/jc_schedule(?:@\w+)?(?:\s|$)",text,re.I))
         final_source=schedule_scope and text.casefold().startswith(("джек, расписание:","/jc_source"))
         rating_words=re.fullmatch(r"(?:джек[, !:]+)?(?:(?:посчитай|рассчитай|покажи|проверь|что с)\s+)?рейтинг(?:ом)?\s+за\s+вчера[.!? ]*",text.strip(),re.I)
         rating_cmd=(private_owner or private_artem or (chat==self.staff and sender in self.reviewers)) and (bool(re.match(r"^/jc_rating(?:@\w+)?(?:\s|$)",text.strip(),re.I)) or bool(rating_words))
@@ -518,7 +518,7 @@ class ClubDesk:
                 if not row:
                     if private_schedule:
                         # An explicit private source is itself the owner's request.
-                        source_message=dict(message,text="/jc_schedule "+re.sub(r"^(?:джек,\\s*расписание:|/jc_source)\\s*","",text,flags=re.I))
+                        source_message=dict(message,text="/jc_schedule "+re.sub(r"^(?:джек,\s*расписание:|/jc_source)\s*","",text,flags=re.I))
                         self.begin_schedule(source_message,sender,private=True)
                         return True
                     raise ValueError("No permitted schedule")
