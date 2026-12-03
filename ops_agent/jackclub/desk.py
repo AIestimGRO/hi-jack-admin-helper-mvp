@@ -22,6 +22,7 @@ from .archive import Archive
 from .workflow import ReviewStore
 from .corrections import apply_corrections
 from ..media_v1 import photo_type
+from .. import owner_capabilities
 
 log=logging.getLogger(__name__)
 APPROVED=re.compile(r"^(?:джек[, !:]+\s*)?(?:расписание\s+(?:утверждено|утвердили|согласовано)|утверждаем\s+расписание)(?:[.!:\s]|$)",re.I)
@@ -156,12 +157,29 @@ class ClubDesk:
         raw=src.get("text") or src.get("caption") or ""
         photo=src.get("photo");fid=photo[-1].get("file_id") if isinstance(photo,list) and photo and isinstance(photo[-1],dict) else None
         return {"text":str(raw)[:3500],"photo":fid if isinstance(fid,str) and len(fid)<=512 else None,"message_id":src.get("message_id")}
-    def begin_schedule(self,message,actor):
-        self.db.execute("UPDATE jc_jobs SET state='superseded' WHERE kind='schedule' AND state IN ('permission','source','approval','needs_information')")
-        p={"source":self.source_message(message) if message.get("reply_to_message") else None,"origin":message["message_id"]}
+    def schedule_target(self,p):
+        # Legacy jobs have no target and remain in EXPRESS.
+        return self.s.owner_user_id if p.get("schedule_target")==self.s.owner_user_id else self.express
+    def begin_schedule(self,message,actor,private=False):
+        target=self.s.owner_user_id if private else self.express
+        self.db.execute("UPDATE jc_jobs SET state='superseded' WHERE kind='schedule' AND state IN ('permission','source','approval','needs_information') AND COALESCE(json_extract(payload,'$.schedule_target'),?)=?", (self.express,target))
+        p={"source":self.source_message(message) if message.get("reply_to_message") else None,"origin":message["message_id"],"schedule_target":target}
+        if private:
+            p["permission_by"]=actor
+            raw=message.get("text") or message.get("caption") or ""
+            tail=re.sub(r"^/jc_schedule(?:@\\w+)?\\s*","",raw,flags=re.I).strip() if raw.startswith("/") else ""
+            if tail or message.get("photo"):
+                src=self.source_message(dict(message,reply_to_message=None))
+                src["text"]=tail
+                p["source"]=src
+            i=self.create("schedule","source",p,actor)
+            if p.get("source"): self.prepare_schedule(i,p,actor)
+            else: self.queue(f"source:{i}",target,"Пришли дату и название или фото с подписью «Джек, расписание:». Например: /jc_source 2026-12-29 — HONOR & MORE")
+            return
         i=self.create("schedule","permission",p,actor)
-        self.queue(f"permit:{i}",self.express,"Расписание утверждено. Могу заняться созданием турниров в JACK CLUB Mini App?",[("Да, подготовь",f"jc:permit:{i}")],message["message_id"])
+        self.queue(f"permit:{i}",target,"Расписание утверждено. Могу заняться созданием турниров в JACK CLUB Mini App?",[("Да, подготовь",f"jc:permit:{i}")],message["message_id"])
     def prepare_schedule(self,i,p,actor):
+        target=self.schedule_target(p)
         read,stage=clients();src=p.get("source") or {}
         photo=None
         if src.get("photo"):
@@ -175,8 +193,8 @@ class ClubDesk:
         if missing:
             self.save(i,"needs_information",p,actor)
             lines=[d["title"]+" "+d["started_at"][:10]+": "+("уже есть" if d["status"]=="already_exists" else "нет однозначного аналога") for d in missing]
-            self.queue(f"schedule-missing:{i}",self.express,"Нужна проверка:\n"+"\n".join(lines)+"\nНичего не создано. Исправьте список или укажите точный аналог.")
-            self.queue(f"schedule-owner:{i}",self.s.owner_user_id,"Нужна помощь с расписанием JACK CLUB:\n"+"\n".join(lines))
+            self.queue(f"schedule-missing:{i}",target,"Нужна проверка:\n"+"\n".join(lines)+"\nНичего не создано. Исправьте список или укажите точный аналог.")
+            if target!=self.s.owner_user_id: self.queue(f"schedule-owner:{i}",self.s.owner_user_id,"Нужна помощь с расписанием JACK CLUB:\n"+"\n".join(lines))
             return
         p["wire"]=[{"source_id":d["source_id"],"started_at":d["started_at"]} for d in drafts]
         p["preview"]=stage.post("/stage/schedule/preview/",{"drafts":p["wire"]}) if stage else None
@@ -186,7 +204,7 @@ class ClubDesk:
         p["draft_hash"]=digest({"drafts":drafts,"preview":p["preview"]})
         self.save(i,"approval",p,actor)
         lines=[d["started_at"][:10]+" "+d["started_at"][11:16]+" — "+d["fields"]["title"]+" (образец #"+str(d["source_id"])+")" for d in drafts]
-        self.queue(f"schedule-review:{i}",self.express,"Проверьте, как я понял расписание:\n"+"\n".join(lines)+"\n"+("ТЕСТОВЫЙ контур." if stage else "Режим чтения: после согласования запись пока недоступна."),[("Подтвердить список",f"jc:publish:{i}"),("Отклонить",f"jc:reject:{i}")])
+        self.queue(f"schedule-review:{i}",target,"Проверьте, как я понял расписание:\n"+"\n".join(lines)+"\n"+("ТЕСТОВЫЙ контур." if stage else "Режим чтения: после согласования запись пока недоступна."),[("Подтвердить список",f"jc:publish:{i}"),("Отклонить",f"jc:reject:{i}")])
     def begin_rating(self,tid,start,end,actor):
         if start.tzinfo is None or end.tzinfo is None or end<=start or end>datetime.now(MSK): raise ValueError("invalid review window")
         read,_=clients();t=read.get(f"/tournaments/{tid}/")["item"]
@@ -365,19 +383,27 @@ class ClubDesk:
             if expected and anchor_key!=expected and not (state=="artem" and actor in self.approvers and anchor_key==f"jc:doc:{i}:{rev}:{actor}:pre"): return
             if state=="blocked" and anchor_key not in {f"jc:doc:{i}:{rev}:{reviewer}" for reviewer in self.reviewers}|{f"jc:rating-stale:{i}:{rev}"}: return
             if state=="rejected" and anchor[1]!=f"jc:rating-reject:{i}:{rev}": return
-        allowed=(kind=="schedule" and target==self.express and chat.get("type") in ("group","supergroup") and actor in self.approvers) or (kind=="rating" and ((target==self.staff and actor in self.reviewers and action in ("t2","t3","reject","refresh")) or (target==actor and chat.get("type")=="private" and actor in self.reviewers)))
+        schedule_allowed=False
+        if kind=="schedule":
+            target_expected=self.schedule_target(p)
+            schedule_allowed=target==target_expected and actor in self.approvers and (
+                (target==self.express and chat.get("type") in ("group","supergroup")) or
+                (owner_capabilities.enabled() and target==actor==self.s.owner_user_id and chat.get("type")=="private"))
+            expected={"permission":f"jc:permit:{i}","approval":f"jc:schedule-review:{i}"}.get(state)
+            schedule_allowed=schedule_allowed and expected is not None and anchor[1]==expected
+        allowed=schedule_allowed or (kind=="rating" and ((target==self.staff and actor in self.reviewers and action in ("t2","t3","reject","refresh")) or (target==actor and chat.get("type")=="private" and actor in self.reviewers)))
         if not allowed or not self.store.record_update(update): return
         try:
             if kind=="schedule":
                 if action=="permit" and state=="permission":
                     p["permission_by"]=actor;self.save(i,"source",p,actor)
                     if p.get("source"): self.prepare_schedule(i,p,actor)
-                    else: self.queue(f"source:{i}",self.express,"Пришлите финальное фото или текст с подписью «Джек, расписание:».")
+                    else: self.queue(f"source:{i}",target,"Пришлите финальное фото или текст с подписью «Джек, расписание:».")
                 elif action=="publish" and state=="approval":
                     if p["draft_hash"]!=digest({"drafts":p["drafts"],"preview":p["preview"]}): raise ValueError()
                     read,stage=clients()
                     if not stage or not p["preview"]:
-                        self.save(i,"approved_read_only",p,actor);self.queue(f"schedule-ro:{i}",self.express,"Расписание согласовано. Запись пока отключена.");return
+                        self.save(i,"approved_read_only",p,actor);self.queue(f"schedule-ro:{i}",target,"Расписание согласовано. Запись пока отключена.");return
                     p.setdefault("publish_by",actor);self.save(i,"approval",p,actor)
                     wire={"drafts":p["wire"],"preview_hash":p["preview"]["preview_hash"],"reviewers":[p["permission_by"],p["publish_by"]]}
                     wire["idempotency_key"]=digest({"job":i,**wire})
@@ -389,7 +415,7 @@ class ClubDesk:
                         actual=read.get(f"/tournaments/{tid}/")["item"]
                         ok=ok and all(actual[k]==v for k,v in d["fields"].items()) and datetime.fromisoformat(actual["started_at"])==datetime.fromisoformat(d["started_at"])
                     self.save(i,"verified" if ok else "published",p,actor)
-                    self.queue(f"schedule-receipt:{i}",self.express,f"ТЕСТОВЫЙ контур: создано {len(ids)} турниров. "+("Сверка прошла." if ok else "Нужно проверить параметры."))
+                    self.queue(f"schedule-receipt:{i}",target,f"ТЕСТОВЫЙ контур: создано {len(ids)} турниров. "+("Сверка прошла." if ok else "Нужно проверить параметры."))
                 elif action=="reject" and state=="approval": self.save(i,"rejected",p,actor)
             elif action in ("t2","t3") and state=="tables" and actor in self.reviewers:
                 self.prepare_rating(i,p,actor,2 if action=="t2" else 3)
@@ -474,8 +500,10 @@ class ClubDesk:
     def handle(self,update,message,role,chat,sender,text,private_owner):
         if not self.cfg or not self.s.sending_enabled or message.get("sender_chat"): return False
         private_artem=chat==sender and sender in self.reviewers and (message.get("chat") or {}).get("type")=="private"
-        schedule=(chat==self.express and sender in self.approvers and (APPROVED.search(text) or text.startswith("/jc_schedule")))
-        final_source=chat==self.express and sender in self.approvers and text.casefold().startswith(("джек, расписание:","/jc_source"))
+        private_schedule=private_owner and owner_capabilities.authenticated(self.s,message)
+        schedule_scope=(chat==self.express and sender in self.approvers) or private_schedule
+        schedule=schedule_scope and (APPROVED.search(text) or re.match(r"^/jc_schedule(?:@\\w+)?(?:\\s|$)",text,re.I))
+        final_source=schedule_scope and text.casefold().startswith(("джек, расписание:","/jc_source"))
         rating_words=re.fullmatch(r"(?:джек[, !:]+)?(?:(?:посчитай|рассчитай|покажи|проверь|что с)\s+)?рейтинг(?:ом)?\s+за\s+вчера[.!? ]*",text.strip(),re.I)
         rating_cmd=(private_owner or private_artem or (chat==self.staff and sender in self.reviewers)) and (bool(re.match(r"^/jc_rating(?:@\w+)?(?:\s|$)",text.strip(),re.I)) or bool(rating_words))
         resend_cmd=private_artem and sender in {self.artem,self.s.owner_user_id} and bool(re.fullmatch(r"/jc_excel [1-9]\d*",text.strip()))
@@ -484,13 +512,19 @@ class ClubDesk:
         if not self.store.record_update(update): return True
         try:
             if resend_cmd: self.resend_excel(int(text.split()[1]),sender,update)
-            elif schedule: self.begin_schedule(message,sender)
+            elif schedule: self.begin_schedule(message,sender,private=private_schedule)
             elif final_source:
-                row=self.db.execute("SELECT id FROM jc_jobs WHERE kind='schedule' AND state IN ('source','needs_information','approval') ORDER BY id DESC LIMIT 1").fetchone()
-                if not row: raise ValueError("No permitted schedule")
+                row=self.db.execute("SELECT id FROM jc_jobs WHERE kind='schedule' AND state IN ('source','needs_information','approval') AND COALESCE(json_extract(payload,'$.schedule_target'),?)=? ORDER BY id DESC LIMIT 1",(self.express,chat)).fetchone()
+                if not row:
+                    if private_schedule:
+                        # An explicit private source is itself the owner's request.
+                        source_message=dict(message,text="/jc_schedule "+re.sub(r"^(?:джек,\\s*расписание:|/jc_source)\\s*","",text,flags=re.I))
+                        self.begin_schedule(source_message,sender,private=True)
+                        return True
+                    raise ValueError("No permitted schedule")
                 _,state,p=self.get(row[0]);self.save(row[0],"superseded",p,sender)
                 # New source version keeps permission, invalidates all older publication buttons.
-                p={"source":self.source_message(message),"permission_by":p["permission_by"],"origin":message["message_id"]}
+                p={"source":self.source_message(message),"permission_by":p["permission_by"],"origin":message["message_id"],"schedule_target":chat}
                 src=p["source"];src["text"]=re.sub(r"^(?:джек,\s*расписание:|/jc_source)\s*","",src["text"],flags=re.I)
                 i=self.create("schedule","source",p,sender);self.prepare_schedule(i,p,sender)
             elif rating_cmd:

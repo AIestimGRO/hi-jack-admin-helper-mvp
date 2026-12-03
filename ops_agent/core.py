@@ -36,6 +36,7 @@ from .iiko_bridge import IikoDesk
 from .jackside import JacksideDesk
 from .jackclub.desk import ClubDesk
 from .owner_control import OwnerControl, permitted_chats
+from . import owner_capabilities
 
 log = logging.getLogger(__name__)
 
@@ -560,6 +561,22 @@ class OperationsAgent:
                     self.store.queue(f"owner-chat-id:{update_id}", sender_id,
                                      f"ID чата: {chat_id}. Добавь его в список нужной роли на VPS.")
             return
+        # Normalize only an authenticated owner's own message; never forwarded
+        # instructions, group messages, or synthetic Telegram identities.
+        if event_type=="message" and private_owner and owner_capabilities.authenticated(self.settings,message):
+            resolved=owner_capabilities.resolve(text)
+            if resolved in ("/capabilities","/owner_unknown"):
+                with self.store.conn:
+                    if self.store.record_update(update_id):
+                        answer=owner_capabilities.catalog() if resolved=="/capabilities" else "Не удалось однозначно определить действие. /capabilities — доступные команды. Ничего не выполнено."
+                        self.store.queue(f"owner-response:{update_id}",sender_id,answer)
+                return
+            if resolved is not None:
+                text=resolved
+                # Preserve real envelope and attachments, only normalize the
+                # command text consumed by the existing handlers.
+                message=dict(message)
+                message["text"]=text
         if development_request(text):
             # A development command never becomes a staff task or a document instruction.
             if event_type=="message" and private_owner and self.settings.sending_enabled:
@@ -883,6 +900,7 @@ class OperationsAgent:
                 "/remember КЛЮЧ текст, /knowledge — память клуба\n"
                 "/sources — шесть Telegram-источников\n"
                 "/health — состояние очередей и рабочих процессов\n"
+                "/capabilities — единый каталог возможностей владельца\n"
                 "/jc_excel ID — повторно получить актуальный Excel\n"
                 "/jc_rating_month YYYY-MM — рейтинговый месяц (R4.9)\n"
                 "/signals — вопросы и жалобы игроков\n"
