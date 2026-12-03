@@ -451,7 +451,7 @@ class StaffDesk:
                         day=(now or datetime.now(timezone.utc)).astimezone(MSK).date().isoformat()
                         chosen=next((x[0] for x in self.db.execute("SELECT user_id FROM r14_attendance WHERE day=? AND status='present' ORDER BY updated_at,user_id",(day,)) if x[0] in present),None)
                 if chosen:
-                    self.assign(row["id"],chosen,self.s.owner_user_id,False)
+                    self.assign(row["id"],chosen,meta["assigned_by"] if meta["assigned_by"] in managers(self.s) else self.s.owner_user_id,False)
             elif not meta["personal"] and meta["user_id"]:
                 # Never silently transfer an active task. Inform management when its shift changes.
                 statuses = self.attendance(now)
@@ -525,6 +525,8 @@ class StaffDesk:
             buttons.append([_button("Взять в работу",f"r14:take:{n}")])
         if row["status"] in {"pending","approved"} and not row["reported_at"]:
             if compact():
+                if row["issue"] and row["user_id"]:
+                    buttons.append([_button("Проблема решена",f"r14:resolved:{n}")])
                 if row["user_id"]: buttons.append([_button("Переназначить",f"r14:choose:{n}")])
                 else: buttons.extend(self.roster_buttons(n))
             else: buttons.append([_button("Артёму",f"r14:artem:{n}"),_button("Илье",f"r14:ilya:{n}")])
@@ -656,6 +658,7 @@ class StaffDesk:
                 if oid:
                     self.db.execute("INSERT OR REPLACE INTO r14_inputs(user_id,chat_id,item_id,action,prompt_id) VALUES(?,?,?,?,?)",(sender,chat,row["id"],"due",oid))
                 return
+            if compact() and row["request_due"]==parsed: return
             self.db.execute("UPDATE r14_tasks SET request_due=? WHERE item_id=?",(parsed,row["id"]))
         else:
             if compact() and row["issue"]==value: return
@@ -1000,8 +1003,9 @@ class StaffDesk:
             return True
         elif compact() and action=="take" and row["status"]=="approved" and not row["user_id"] and self.shift_mode(n)=="claim" and self.role(actor):
             if self.attendance().get(actor,("",""))[0]=="present":
-                self.assign(n,actor,actor,True)
+                self.assign(n,actor,row["assigned_by"],True)
                 self.db.execute("UPDATE r14_tasks SET accepted_at=CURRENT_TIMESTAMP WHERE item_id=?",(n,))
+                self.manager._history(n,"r14_claim",actor,"Принял задачу смены")
             return True
         elif action in {"artem","ilya","approve","reject","close","return","approve_due","reject_due","pick","shift","claimshift"}:
             if not ismanager: return True
@@ -1031,10 +1035,16 @@ class StaffDesk:
                 self.db.execute("UPDATE r14_tasks SET request_due='' WHERE item_id=?",(n,))
                 self.manager._history(n,"r14_"+action,actor,row["request_due"])
             return True
+        elif (compact() and action=="resolved" and row["status"]=="approved" and row["issue"]
+                and not row["reported_at"] and (ismanager or row["user_id"]==actor)):
+            self.db.execute("UPDATE r14_tasks SET issue='' WHERE item_id=?",(n,))
+            self.manager._history(n,"r14_issue_resolved",actor,row["issue"])
+            self.refresh()
         elif row["user_id"]==actor and row["status"]=="approved" and not row["reported_at"]:
             if action=="accept":
                 self.db.execute("UPDATE r14_tasks SET accepted_at=COALESCE(accepted_at,CURRENT_TIMESTAMP) WHERE item_id=?",(n,))
-                self.manager._history(n,"r14_accepted",actor,"")
+                if not compact() or not row["accepted_at"]:
+                    self.manager._history(n,"r14_accepted",actor,"")
             elif action in {"report","due","issue"}:
                 if compact() and not private:
                     anchor=(callback.get("message") or {}).get("message_id")
