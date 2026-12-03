@@ -15,16 +15,43 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**k): return None
 class GitHub:
     def __init__(self,token=""): self.token=token
-    def call(self,path,body=None):
+    def call(self,path,body=None,*,method=None):
         headers={"Accept":"application/vnd.github+json","User-Agent":"JACK-developer","X-GitHub-Api-Version":"2022-11-28"}
         if self.token: headers["Authorization"]="Bearer "+self.token
-        req=urllib.request.Request("https://api.github.com/repos/"+REPO+path,data=None if body is None else json.dumps(body).encode(),headers={**headers,**({"Content-Type":"application/json"} if body is not None else {})})
+        req=urllib.request.Request("https://api.github.com/repos/"+REPO+path,data=None if body is None else json.dumps(body).encode(),headers={**headers,**({"Content-Type":"application/json"} if body is not None else {})},method=method)
         try:
             with urllib.request.build_opener(NoRedirect()).open(req,timeout=35) as res: raw=res.read(4*1024*1024+1)
             if len(raw)>4*1024*1024: raise DevError("Слишком большой ответ GitHub.")
             return json.loads(raw)
         except urllib.error.HTTPError as e: raise DevError(f"GitHub HTTP {e.code}. Проверь права токена или лимит API.") from None
         except (OSError,ValueError): raise DevError("GitHub недоступен.") from None
+    def ready_for_review(self,node_id):
+        if not self.token or not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",node_id): raise DevError("Нельзя перевести PR из черновика.")
+        query="mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}"
+        request=urllib.request.Request("https://api.github.com/graphql",data=json.dumps({"query":query,"variables":{"id":node_id}}).encode(),headers={"Authorization":"Bearer "+self.token,"Content-Type":"application/json","User-Agent":"JACK-developer"})
+        try:
+            with urllib.request.build_opener(NoRedirect()).open(request,timeout=35) as res: result=json.loads(res.read(100000))
+        except (OSError,ValueError): raise DevError("GitHub не подтвердил готовность PR.") from None
+        if result.get("errors") or result.get("data",{}).get("markPullRequestReadyForReview",{}).get("pullRequest",{}).get("isDraft") is not False:
+            raise DevError("GitHub не разрешил вывести PR из черновика.")
+    def logs(self,job):
+        # GitHub may redirect logs to a signed storage URL; NEVER send the token there.
+        headers={"Accept":"application/vnd.github+json","User-Agent":"JACK-developer"}
+        if self.token: headers["Authorization"]="Bearer "+self.token
+        req=urllib.request.Request(f"https://api.github.com/repos/{REPO}/actions/jobs/{int(job)}/logs",headers=headers)
+        try:
+            with urllib.request.build_opener(NoRedirect()).open(req,timeout=35) as res: return res.read(2*1024*1024).decode("utf-8","replace")
+        except urllib.error.HTTPError as e:
+            url=e.headers.get("Location","")
+            u=urllib.parse.urlsplit(url)
+            if e.code not in (301,302,303,307,308) or u.scheme!="https" or not u.hostname or u.username or u.password:
+                raise DevError("Не удалось получить журнал CI.") from None
+            if not (u.hostname.endswith(".blob.core.windows.net") or u.hostname.endswith(".actions.githubusercontent.com") or u.hostname.endswith(".githubusercontent.com")):
+                raise DevError("Неизвестный адрес журнала CI.") from None
+            try:
+                with urllib.request.build_opener(NoRedirect()).open(urllib.request.Request(url,headers={"User-Agent":"JACK-developer"}),timeout=35) as res: return res.read(2*1024*1024).decode("utf-8","replace")
+            except (OSError,ValueError): raise DevError("Журнал CI недоступен.") from None
+        except OSError: raise DevError("Журнал CI недоступен.") from None
     def head(self):
         sha=self.call("/git/ref/heads/"+urllib.parse.quote(BASE,safe="/"))["object"]["sha"]
         if not SHA.fullmatch(sha): raise DevError("Некорректная версия GitHub.")
@@ -200,6 +227,9 @@ def model_catalog(ids,selected):
 
 def run(job,root,github,client_factory=model_client):
     kind=job["kind"];n=job["id"]
+    if kind=="install":
+        from .developer_lifecycle import approve_install
+        return approve_install(root,github,job)
     if kind=="models":
         client=client_factory()
         try: ids=sorted({x.id for x in client.models.list() if isinstance(x.id,str) and MODEL.fullmatch(x.id)})
@@ -223,8 +253,11 @@ def run(job,root,github,client_factory=model_client):
     if not MODEL.fullmatch(model) or effort not in ("","low","medium","high","xhigh"): raise DevError("Выбери корректную модель разработки.")
     deadline=time.monotonic()+API_BUDGET
     client=client_factory();sha=github.head()
-    plan=ask(client,model,effort,"Задача: "+job["request"]+"\nВыбери от одного до четырёх необходимых исходников из списка:\n"+"\n".join(sorted(ALLOWED)),PLAN,"jack_dev_plan",deadline=deadline)
-    paths=plan.get("files",[])
+    if job.get("repair_paths"):
+        paths=job["repair_paths"]
+    else:
+        plan=ask(client,model,effort,"Задача: "+job["request"]+"\nВыбери от одного до четырёх необходимых исходников из списка:\n"+"\n".join(sorted(ALLOWED)),PLAN,"jack_dev_plan",deadline=deadline)
+        paths=plan.get("files",[])
     if not isinstance(paths,list) or not 1<=len(paths)<=4 or len(set(paths))!=len(paths) or any(p not in ALLOWED for p in paths): raise DevError("Задача выходит за доступную область самостоятельной разработки.")
     sources={p:github.source(sha,p) for p in paths}
     if sum(map(len,sources.values()))>170000: raise DevError("Слишком большой контекст для одного изменения.")
@@ -234,6 +267,8 @@ def run(job,root,github,client_factory=model_client):
               "Координаты всегда относятся к оригиналу, диапазоны одного файла не должны пересекаться. Для вставки замени соседнюю строку с сохранением её текста. "
               "Сохраняй отступы Python. Не переписывай весь файл. Добавь независимый pytest тест, не меняй старые тесты. "
               "Если задача недоступна, верни пустой edits и объяснение limitations. Исходники:\n"+numbered)
+    if job.get("repair_context"):
+        question+="\n\n"+str(job["repair_context"])[:38000]
     feedback=""
     for attempt in range(1,4):
         value=ask(client,model,effort,question+feedback,CHANGE,"jack_dev_patch",deadline=deadline)
@@ -266,6 +301,9 @@ def once(root=ROOT,github=None):
                 logging.warning("Developer job %s failed: %s",n,type(e).__name__)
                 result={"id":n,"status":"failed","message":f"Разработка #{n}: {msg}. Рабочая версия не изменена."}
             atomic(result_path,result);return True
+        if (root/"lifecycle").is_dir():
+            from .developer_lifecycle import watch
+            return watch(root,github,run)
     return False
 if __name__=="__main__":
     argparse.ArgumentParser().parse_args();once()

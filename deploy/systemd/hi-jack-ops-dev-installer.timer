@@ -1,0 +1,9 @@
+[Unit]
+Description=JACK approved candidate installation queue
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=15s
+AccuracySec=3s
+Unit=hi-jack-ops-dev-installer.service
+[Install]
+WantedBy=timers.target

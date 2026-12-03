@@ -715,7 +715,9 @@ class OperationsAgent:
                 r"hj:release:(confirm|cancel):([1-9][0-9]{0,8})", data
             )
             compose_click = re.fullmatch(r"hj:compose:(letter|sample|rule|list)", data)
-            if compose_click is not None:
+            if data.startswith("dev:install:"):
+                answer=self.developer.approve_install(update_id,callback)
+            elif compose_click is not None:
                 mode = compose_click.group(1)
                 if mode == "list":
                     answer = self.writing.owner_command("/style_list", "/style_list", update_id)

@@ -406,6 +406,10 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
     if getattr(agent, 'jackside', None) is not None:
         agent.jackside.tick()
     deliver_pending(api, settings, store)
+    if os.getenv("HJOPS_DEVELOPER_ENABLED")=="true":
+        from .developer import atomic
+        try: atomic(settings.database_path.parent/"developer-health.json",{"pid":os.getpid(),"at":time.time()})
+        except OSError: logging.warning("Developer deployment health marker unavailable")
     return len(result)
 
 
