@@ -62,3 +62,34 @@ def test_draft_never_sends_and_ambiguity_fails_closed(tmp_path):
         assert desk.accept(2,"Ответь Артёму на последнее сообщение",msg)
         assert store.conn.execute("SELECT COUNT(*) FROM owner_cross_jobs").fetchone()[0]==1
         assert not desk.accept(3,"Поставь задачу Артёму в STAFF",msg)
+
+
+def test_forward_reference_and_contextual_reply(tmp_path):
+    with patch.dict("os.environ",ENV):
+        s,store,desk,msg=setup(tmp_path)
+        forwarded=dict(msg,text="Всё готово",forward_origin={"type":"user","sender_user":{"id":123}})
+        assert desk.capture_forward(1,forwarded)
+        assert not store.conn.execute("SELECT 1 FROM outgoing WHERE target_chat_id<0").fetchone()
+        assert desk.accept(2,"Ответь на это сообщение строже",msg)
+        store.conn.commit()
+        assert desk.run_one(client_for("Проверь повторно."),"fake")
+        row=store.conn.execute("SELECT * FROM outgoing WHERE target_chat_id<0").fetchone()
+        assert row["target_chat_id"]==-100 and row["reply_message_id"]==5
+        store.sent(row["id"],88)
+        desk.reconcile()
+        assert desk.accept(3,"Нет, ответь ему мягче",msg)
+        store.conn.commit()
+        client=client_for("Спасибо, перепроверь, пожалуйста.")
+        assert desk.run_one(client,"fake")
+        request=json.loads(client.with_options.return_value.responses.create.call_args.kwargs["input"])
+        assert request["reply_to"]==5 and request["previous_turn"]["answer"]=="Проверь повторно."
+        assert not desk.accept(4,"Сделай отчёт по продажам",msg)
+
+def test_ambiguous_forward_never_creates_target(tmp_path):
+    with patch.dict("os.environ",ENV):
+        s,store,desk,msg=setup(tmp_path)
+        store.conn.execute("INSERT INTO observations(chat_id,message_id,role,sender_id,body) VALUES(-200,8,'staff',123,'Всё готово')")
+        assert desk.capture_forward(1,dict(msg,text="Всё готово",forward_origin={"type":"user","sender_user":{"id":123}}))
+        assert not store.conn.execute("SELECT 1 FROM owner_cross_reference").fetchone()
+        assert desk.accept(2,"Ответь на это сообщение",msg)
+        assert not store.conn.execute("SELECT 1 FROM owner_cross_jobs").fetchone()
