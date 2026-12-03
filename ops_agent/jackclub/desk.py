@@ -265,7 +265,10 @@ class ClubDesk:
         live=rating_writer()
         writer=live or stage
         t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
-        if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]: raise ValueError("Tournament rules changed")
+        if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]:
+            if p.get("write_wire"): raise ValueError("Rules changed after a write was attempted; verify receipt")
+            self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
+            self.queue(f"rating-rule-stale:{i}:{p['revision']}",self.s.owner_user_id,"Правила турнира изменились. Старое согласование отменено. /jc_recheck "+str(p["tid"]));return
         report,events=source(read,p["tid"],result.start,result.end)
         raw_hash=digest([asdict(e) for e in events])
         current_ids={e.source_id for e in events if result.start<=e.time<result.end and classify(e.dish)[0]}
@@ -463,6 +466,13 @@ class ClubDesk:
                     row=next((x for x in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC") if json.loads(x[1]).get("tid")==tid),None)
                     if not row or row[2] in ("approved_pending","published"): raise ValueError("Unresolved write; inspect before recalculating")
                     i,p=row[0],json.loads(row[1])
+                    read,_=clients();t=read.get(f"/tournaments/{tid}/")["item"]
+                    if t["status"]!="INACTIVE": raise ValueError("Tournament not finished")
+                    desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
+                    rule_hash=digest({"title":t["title"],"description":desc})
+                    if rule_hash!=p["source_rule_hash"]:
+                        p.update(title=t["title"],description=desc,source_rule_hash=rule_hash,mechanics=mechanics(t["title"],desc))
+                        p.pop("mechanics_evidence",None)
                     self.reviews().invalidate(tid,sender)
                     p["revision"]+=1
                     for k in ("artifact","file_hash","preview","write_wire","write_receipt","top3"): p.pop(k,None)

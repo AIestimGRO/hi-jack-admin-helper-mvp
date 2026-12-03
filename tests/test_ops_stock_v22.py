@@ -172,7 +172,11 @@ def test_daily_and_automatic_alert_share_policy(env):
     row=store.conn.execute("SELECT source_text FROM work_items WHERE source_type='iiko'").fetchone()
     assert row and "Пиво" in row[0] and "Bonus #1" not in row[0] and "Молоко" not in row[0]
     daily=out(store,"iiko-report:")[0]["text"]
-    assert "Отрицательные учётные остатки: 2" in daily
+    assert "Отрицательные учётные остатки" not in daily
+    private=out(store,"iiko-negative-private:")
+    assert len(private)==1 and private[0]["target_chat_id"]==OWNER
+    assert "Отрицательные учётные остатки: 2" in private[0]["text"]
+    assert "Пиво" in private[0]["text"] and "Bonus #1" not in private[0]["text"]
     a.iiko.tick(a.manager,at(13,1))
     assert store.conn.execute("SELECT COUNT(*) FROM work_items WHERE source_type='iiko'").fetchone()[0]==1
 
