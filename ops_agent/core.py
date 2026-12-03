@@ -572,6 +572,8 @@ class OperationsAgent:
             composing=not text.startswith("/") and self.store.conn.execute(
                 "SELECT 1 FROM owner_composer WHERE owner_id=? AND created_at>=datetime('now','-30 minutes')",(sender_id,)).fetchone()
             if agent_enabled() and not composing and not development_request(text):
+                from .agent_media import text_apply
+                if text_apply(self.missions,self.media_v1,update_id,text,message): return
                 if text.strip() in ("/missions","Покажи мои миссии","покажи мои миссии"):
                     with self.store.conn:
                         if self.store.record_update(update_id):
@@ -758,6 +760,10 @@ class OperationsAgent:
         if not isinstance(source, dict) or not isinstance(chat, dict):
             return
         data = callback.get("data")
+        if isinstance(data,str) and data.startswith("agvoice:"):
+            from .agent_media import callback as voice_callback
+            voice_callback(self.missions,self.media_v1,update_id,callback)
+            return
         if isinstance(data,str) and data.startswith("ag6:"):
             self.missions.callback(update_id,callback)
             return

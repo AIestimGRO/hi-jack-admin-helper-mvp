@@ -21,7 +21,7 @@ SPOOL=Path("/var/lib/hi-jack-ops-developer")
 DATA=Path("/var/lib/hi-jack-ops-agent-test")
 LEDGER=Path("/var/lib/hjops-dev-control")
 ORIGIN="https://github.com/AIestimGRO/hi-jack-admin-helper-mvp.git"
-BASE="feature/hj-ops-r40-jackclub-reliability"
+BASE="feature/jack6-agent-runtime"
 API="https://api.github.com/repos/AIestimGRO/hi-jack-admin-helper-mvp"
 WORKFLOW=".github/workflows/hi-jack-ops-regression.yml"
 SERVICE="hi-jack-ops-agent-test.service"
@@ -322,6 +322,11 @@ def healthy(since,job=None):
         time.sleep(4)
     return False
 def install(job):
+    # JACK6 shares the code tree across multiple workers. The old single-service
+    # installer must not switch code under running processes.
+    for name in ("hjops-agent-worker.service","hjops-owner-worker.service","hjops-rating-worker.service"):
+        if command(["/usr/bin/systemctl","show",name,"-p","ActiveState","--value"]) not in ("inactive","failed"):
+            raise InstallError("Нужен согласованный многосервисный деплой JACK6; автоматическая установка заблокирована.")
     guard(job)
     validate_remote(job)
     if git("remote","get-url","origin") not in (ORIGIN,ORIGIN[:-4],"git@github.com:AIestimGRO/hi-jack-admin-helper-mvp.git"):

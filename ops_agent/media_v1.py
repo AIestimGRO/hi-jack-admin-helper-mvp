@@ -180,9 +180,9 @@ class MediaDesk:
         if not self.store.record_update(update): return True
         kind,row=info
         target=chat
-        def respond(answer):
+        def respond(answer,markup=None):
             key=("owner-media:" if private_owner else "dialogue:media:")+str(update)
-            self.store.queue(key,target,answer,reply_to=None if private_owner else message["message_id"])
+            self.store.queue(key,target,answer,reply_to=None if private_owner else message["message_id"],markup=markup)
         self.db.execute("DELETE FROM rmedia_log WHERE created_at<datetime('now','-7 days')")
         total=self.db.execute("SELECT COUNT(*) FROM rmedia_log WHERE created_at>=datetime('now','start of day')").fetchone()[0]
         local=self.db.execute("SELECT COUNT(*) FROM rmedia_log WHERE chat_id=? AND created_at>=datetime('now','start of day')",(chat,)).fetchone()[0]
@@ -220,7 +220,16 @@ class MediaDesk:
                 suffix=""
             if not answer: raise ValueError("Модель не вернула результата.")
             self.db.execute("UPDATE rmedia_log SET status='ok',summary=? WHERE update_id=?",(answer[:3000] if kind=="voice" else answer[:1800],update))
-            respond((prefix+answer+suffix)[:3700])
+            from .agent_models import enabled as agent_enabled
+            from .owner_capabilities import authenticated
+            if kind=="voice" and private_owner and agent_enabled() and authenticated(self.s,message):
+                from .agent_tools import safe_text
+                if not answer.startswith("/") and safe_text(answer,2400):
+                    respond(prefix+answer+"\n\nПодтверди расшифровку, чтобы запустить агентное поручение. Любые изменения будут согласованы отдельно.",
+                            {"inline_keyboard":[[{"text":"Запустить поручение","callback_data":f"agvoice:{update}"}]]})
+                else:
+                    respond(prefix+answer+"\n\nРасшифровка не подходит для запуска. Пришли уточнённый текст.")
+            else: respond((prefix+answer+suffix)[:3700])
         except ValueError as exc:
             # Only known local messages; provider exceptions may contain credentials.
             self.db.execute("UPDATE rmedia_log SET status='failed' WHERE update_id=?",(update,))

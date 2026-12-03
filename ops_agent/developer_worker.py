@@ -3,7 +3,7 @@ import argparse,ast,base64,difflib,fcntl,json,logging,os,re,time,urllib.request,
 from pathlib import Path
 from .developer import ROOT,MODEL,SECRET,atomic,job_path,load,control,active_epoch
 REPO="AIestimGRO/hi-jack-admin-helper-mvp"
-BASE="feature/hj-ops-r40-jackclub-reliability"
+BASE="feature/jack6-agent-runtime"
 SHA=re.compile(r"[a-f0-9]{40}")
 # Business and presentation modules only. Root updater, credentials, permissions,
 # rating/tournament writes and GitHub workflow definitions are excluded.

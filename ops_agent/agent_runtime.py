@@ -88,7 +88,11 @@ class MissionDesk:
         if not models.enabled() or not cap.authenticated(self.s,message): return False
         with self.db:
             if not self.store.record_update(update): return True
-            if type(update) is not int or not 0<update<2**63 or not safe_text(text.strip(),2400):
+            self.admit(update,text)
+        return True
+    def admit(self,update,text):
+            """Caller owns authentication, update deduplication and transaction."""
+            if type(update) is not int or not 0<update<2**63 or not isinstance(text,str) or not safe_text(text.strip(),2400):
                 self.notify(update,"invalid","Поручение пустое, слишком длинное или содержит секрет. Ничего не запущено.")
                 return True
             if not self.s.ai_enabled:
@@ -102,7 +106,7 @@ class MissionDesk:
             now=time.time()
             self.db.execute("INSERT INTO agent_missions(id,actor,goal,status,config_hash,budget,created,updated) VALUES(?,?,?,'route',?,?,?,?)",(update,self.s.owner_user_id,text.strip(),h,budget,now,now))
             self.notify(update,"accepted",f"Принял цель, миссия #{update}. Определю необходимые инструменты и уровень рассуждения.")
-        return True
+            return True
     def list(self):
         rows=self.db.execute("SELECT id,status,tier,goal FROM agent_missions WHERE actor=? ORDER BY id DESC LIMIT 12",(self.s.owner_user_id,)).fetchall()
         return "Миссии JACK:\n"+("\n".join(f"#{r[0]} · {r[1]} · {r[2] or 'подбор модели'} — {r[3][:100]}" for r in rows) or "Пока нет миссий.")
