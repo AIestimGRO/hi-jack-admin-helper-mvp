@@ -11,8 +11,9 @@ class StageClient(MiniAppClient):
     def __init__(self,base,token,allowed_host):
         if os.getenv("HJOPS_JACKCLUB_STAGE_WRITE_ENABLED")!="true": raise ValueError("staging writes disabled")
         super().__init__(base,token,allowed_host)
+    endpoint = r"/stage/(?:schedule/(?:preview|publish)|tournaments/[1-9]\d*/rating/(?:preview|apply))/"
     def post(self,path,payload):
-        if not re.fullmatch(r"/stage/(?:schedule/(?:preview|publish)|tournaments/[1-9]\d*/rating/(?:preview|apply))/",path):
+        if not re.fullmatch(self.endpoint,path):
             raise ValueError("stage endpoint not allowed")
         raw=json.dumps(payload,ensure_ascii=False,allow_nan=False).encode()
         if len(raw)>2*1024*1024: raise ValueError("request too large")
@@ -26,6 +27,20 @@ class StageClient(MiniAppClient):
         except (URLError,OSError,ValueError) as exc: raise ApiError("stage API unavailable") from None
         if not isinstance(result,dict) or result.get("schema_version")!=1: raise ApiError("schema mismatch")
         return result
+
+class RatingClient(StageClient):
+    endpoint=r"/tournaments/[1-9]\d*/rating/(?:preview|apply)/"
+    def __init__(self,base,token,allowed_host):
+        if os.getenv("HJOPS_JACKCLUB_RATING_WRITE_ENABLED")!="true": raise ValueError("production rating writes disabled")
+        MiniAppClient.__init__(self,base,token,allowed_host)
+
+def rating_writer():
+    if os.getenv("HJOPS_JACKCLUB_RATING_WRITE_ENABLED")!="true": return None
+    token=os.environ["HJOPS_JACKCLUB_RATING_WRITE_TOKEN"]
+    if token in (os.environ["HJOPS_JACKCLUB_READ_TOKEN"],os.getenv("HJOPS_JACKCLUB_STAGE_WRITE_TOKEN","")):
+        raise ValueError("separate rating credential required")
+    if os.getenv("HJOPS_JACKCLUB_STAGE_WRITE_ENABLED")=="true": raise ValueError("production and staging mutually exclusive")
+    return RatingClient(os.environ["HJOPS_JACKCLUB_API_URL"],token,os.environ["HJOPS_JACKCLUB_API_HOST"])
 
 def clients():
     base=os.environ["HJOPS_JACKCLUB_API_URL"];host=os.environ["HJOPS_JACKCLUB_API_HOST"]

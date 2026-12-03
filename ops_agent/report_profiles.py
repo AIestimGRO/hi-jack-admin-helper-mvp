@@ -5,9 +5,9 @@ from decimal import Decimal
 from datetime import timedelta
 from .iiko_analytics import day_rows,sales_metrics,fmt,number,latest,stock_issues
 from .jackclub.engine import classify
-FIELDS={"revenue":"Выручка","gaming":"Игровые позиции","cost":"Общая себестоимость","returns":"Возвраты","invoices":"Приходные документы","writeoffs":"Списания","stock":"Остатки","finance":"Финансовые проводки"}
-DEFAULT=("revenue","returns","cost","invoices","writeoffs","stock","finance")
-PATTERNS={"revenue":r"выручк\w*|сумм\w* продаж","gaming":r"игров\w* позици\w*","cost":r"себестоимост\w*","returns":r"возврат\w*","invoices":r"приходн\w* документ\w*|накладн\w*","writeoffs":r"списани\w*","stock":r"остатк\w*|остаток|склад\w*","finance":r"проводк\w*"}
+FIELDS={"revenue":"Выручка","gaming":"Игровые позиции","cost":"Общая себестоимость","returns":"Возвраты","invoices":"Приходные документы","writeoffs":"Списания","stock":"Остатки","finance":"Финансовые проводки","rating":"Рейтинг турнира"}
+DEFAULT=("revenue","cost","invoices","gaming","returns","rating")
+PATTERNS={"revenue":r"выручк\w*|сумм\w* продаж","gaming":r"игров\w* позици\w*","cost":r"себестоимост\w*","returns":r"возврат\w*","invoices":r"приходн\w* документ\w*|накладн\w*","writeoffs":r"списани\w*","stock":r"остатк\w*|остаток|склад\w*","finance":r"проводк\w*","rating":r"рейтинг\w*|топ.3"}
 def schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS iiko_report_profiles(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL, fields TEXT, instruction TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
 def current(db):
@@ -46,7 +46,7 @@ def change(db,actor,text,anchored=False):
     n=save(db,actor,target,text)
     return f"Применил шаблон ежедневного отчёта iiko, версия {n}: "+", ".join(FIELDS[x] for x in target)+". Действует со следующего отчёта и при /iiko. /report_profile_undo — вернуть предыдущий."
 
-def render(db,org,today,fields,audit_config=None):
+def render(db,org,today,fields,audit_config=None,*,rating_text=None,compact=False):
     yesterday=today-timedelta(days=1)
     sales,covered=day_rows(db,org,"sales",yesterday,today)
     totals=sales_metrics(sales) if covered else {}
@@ -55,6 +55,7 @@ def render(db,org,today,fields,audit_config=None):
         if field in ("revenue","cost","returns"):
             key={"revenue":"DishDiscountSumInt","cost":"ProductCostBase.ProductCost","returns":"DishReturnSum"}[field]
             value=totals.get(key)
+            if field=="returns" and compact and value==0: continue
             lines.append(FIELDS[field]+" (OLAP): "+(fmt(value)+" ₽" if value is not None else "н/д"))
         elif field=="gaming":
             groups=defaultdict(list)
@@ -75,6 +76,31 @@ def render(db,org,today,fields,audit_config=None):
         elif field=="stock":
             catalog,cat_at,_=latest(db,org,"catalog");stock,stock_at,_=latest(db,org,"stock")
             lines.append("Отрицательные учётные остатки: "+(str(len(stock_issues(catalog,stock,audit_config=audit_config))) if cat_at and stock_at else "н/д"))
+        elif field=="rating":
+            lines.append(rating_text or "Рейтинг: расчёт пока недоступен.")
         elif field=="finance":
             finance,at,_=latest(db,org,"finance");lines.append("Финансовые проводки: "+(str(len(finance["finance"]))+" счетов" if at else "н/д"))
     return "\n".join(lines)
+
+
+def tournament_summary(db,day):
+    """Leadership-only summary from the latest revision, no cards or phones."""
+    from datetime import datetime
+    from .jackclub.engine import MSK,PHONE
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jc_jobs'").fetchone():
+        return "Рейтинг: расчёт пока недоступен."
+    labels={"artem":"рассчитан, ждёт проверки Артёма","owner":"ожидает утверждения","approved_read_only":"утверждён, не загружен","approved_pending":"утверждён, запись не подтверждена","verified":"записан и сверён","published":"запись требует сверки","blocked":"требуется проверка","rejected":"требуется исправление","tables":"ожидает подтверждения столов"}
+    seen=set();lines=[]
+    for state,raw in db.execute("SELECT state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC"):
+        p=json.loads(raw)
+        if p["tid"] in seen or datetime.fromisoformat(p["start"]).astimezone(MSK).date()!=day: continue
+        seen.add(p["tid"])
+        status=labels.get(state,"ожидает проверки")
+        if state=="verified" and p.get("preview_mode")!="live": status="сверен в тестовом контуре"
+        lines.append("\n"+p["title"]+" — "+status)
+        if state in ("artem","owner","approved_read_only","approved_pending","verified","published"):
+            for x in p.get("top3",[])[:3]:
+                name=" ".join(PHONE.sub("",str(x["name"])).split()) or "Игрок"
+                lines.append(f"{x['place']}. {name} — {x['points']} очков")
+            if not p.get("top3"): lines.append("Топ-3 пока недоступен для этой версии.")
+    return "\n".join(lines).strip() if lines else "Рейтинг: завершённый расчёт за этот день пока не найден."

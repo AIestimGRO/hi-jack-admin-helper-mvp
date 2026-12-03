@@ -17,7 +17,7 @@ from dataclasses import replace,asdict
 from collections import Counter
 from .engine import MSK,Rules,Issue,calculate,digest,import_rows,classify
 from .schedule import ScheduleItem,prepare
-from .transport import clients,history,roster,source
+from .transport import clients,history,roster,source,rating_writer
 from .archive import Archive
 from .workflow import ReviewStore
 from .corrections import apply_corrections
@@ -218,30 +218,52 @@ class ClubDesk:
         result=calculate(events,rules,start,end,cards,source_issues=source_issues)
         p["open_rows"]=len(open_rows)
         p["preview"]=None
-        if result.ready and not open_rows and stage:
-            try: p["preview"]=stage.post(f"/stage/tournaments/{p['tid']}/rating/preview/",{"rows":list(import_rows(result))})
-            except Exception: log.warning("JACK CLUB rating staging preview rejected")
+        live=rating_writer()
+        writer=live or stage
+        p["preview_mode"]="live" if live else ("stage" if stage else "read_only")
+        p.pop("write_wire",None)
+        if result.ready and not open_rows and writer:
+            prefix="" if live else "/stage"
+            try: p["preview"]=writer.post(f"{prefix}/tournaments/{p['tid']}/rating/preview/",{"rows":list(import_rows(result))})
+            except Exception: log.warning("JACK CLUB rating preview rejected")
+        p["top3"]=[]
+        if result.ready:
+            try:
+                from .engine import card
+                nicknames={card(x.get("phone")):str(x.get("nickname") or "") for x in read.pages("/users/") if x.get("is_active") is True}
+                for player in sorted((x for x in result.players if x.place is not None),key=lambda x:x.place)[:3]:
+                    p["top3"].append({"place":player.place,"name":(nicknames.get(player.card) or "Игрок")[:100],"points":player.rating})
+            except Exception: log.warning("JACK CLUB nickname summary unavailable")
         a=self.archive();key,fh=a.save(result,report,events,cards,p["preview"],source_issues,p.get("corrections",[]));p["artifact"]=key;p["file_hash"]=fh
         p["source_events_hash"]=digest([asdict(e) for e in events])
         n=len(result.issues)
         text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, вопросов {n}, открытых позиций {len(open_rows)}. Версия {p['revision']}."
-        if result.ready and not open_rows:
+        if result.ready and not open_rows and (not live or p["preview"]):
             self.reviews().submit(result,fh);self.save(i,"artem",p,actor)
             buttons=[("Подтвердить",f"jc:artem:{i}"),("Есть замечания",f"jc:reject:{i}")]
             self.doc(i,p,self.artem,text+" Проверь Excel.",buttons,p["revision"])
-            if not stage:
+            if not writer:
                 for reviewer in sorted(self.approvers-{self.artem}):
                     self.doc(i,p,reviewer,text+" Можно проверить вместо Артёма.",buttons,p["revision"],preliminary=True)
         else:
+            self.reviews().invalidate(p["tid"],actor)
             self.save(i,"blocked",p,actor)
+            if live and result.ready and not p["preview"]: text+=" Mini App не подтвердил предварительный импорт."
             self.doc(i,p,self.artem,text+" Исправь данные в iiko или уточни у руководителя. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             for reviewer in sorted(self.approvers-{self.artem}):
                 self.doc(i,p,reviewer,text+" Есть вопросы к исходным данным. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             self.queue(f"rating-blocked:{i}:{p['revision']}",self.staff,f"Артём, расчёт #{p['tid']} требует проверки. Excel отправлен тебе лично.")
     def publish_rating(self,i,p,actor):
         a=self.archive();result,snapshot=a.load(p["artifact"]);fh=a.file_hash(p["artifact"])
+        if fh!=p["file_hash"]:
+            self.reviews().invalidate(p["tid"],actor)
+            self.save(i,"blocked",p,actor)
+            self.queue(f"rating-file-changed:{i}:{p['revision']}",self.s.owner_user_id,"Excel изменён. Согласования аннулированы. /jc_recheck "+str(p["tid"]))
+            return
         preliminary_actor=self.reviews().approved_by(result,fh)
         read,stage=clients()
+        live=rating_writer()
+        writer=live or stage
         t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
         if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]: raise ValueError("Tournament rules changed")
         report,events=source(read,p["tid"],result.start,result.end)
@@ -250,14 +272,28 @@ class ClubDesk:
         events,source_issues=apply_corrections(events,p.get("corrections",[]),result.start,result.end)
         current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues)
         if raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
+            self.reviews().invalidate(p["tid"],actor)
             self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.staff,"iiko или список игроков изменился после согласования. Нужен новый расчёт и два подтверждения.",[("Пересчитать",f"jc:refresh:{i}")]);return
-        if not stage or not p.get("preview"):
-            self.save(i,"approved_read_only",p,actor);self.queue(f"rating-readonly:{i}:{p['revision']}",self.s.owner_user_id,"Рейтинг согласован. Запись отключена или тестовый предварительный импорт недоступен. Рабочий Mini App не изменён.");return
-        if preliminary_actor!=self.artem: raise ValueError("staging requires distinct reviewers")
+        if not writer:
+            self.save(i,"approved_read_only",p,actor);self.queue(f"rating-readonly:{i}:{p['revision']}",self.s.owner_user_id,"Рейтинг согласован. Запись отключена. Рабочий Mini App не изменён.");return
+        if not p.get("preview") or (live and p.get("preview_mode")!="live"):
+            self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
+            self.queue(f"rating-repreview:{i}:{p['revision']}",self.s.owner_user_id,"Нужен новый предварительный импорт и два согласования. /jc_recheck "+str(p["tid"]));return
+        if preliminary_actor!=self.artem: raise ValueError("distinct reviewers required")
         payload=self.reviews().payload(result,fh)
         wire={"rows":list(payload["rows"]),"idempotency_key":payload["idempotency_key"],"preview_hash":p["preview"]["preview_hash"],"reviewers":[self.artem,self.s.owner_user_id]}
-        reply=stage.post(f"/stage/tournaments/{p['tid']}/rating/apply/",wire)
-        if reply.get("staging") is not True or reply.get("revision")!=payload["idempotency_key"]: raise ValueError("unexpected write receipt")
+        if live:
+            wire.update(file_hash=fh,calculation_hash=result.fingerprint())
+            wire["idempotency_key"]=digest({"tournament_id":p["tid"],**{k:v for k,v in wire.items() if k!="idempotency_key"}})
+        if p.get("write_wire") and p["write_wire"]!=wire: raise ValueError("changed write request")
+        p["write_wire"]=wire
+        self.save(i,"approved_pending",p,actor)
+        prefix="" if live else "/stage"
+        reply=writer.post(f"{prefix}/tournaments/{p['tid']}/rating/apply/",wire)
+        if reply.get("staging") is not (not bool(live)) or reply.get("revision")!=wire["idempotency_key"]: raise ValueError("unexpected write receipt")
+        if live and (reply.get("tournament_id")!=p["tid"] or reply.get("rows")!=len(p["preview"]["rows"])): raise ValueError("unexpected live receipt")
+        p["write_receipt"]=reply
+        self.save(i,"approved_pending",p,actor)
         regs={x["user_id"]:x for x in read.pages(f"/tournaments/{p['tid']}/participants/")}
         ok=all(u["user_id"] in regs and Decimal(regs[u["user_id"]]["points"])==u["points"] and Decimal(regs[u["user_id"]]["knockouts"])==u["knockouts"] and ("place" not in u or regs[u["user_id"]].get("place")==u["place"]) for u in p["preview"]["rows"])
         new_ids={x["user_id"] for x in p["preview"]["rows"]}
@@ -268,7 +304,7 @@ class ClubDesk:
                 before=prior[d["user_id"]];actual=read.get(f"/users/{d['user_id']}/")["item"]
                 ok=ok and Decimal(actual["points"])==before["rating"]+d["points_delta"] and Decimal(actual["knockouts"])==before["knockouts"]+d["knockouts_delta"] and actual.get("rating_initial")==before["rating_initial"] and actual.get("knockouts_initial")==before["knockouts_initial"]
         self.save(i,"verified" if ok else "published",p,actor)
-        self.queue(f"rating-receipt:{i}",self.s.owner_user_id,"ТЕСТОВЫЙ рейтинг записан; "+("контрольная сверка прошла." if ok else "сверка не совпала, требуется проверка."))
+        self.queue(f"rating-receipt:{i}:{p['revision']}",self.s.owner_user_id,("Рейтинг записан в Mini App; " if live else "ТЕСТОВЫЙ рейтинг записан; ")+("контрольная сверка прошла." if ok else "сверка не совпала, требуется проверка."))
     def callback(self,update,cb):
         if not self.cfg or not self.s.sending_enabled: return
         m=CALLBACK.fullmatch(str(cb.get("data","")));msg=cb.get("message") or {};chat=msg.get("chat") or {};sender=cb.get("from") or {}
@@ -316,13 +352,20 @@ class ClubDesk:
                 p["revision"]+=1;self.save(i,"tables",p,actor);self.ask_tables(i,p)
             elif action=="artem" and state=="artem" and actor in self.reviewers and target==actor:
                 result,_=self.archive().load(p["artifact"]);fh=self.archive().file_hash(p["artifact"])
-                if fh!=p["file_hash"]: raise ValueError()
+                if fh!=p["file_hash"]:
+                    self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
+                    self.queue(f"rating-file-changed:{i}:{rev}",target,"Excel изменён. Нужен новый расчёт. /jc_recheck "+str(p["tid"]));return
+                if rating_writer() and actor!=self.artem: raise ValueError("Артём должен подтвердить предварительный расчёт")
                 self.reviews().decide(str(p["tid"]),p["artifact"],fh,actor,True,preliminary=True)
                 who="Артём" if actor==self.artem else "Руководитель"
                 self.save(i,"owner",p,actor);self.doc(i,p,self.s.owner_user_id,p["title"]+": "+who+" подтвердил предварительный расчёт. Проверь окончательный Excel.",[("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"])
             elif action=="owner" and state in ("owner","approved_pending") and actor==self.s.owner_user_id and target==actor:
                 if state=="owner":
-                    self.reviews().decide(str(p["tid"]),p["artifact"],self.archive().file_hash(p["artifact"]),actor,True);self.save(i,"approved_pending",p,actor)
+                    fh=self.archive().file_hash(p["artifact"])
+                    if fh!=p["file_hash"]:
+                        self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
+                        self.queue(f"rating-file-changed:{i}:{rev}",target,"Excel изменён. Согласования аннулированы. /jc_recheck "+str(p["tid"]));return
+                    self.reviews().decide(str(p["tid"]),p["artifact"],fh,actor,True);self.save(i,"approved_pending",p,actor)
                 self.publish_rating(i,p,actor)
             elif action=="reject" and state in ("tables","artem","owner") and ((state in ("tables","artem") and actor in self.reviewers) or (state=="owner" and actor==self.s.owner_user_id)):
                 if state!="tables": self.reviews().decide(str(p["tid"]),p["artifact"],self.archive().file_hash(p["artifact"]),actor,False,preliminary=state=="artem")
@@ -333,7 +376,7 @@ class ClubDesk:
             attribute=exc.name if isinstance(exc,AttributeError) else None
             if not isinstance(attribute,str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,80}",attribute): attribute="-"
             log.warning("JACK CLUB workflow failed: %s job=%s action=%s attribute=%s trace=%s",type(exc).__name__,i,action,attribute,location)
-            self.queue(f"error:{update}",target,f"Не удалось выполнить операцию по задаче #{i}: {type(exc).__name__}. Повтори действие, если кнопка ещё актуальна. Рабочая запись отключена.")
+            self.queue(f"error:{update}",target,f"Не удалось выполнить операцию по задаче #{i}: {type(exc).__name__}. Повтори действие, если кнопка ещё актуальна. Если запрос уже был отправлен, запись могла состояться; повтор использует тот же ключ операции.")
     def rating_status(self,i):
         kind,state,p=self.get(i)
         labels={"tables":"Ожидаю подтверждения количества столов и закрытия счетов в STAFF. Если карточка удалена — /jc_repost "+str(p["tid"]),
@@ -385,7 +428,7 @@ class ClubDesk:
         final_source=chat==self.express and sender in self.approvers and text.casefold().startswith(("джек, расписание:","/jc_source"))
         rating_words=re.fullmatch(r"(?:джек[, !:]+)?(?:(?:посчитай|рассчитай|покажи|проверь|что с)\s+)?рейтинг(?:ом)?\s+за\s+вчера[.!? ]*",text.strip(),re.I)
         rating_cmd=(private_owner or private_artem or (chat==self.staff and sender in self.reviewers)) and (bool(re.match(r"^/jc_rating(?:@\w+)?(?:\s|$)",text.strip(),re.I)) or bool(rating_words))
-        owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"],["/jc_repost"])
+        owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"],["/jc_repost"],["/jc_recheck"])
         if not any((schedule,final_source,rating_cmd,owner_cmd)): return False
         if not self.store.record_update(update): return True
         try:
@@ -403,18 +446,28 @@ class ClubDesk:
                 self.queue(f"rating-status:{update}",chat,out)
             else:
                 cmd,_,query=text.partition(" ")
-                if cmd in ("/jc_rules","/jc_adjust"):
+                if cmd=="/jc_recheck":
+                    tid=int(query)
+                    row=next((x for x in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC") if json.loads(x[1]).get("tid")==tid),None)
+                    if not row or row[2] in ("approved_pending","published"): raise ValueError("Unresolved write; inspect before recalculating")
+                    i,p=row[0],json.loads(row[1])
+                    self.reviews().invalidate(tid,sender)
+                    p["revision"]+=1
+                    for k in ("artifact","file_hash","preview","write_wire","write_receipt","top3"): p.pop(k,None)
+                    self.save(i,"tables",p,sender);self.ask_tables(i,p)
+                    out=f"#{tid}: старые согласования отменены. Артём получит новый Excel после подтверждения столов."
+                elif cmd in ("/jc_rules","/jc_adjust"):
                     if cmd=="/jc_rules":
                         i,mode,bm,rm,reason=query.split(maxsplit=4)
                         i=int(i)
                         if mode not in ("ko","bounty") or bm not in ("1","2") or rm not in ("1","1.2") or len(reason)<3: raise ValueError()
                         kind,state,p=self.get(i)
-                        if kind!="rating" or state in ("published","verified","superseded","approved_pending"): raise ValueError()
+                        if kind!="rating" or state in ("published","superseded","approved_pending"): raise ValueError()
                         p["mechanics"]={"knockout_mode":mode,"bounty_multiplier":int(bm),"rating_multiplier":rm};p["mechanics_evidence"]="owner:"+reason[:300]
                     else:
                         i,raw=query.split(maxsplit=1);i=int(i)
                         kind,state,p=self.get(i)
-                        if kind!="rating" or state not in ("blocked","rejected","artem","owner"): raise ValueError()
+                        if kind!="rating" or state not in ("blocked","rejected","artem","owner","approved_read_only","verified"): raise ValueError()
                         patch=json.loads(raw);patch["actor"]=sender
                         # Validate against latest archived calculation before retaining the overlay.
                         if not p.get("artifact"): raise ValueError()
@@ -425,7 +478,10 @@ class ClubDesk:
                             e=dict(row);e["time"]=datetime.fromisoformat(e["time"]);e["quantity"]=Decimal(e["quantity"]);es.append(Event(**e))
                         apply_corrections(es,[patch],datetime.fromisoformat(p["start"]),datetime.fromisoformat(p["end"]))
                         p.setdefault("corrections",[]).append(patch)
-                    p["revision"]+=1;self.save(i,"tables",p,sender);self.ask_tables(i,p)
+                    self.reviews().invalidate(p["tid"],sender)
+                    p["revision"]+=1
+                    for k in ("artifact","file_hash","preview","write_wire","write_receipt","top3"): p.pop(k,None)
+                    self.save(i,"tables",p,sender);self.ask_tables(i,p)
                     out="Правило/исправление сохранено отдельной версией. Нужен новый расчёт и два согласования."
                 elif cmd=="/jc_repost":
                     tid=int(query)

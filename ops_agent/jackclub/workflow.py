@@ -30,6 +30,13 @@ class ReviewStore:
             db.execute('BEGIN IMMEDIATE');old=db.execute('SELECT digest,file_hash,state FROM reviews WHERE tournament=?',(t,)).fetchone()
             if old and old[:2]==(h,file_hash) and old[2]!='rejected': return old[2]
             db.execute('INSERT INTO reviews VALUES(?,?,?,?) ON CONFLICT(tournament) DO UPDATE SET digest=excluded.digest,file_hash=excluded.file_hash,state=excluded.state',(t,h,file_hash,'awaiting_artem'));self.log(db,t,h,0,'submit');return 'awaiting_artem'
+    def invalidate(self,t,actor):
+        with closing(self.connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT digest FROM reviews WHERE tournament=?",(str(t),)).fetchone()
+            if row:
+                db.execute("UPDATE reviews SET state='rejected' WHERE tournament=?",(str(t),))
+                self.log(db,str(t),row[0],actor,"invalidated")
     def decide(self,t,h,file_hash,actor,accept,*,preliminary=False):
         with closing(self.connect()) as db,db:
             db.execute('BEGIN IMMEDIATE');row=db.execute('SELECT digest,file_hash,state FROM reviews WHERE tournament=?',(t,)).fetchone()

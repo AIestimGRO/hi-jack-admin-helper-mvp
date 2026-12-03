@@ -52,8 +52,8 @@ class IikoDesk:
 
     def daily_report(self, db, today, config):
         _,fields=report_profiles.current(self.store.conn)
-        if fields is not None: return report_profiles.render(db,self.org,today,fields,config)
-        return report(db,self.org,today,audit_config=config)
+        return report_profiles.render(db,self.org,today,fields or report_profiles.DEFAULT,config,
+            rating_text=report_profiles.tournament_summary(self.store.conn,today-timedelta(days=1)),compact=True)
 
     def preference(self, update, message, role, chat, sender, text, private_owner):
         if not self.settings.sending_enabled or sender!=self.settings.owner_user_id: return False
@@ -108,6 +108,17 @@ class IikoDesk:
                     text = self.daily_report(db,local.date(),config)
                     with self.store.conn:
                         self.store.queue(key, self.target, text)
+                        issues=stock_issues(catalog,stock,audit_config=config) if cat_at and stock_at else None
+                        if issues is None:
+                            chunks=["Отрицательные учётные остатки: данные недоступны."]
+                        else:
+                            header=f"JACK • склад • {local:%d.%m.%Y}\nОтрицательные учётные остатки: {len(issues)}\nСнимок: {datetime.fromisoformat(stock_at).astimezone(MSK):%d.%m %H:%M} МСК"
+                            chunks=[header]
+                            for _,_,detail in sorted(issues,key=lambda x:x[2]):
+                                if len(chunks[-1])+len(detail)>3400: chunks.append("Продолжение списка:")
+                                chunks[-1]+="\n"+detail
+                        for idx,chunk in enumerate(chunks):
+                            self.store.queue(f"iiko-negative-private:{local.date().isoformat()}:{idx}",self.settings.owner_user_id,chunk)
                 if (not self.settings.management_enabled or not cat_at or not stock_at
                         or now - datetime.fromisoformat(stock_at) > timedelta(hours=14)):
                     return
