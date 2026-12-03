@@ -111,7 +111,7 @@ class DeveloperDesk:
             return status+"\n"+("\n".join(lines) or "Запросов разработки пока нет.")
         if cmd=="/dev_models": kind="models";request=""
         elif cmd=="/dev_publish":
-            if not tail.isdecimal() or len(tail)>18: return "Формат: /dev_publish ID подготовленного изменения."
+            if not tail.isdecimal() or len(tail)>19: return "Формат: /dev_publish ID подготовленного изменения."
             proposal=int(tail)
             row=self.store.conn.execute("SELECT kind FROM dev_requests WHERE id=?",(proposal,)).fetchone()
             if not row or row[0]!="proposal": return "Запрос разработки не найден."

@@ -130,7 +130,7 @@ def test_root_installer_rolls_back_on_failed_health():
         if args[0]=="reset":current[0]=BASE_SHA
         return ""
     # The rollback unit test must never read the live VPS emergency-control state.
-    with patch.object(m,"control_state",return_value={"epoch":0,"action":"resume"}),patch.object(m,"validate_remote"),patch.object(m,"validate_diff"),patch.object(m,"record_release"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"git",side_effect=git),patch.object(m,"system",side_effect=lambda *a:actions.append(a)),patch.object(m,"healthy",side_effect=[False,True]):
+    with patch.object(m,"control_state",return_value={"epoch":0,"action":"resume"}),patch.object(m,"validate_remote"),patch.object(m,"validate_diff"),patch.object(m,"record_release"),patch.object(m,"ledger_entry",return_value={}),patch.object(m,"service_group",return_value=[m.SERVICE]),patch.object(m,"worker_quiet"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"git",side_effect=git),patch.object(m,"system",side_effect=lambda *a:actions.append(a)),patch.object(m,"healthy",side_effect=[False,True]):
         with pytest.raises(m.InstallError,match="Предыдущий код восстановлен"):
             m.install(install_job())
     assert current[0]==BASE_SHA
@@ -190,10 +190,10 @@ def test_manual_rollback_only_last_recorded_release():
         if args==("rev-parse","HEAD"):return current[0]
         if args[0]=="reset":current[0]=args[2]
         return ""
-    with patch.object(m,"last_release",return_value={"status":"installed","job":job}),patch.object(m,"ledger_entry",return_value={}),patch.object(m,"git",side_effect=git),patch.object(m,"validate_diff"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"system",side_effect=lambda *a:calls.append(a)),patch.object(m,"healthy",return_value=True),patch.object(m,"record_release") as record:
+    with patch.object(m,"last_release",return_value={"status":"installed","job":job}),patch.object(m,"ledger_entry",return_value={}),patch.object(m,"git",side_effect=git),patch.object(m,"validate_diff"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"service_group",return_value=[m.SERVICE]),patch.object(m,"system",side_effect=lambda *a:calls.append(a)),patch.object(m,"healthy",return_value=True),patch.object(m,"record_release") as record:
         assert "Откат выполнен" in m.manual_rollback()
         assert current[0]==BASE_SHA and calls[0][0]=="stop" and calls[1][0]=="start"
-        record.assert_called_once_with(job,"rolled_back")
+        record.assert_called_once_with(job,"rolled_back",[m.SERVICE])
         with pytest.raises(m.InstallError,match="Текущая версия"):
             m.manual_rollback()
 
@@ -272,3 +272,24 @@ def test_ack_reconciled_preserves_pause():
     with patch.object(m,"control_state",return_value=ctl),patch.object(m,"previous_ack",return_value={**ctl,"status":"done","resume_blocked":True}),patch.object(m,"needs_reconcile",return_value=False),patch.object(m,"git",return_value=""),patch.object(m,"ack_control") as ack:
         m.acknowledge_reconciled()
         assert ack.call_args.args[0]==ctl
+
+
+def test_multiservice_update_stops_workers_first_and_restores_exact_group():
+    m=installer_module();current=[BASE_SHA];actions=[]
+    names=[m.SERVICE,*m.WORKERS]
+    def git(*args):
+        if args[:2]==("remote","get-url"):return m.ORIGIN
+        if args[0]=="status":return ""
+        if args==("rev-parse","HEAD"):return current[0]
+        if args==("rev-parse","FETCH_HEAD"):return MERGED
+        if args[0]=="merge":current[0]=MERGED
+        if args[0]=="reset":current[0]=BASE_SHA
+        return ""
+    with patch.object(m,"guard"),patch.object(m,"validate_remote"),patch.object(m,"validate_diff"),patch.object(m,"ledger_entry",return_value={}),patch.object(m,"service_group",return_value=names),patch.object(m,"worker_quiet"),patch.object(m,"record_release") as ledger,patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"git",side_effect=git),patch.object(m,"system",side_effect=lambda *a:actions.append(a)),patch.object(m,"group_healthy",side_effect=[False,True]):
+        with pytest.raises(m.InstallError,match="Предыдущий код восстановлен"):
+            m.install(install_job())
+    assert current[0]==BASE_SHA
+    sequence=[("stop",n) for n in reversed(names)]+[("start",n) for n in names]
+    assert actions==sequence*2
+    assert ledger.call_args_list[0].args==(install_job(),"installing",names)
+    assert ledger.call_args_list[-1].args==(install_job(),"aborted",names)

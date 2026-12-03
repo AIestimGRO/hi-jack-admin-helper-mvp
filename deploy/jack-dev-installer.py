@@ -10,6 +10,7 @@ import json
 import os
 import re
 import stat
+import sqlite3
 import subprocess
 import time
 import urllib.request
@@ -25,6 +26,8 @@ BASE="feature/jack6-agent-runtime"
 API="https://api.github.com/repos/AIestimGRO/hi-jack-admin-helper-mvp"
 WORKFLOW=".github/workflows/hi-jack-ops-regression.yml"
 SERVICE="hi-jack-ops-agent-test.service"
+WORKERS=("hjops-owner-worker.service","hjops-rating-worker.service","hjops-agent-worker.service")
+WORKER_HEALTH={WORKERS[0]:"owner_cross_health",WORKERS[1]:"jc_rating_worker_health",WORKERS[2]:"foundation_health"}
 ALLOWED={f"ops_agent/{x}.py" for x in "ai dialogue filedesk iiko_analytics iiko_bridge manager memory_v2 report_profiles writing".split()}
 SHA=re.compile(r"[0-9a-f]{40}")
 ENV={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","HOME":"/nonexistent","LANG":"C.UTF-8","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0","PYTHONDONTWRITEBYTECODE":"1"}
@@ -98,16 +101,18 @@ def guard(job):
         ack=previous_ack()
         if ack.get("epoch")!=ctl["epoch"] or ack.get("action")!="resume" or ack.get("status")!="done":
             raise InstallError("Возобновление разработки ещё не подтверждено.")
-def record_release(job,status):
+def record_release(job,status,services=None):
+    services=list(services or (SERVICE,))
+    if not services or services[0]!=SERVICE or not set(services)<={SERVICE,*WORKERS}:raise InstallError("Недопустимый список служб.")
     fd=safe_dir(LEDGER)
     try:
         if status=="installing":
-            write_result(fd,"pending.json",{"job":job,"status":status})
+            write_result(fd,"pending.json",{"job":job,"status":status,"services":services})
         elif status=="aborted":
-            write_result(fd,"aborted.json",{"job":job,"status":status,"epoch":control_state()["epoch"]})
+            write_result(fd,"aborted.json",{"job":job,"status":status,"services":services,"epoch":control_state()["epoch"]})
             with contextlib.suppress(FileNotFoundError): os.unlink("pending.json",dir_fd=fd)
         else:
-            write_result(fd,"last.json",{"job":job,"status":status})
+            write_result(fd,"last.json",{"job":job,"status":status,"services":services})
             with contextlib.suppress(FileNotFoundError): os.unlink("pending.json",dir_fd=fd)
     finally: os.close(fd)
 def ledger_entry(name):
@@ -179,20 +184,24 @@ def manual_rollback():
     if git("status","--porcelain","--untracked-files=no"): raise InstallError("Есть локальные изменения; автоматический откат запрещён.")
     if git("rev-parse","HEAD")!=current: raise InstallError("Текущая версия не совпадает с последним сохранённым релизом.")
     validate_diff(job)
-    system("stop",SERVICE)
+    names=validated_services(entry.get("services",[SERVICE]))
+    active=service_group()
+    names=validated_services([SERVICE,*[n for n in WORKERS if n in names or n in active]])
+    stop_group(names)
     try:
         saved=backup()
         git("reset","--hard",previous)
-        since=time.time();system("start",SERVICE)
-        if not healthy(since): raise InstallError("Предыдущий код не подтвердил рабочий цикл Telegram.")
+        since=time.time();start_group(names)
+        if not group_healthy(names,since): raise InstallError("Предыдущий код не подтвердил рабочий цикл служб.")
     except Exception as exc:
         # Do not automatically reinstall the explicitly rejected candidate.
         # If backup failed before switching code, restart the existing service.
         try:
-            if system("is-active",SERVICE)!="active": system("start",SERVICE)
+            for name in names:
+                if system("is-active",name)!="active":system("start",name)
         except Exception: pass
         raise InstallError("Откат не подтверждён: "+(str(exc) if isinstance(exc,InstallError) else type(exc).__name__)+". Проверь сервер по SSH.") from None
-    record_release(job,"rolled_back")
+    record_release(job,"rolled_back",names)
     return f"Откат выполнен: {current[:12]} → {previous[:12]}. Бот подтвердил рабочий цикл Telegram. База не перезаписывалась; копия: {Path(saved).name}. GitHub не изменён."
 def reconcile_rollback(ctl):
     """Only restore the exact tree of the release that was just rolled back.
@@ -321,59 +330,114 @@ def healthy(since,job=None):
         except (OSError,ValueError,TypeError,InstallError): pass
         time.sleep(4)
     return False
+def service_group():
+    """Only the fixed runtime units sharing this source tree; fail closed on
+    transitional states. No service name is accepted from a model/request."""
+    names=[SERVICE]
+    for name in WORKERS:
+        state=system("show",name,"-p","ActiveState","--value")
+        if state=="active":names.append(name)
+        elif state not in ("inactive","failed"):raise InstallError("Переходное состояние службы "+name)
+    return names
+
+def validated_services(values):
+    if not isinstance(values,list) or not values or values[0]!=SERVICE or len(set(values))!=len(values) or not set(values)<={SERVICE,*WORKERS}:
+        raise InstallError("Некорректный сохранённый состав служб.")
+    return [SERVICE,*[n for n in WORKERS if n in values]]
+
+def worker_quiet():
+    # A busy worker is not a suitable point for a code switch. A race between
+    # the check and SIGTERM is handled by the domain journals/recovery, never
+    # by restoring an old database or blindly replaying a write.
+    path=DATA/"ops.sqlite"
+    with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+        tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        queries={
+          "agent_missions":"SELECT 1 FROM agent_missions WHERE status IN ('executing','thinking','execute') LIMIT 1",
+          "jc_rating_work":"SELECT 1 FROM jc_rating_work WHERE status IN ('running','claimed','working') LIMIT 1",
+          "owner_cross_jobs":"SELECT 1 FROM owner_cross_jobs WHERE status='running' LIMIT 1",
+          "agent_delivery":"SELECT 1 FROM agent_delivery WHERE status='sending' LIMIT 1"}
+        for table,sql in queries.items():
+            if table in tables and db.execute(sql).fetchone():raise CIPending("Есть выполняющиеся операции; обновление отложено.")
+
+def stop_group(names):
+    for n in reversed(names):system("stop",n)
+
+def start_group(names):
+    for n in names:system("start",n)
+
+def group_healthy(names,since,job=None):
+    if not healthy(since,job):return False
+    if len(names)==1:return True
+    end=time.monotonic()+120
+    while time.monotonic()<end:
+        if job is not None:guard(job)
+        try:
+            if all(system("is-active",n)=="active" and int(system("show",n,"-p","MainPID","--value"))>0 for n in names[1:]):
+                path=DATA/"ops.sqlite"
+                with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+                    stamps={
+                        WORKERS[0]:"SELECT updated FROM owner_cross_health WHERE id=1",
+                        WORKERS[1]:"SELECT updated FROM jc_rating_worker_health WHERE id=1",
+                        WORKERS[2]:"SELECT updated FROM foundation_health WHERE component='agent_runtime'"}
+                    values=[db.execute(stamps[n]).fetchone() for n in names[1:]]
+                    if all(v and since<=v[0]<=time.time()+5 for v in values):return True
+        except (OSError,ValueError,TypeError,sqlite3.Error,InstallError):pass
+        time.sleep(3)
+    return False
+
 def install(job):
-    # JACK6 shares the code tree across multiple workers. The old single-service
-    # installer must not switch code under running processes.
-    for name in ("hjops-agent-worker.service","hjops-owner-worker.service","hjops-rating-worker.service"):
-        if command(["/usr/bin/systemctl","show",name,"-p","ActiveState","--value"]) not in ("inactive","failed"):
-            raise InstallError("Нужен согласованный многосервисный деплой JACK6; автоматическая установка заблокирована.")
     guard(job)
     validate_remote(job)
     if git("remote","get-url","origin") not in (ORIGIN,ORIGIN[:-4],"git@github.com:AIestimGRO/hi-jack-admin-helper-mvp.git"):
         raise InstallError("Неожиданный origin.")
     if git("status","--porcelain","--untracked-files=no"): raise InstallError("В рабочей копии есть локальные изменения.")
     previous=git("rev-parse","HEAD")
+    pending=ledger_entry("pending.json")
+    if pending and pending.get("job")!=job:raise InstallError("Есть незавершённое обновление другой версии.")
+    names=validated_services(pending["services"]) if pending else service_group()
     if previous==job["merged"]:
-        # Recover an interrupted installation only if the bot is actually alive.
-        if healthy(time.time()-300,job):
-            record_release(job,"installed")
-            return "Эта версия уже установлена, рабочий цикл Telegram подтверждён."
+        if group_healthy(names,time.time()-300,job):
+            record_release(job,"installed",names)
+            return "Эта версия уже установлена, рабочий цикл всех служб подтверждён."
         validate_diff(job)
-        system("stop",SERVICE)
+        stop_group(names)
         git("reset","--hard",job["base"])
-        since=time.time();system("start",SERVICE)
-        ok=healthy(since)
-        if ok: record_release(job,"aborted")
+        since=time.time();start_group(names)
+        ok=group_healthy(names,since)
+        if ok:record_release(job,"aborted",names)
         raise InstallError("Незавершённая установка отменена. "+("Предыдущий код восстановлен." if ok else "Нужна ручная проверка отката."))
     if previous!=job["base"]: raise InstallError("Рабочая версия не совпадает с утверждённой базой. Нужна ручная сверка.")
     git("fetch","--no-tags",ORIGIN,"refs/heads/"+BASE)
     if git("rev-parse","FETCH_HEAD")!=job["merged"]: raise InstallError("Базовая ветка сдвинулась после слияния.")
     validate_diff(job)
     guard(job)
+    if not pending:worker_quiet()
+    # Persist the original active runtime group before stopping the first unit.
+    record_release(job,"installing",names)
     stopped=False
     try:
-        stopped=True;system("stop",SERVICE)
+        stopped=True;stop_group(names)
         saved=backup()
         guard(job)
-        record_release(job,"installing")
         git("merge","--ff-only",job["merged"])
         guard(job)
-        since=time.time();system("start",SERVICE)
-        if not healthy(since,job): raise InstallError("Новый процесс не подтвердил успешный цикл Telegram.")
+        since=time.time();start_group(names)
+        if not group_healthy(names,since,job):raise InstallError("Не все службы подтвердили свежий рабочий цикл.")
         guard(job)
-        record_release(job,"installed")
+        record_release(job,"installed",names)
     except Exception as exc:
         ok=True
         try:
             if stopped:
-                system("stop",SERVICE)
-                if git("rev-parse","HEAD")!=previous: git("reset","--hard",previous)
-                since=time.time();system("start",SERVICE)
-                ok=healthy(since)
-                if ok: record_release(job,"aborted")
-        except Exception: ok=False
-        raise InstallError(f"Установка не прошла: {exc if isinstance(exc,InstallError) else type(exc).__name__}. "+("Предыдущий код восстановлен и бот ответил." if ok else "Нужна ручная проверка отката.")+" База автоматически не перезаписывалась.") from None
-    return f"Установлено {job['merged'][:12]}. Бот подтвердил рабочий цикл Telegram. Резервная копия SQLite: {Path(saved).name}."
+                stop_group(names)
+                if git("rev-parse","HEAD")!=previous:git("reset","--hard",previous)
+                since=time.time();start_group(names)
+                ok=group_healthy(names,since)
+                if ok:record_release(job,"aborted",names)
+        except Exception:ok=False
+        raise InstallError(f"Установка не прошла: {exc if isinstance(exc,InstallError) else type(exc).__name__}. "+("Предыдущий код восстановлен и службы ответили." if ok else "Нужна ручная проверка отката.")+" База автоматически не перезаписывалась.") from None
+    return f"Установлено {job['merged'][:12]}. Все участвующие службы подтвердили рабочий цикл. Резервная копия SQLite: {Path(saved).name}."
 def once():
     if os.geteuid()!=0: raise SystemExit("installer requires root")
     os.umask(0o022)
@@ -404,7 +468,7 @@ def once():
         try:
             existing=set(os.listdir(resfd))
             for name in sorted(os.listdir(reqfd)):
-                if not re.fullmatch(r"[1-9]\d{0,17}\.json",name) or name in existing: continue
+                if not re.fullmatch(r"[1-9]\d{0,18}\.json",name) or name in existing: continue
                 n=int(name[:-5]);job={}
                 try:
                     job=read_json(reqfd,name);validate_request(job,n)
