@@ -24,6 +24,7 @@ from .staff_v14 import authorize_outgoing
 from .jackclub.desk import outgoing_allowed as jc_outgoing_allowed, document_attachment
 from .owner_control import outgoing_allowed as cross_outgoing_allowed
 from .foundation_health import pulse,notify_systemd
+from . import agent_delivery
 from .filedesk import attachment as file_attachment, leaders as file_leaders, MAX_FILE
 
 
@@ -227,6 +228,23 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
         (f.terminal=0 AND f.next_at<=?)) ORDER BY o.id LIMIT 20""", (now,)).fetchall()
     for row in rows:
         target = int(row["target_chat_id"])
+        if str(row["event_key"]).startswith("agent-send:"):
+            step=agent_delivery.claim(settings,store,row)
+            if step is None: continue
+            payload={"chat_id":target,"text":row["text"]}
+            if row["reply_message_id"] is not None:
+                payload["reply_parameters"]={"message_id":row["reply_message_id"],"allow_sending_without_reply":False}
+            try:
+                sent=api.call("sendMessage",payload)
+                mid=sent.get("message_id") if isinstance(sent,dict) else None
+                agent_delivery.finish(store,row,step,mid)
+                if type(mid) is int and mid>0: count+=1
+            except TelegramError as error:
+                agent_delivery.finish(store,row,step,definite_failure=type(error.code) is int and 400<=error.code<500)
+                if error.code==429: break
+            except Exception:
+                agent_delivery.finish(store,row,step)
+            continue
         if str(row["event_key"]).startswith("files:doc:"):
             try:
                 x=file_attachment(settings,store,row)

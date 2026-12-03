@@ -38,6 +38,8 @@ from .jackclub.desk import ClubDesk
 from .owner_control import OwnerControl, permitted_chats
 from . import owner_capabilities
 from .owner_intents import OwnerIntents
+from .agent_runtime import MissionDesk
+from .agent_models import enabled as agent_enabled
 
 log = logging.getLogger(__name__)
 
@@ -470,6 +472,7 @@ class OperationsAgent:
         self.jackclub = ClubDesk(settings, store, dialogue_analyzer or self.analyzer)
         self.owner_control = OwnerControl(settings, store)
         self.owner_intents = OwnerIntents(settings, store)
+        self.missions = MissionDesk(settings, store)
         self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
         self.dialogue.staff = self.staff_v14
         self.stock_v22 = StockDesk(settings, store, self.iiko, self.staff_v14)
@@ -568,11 +571,28 @@ class OperationsAgent:
         if event_type=="message" and private_owner and owner_capabilities.authenticated(self.settings,message):
             composing=not text.startswith("/") and self.store.conn.execute(
                 "SELECT 1 FROM owner_composer WHERE owner_id=? AND created_at>=datetime('now','-30 minutes')",(sender_id,)).fetchone()
+            if agent_enabled() and not composing and not development_request(text):
+                if text.strip() in ("/missions","Покажи мои миссии","покажи мои миссии"):
+                    with self.store.conn:
+                        if self.store.record_update(update_id):
+                            self.store.queue(f"agent-missions:{update_id}",sender_id,self.missions.list())
+                    return
+                if self.missions.followup(update_id,text,message): return
             if not composing and not development_request(text):
                 handled,confirmed=self.owner_intents.followup(update_id,text,message)
                 if handled:
                     if confirmed: self._execute_owner_intent(update_id,confirmed,message)
                     return
+            # Native commands, media, explicit legacy approvals and the
+            # emergency developer controls remain independent.
+            if (agent_enabled() and not composing and text.strip() and not text.startswith("/")
+                    and not development_request(text)
+                    and not any(message.get(k) for k in ("photo","document","voice","video","audio","animation","sticker"))
+                    and not text.casefold().startswith("джек, расписание:")
+                    and not (message.get("reply_to_message") or {}).get("document")
+                    and not (message.get("reply_to_message") or {}).get("photo")
+                    and text not in OWNER_BUTTONS):
+                if self.missions.create(update_id,text,message): return
             resolved=None if composing else owner_capabilities.resolve(text)
             if resolved in ("/capabilities","/owner_unknown"):
                 with self.store.conn:
@@ -738,6 +758,9 @@ class OperationsAgent:
         if not isinstance(source, dict) or not isinstance(chat, dict):
             return
         data = callback.get("data")
+        if isinstance(data,str) and data.startswith("ag6:"):
+            self.missions.callback(update_id,callback)
+            return
         if isinstance(data,str) and data.startswith("oc2:"):
             confirmed=self.owner_intents.decide(callback)
             if confirmed: self._execute_owner_intent(update_id,confirmed,{"from":source,"chat":chat})

@@ -111,8 +111,18 @@ class DomainTools:
         # The worker does not poll Telegram or initialize a remote model client.
         # Instantiate existing deterministic services only when a tool needs them.
         if self._agent is None:
-            from .core import OperationsAgent
-            self._agent=OperationsAgent(self.s,self.store)
+            from types import SimpleNamespace
+            from .ai import RuleAnalyzer
+            from .manager import Manager
+            from .staff_v14 import StaffDesk
+            from .iiko_bridge import IikoDesk
+            from .jackside import JacksideDesk
+            from .jackclub.desk import ClubDesk
+            from .developer import DeveloperDesk
+            manager=Manager(self.s,self.store)
+            self._agent=SimpleNamespace(staff_v14=StaffDesk(self.s,self.store,manager,RuleAnalyzer()),
+                iiko=IikoDesk(self.s,self.store),jackside=JacksideDesk(self.s,self.store),
+                jackclub=ClubDesk(self.s,self.store,RuleAnalyzer()),developer=DeveloperDesk(self.s,self.store))
             self.db.commit()
         return self._agent
     def read_client(self):

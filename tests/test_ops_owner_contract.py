@@ -19,6 +19,7 @@ EXCLUDED={
     "/stage":"internal staging API path",
     "/owner_unknown":"router sentinel",
     "/capabilities":"owner catalog handled by entrypoint",
+    "/missions":"goal-runtime mission status entrypoint",
 }
 MODULES=("core","staff_v14","jackclub/desk","iiko_bridge","stock_v22",
     "shift_checklist","jackside","memory_v2","memory_journal","media_v1",

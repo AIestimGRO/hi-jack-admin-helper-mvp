@@ -14,6 +14,8 @@ SOURCES=(
  ("jc_rating_work","id","status","rating.state"),
  ("owner_cross_jobs","id","status","owner.state"),
  ("owner_intents","id","status","owner.intent"),
+ ("agent_missions","id","status","agent.mission"),
+ ("agent_steps","id","state","agent.step"),
  ("knowledge_candidates","id","status","learning.state"),
  ("outgoing","id","CASE WHEN {r}.sent_at IS NULL THEN 'queued' WHEN {r}.sent_message_id IS NOT NULL THEN 'delivered' ELSE 'closed_without_receipt' END","delivery.state"),
  ("delivery_failures","outgoing_id","CASE WHEN {r}.terminal=1 THEN 'terminal' ELSE 'retry' END","delivery.failure"),
@@ -92,6 +94,9 @@ def risks(db):
         if n: findings.append(f"Неопределённый результат импорта рейтинга: {n}. Нужна сверка, не автоматический повтор.")
         n=count("SELECT COUNT(*) FROM jc_rating_work WHERE status IN ('pending','running') AND created<?",(time.time()-900,))
         if n: findings.append(f"Рейтинговые операции старше 15 минут: {n}. Проверь worker.")
+    if "agent_missions" in tables:
+        n=count("SELECT COUNT(*) FROM agent_missions WHERE status='uncertain'")
+        if n: findings.append(f"Миссии с неопределённым исполнением: {n}. Не повторять без сверки.")
     if "owner_intents" in tables:
         n=count("SELECT COUNT(*) FROM owner_intents WHERE status='uncertain'")
         if n: findings.append(f"Поручения владельца с неопределённой передачей: {n}. Не повторять без сверки.")
