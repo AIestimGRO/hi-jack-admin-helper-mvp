@@ -13,6 +13,7 @@ import stat
 import subprocess
 import time
 import urllib.request
+import urllib.parse
 from pathlib import Path
 
 REPO=Path("/opt/hi-jack-ops-agent-test")
@@ -28,6 +29,7 @@ ALLOWED={f"ops_agent/{x}.py" for x in "ai dialogue filedesk iiko_analytics iiko_
 SHA=re.compile(r"[0-9a-f]{40}")
 ENV={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","HOME":"/nonexistent","LANG":"C.UTF-8","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0","PYTHONDONTWRITEBYTECODE":"1"}
 class InstallError(RuntimeError): pass
+class CIPending(InstallError): pass
 def command(args,timeout=60):
     try:
         p=subprocess.run(args,cwd=REPO,env=ENV,capture_output=True,text=True,timeout=timeout,check=False)
@@ -196,8 +198,21 @@ def validate_remote(job):
         raise InstallError("GitHub не подтверждает согласованное слияние.")
     run=api(f"/actions/runs/{job['run']}")
     if (run.get("event")!="pull_request" or run.get("head_sha")!=job["head"] or run.get("status")!="completed" or run.get("conclusion")!="success"
-        or run.get("path","").split("@")[0]!=WORKFLOW or not any(p.get("number")==job["pr"] and p.get("base",{}).get("sha")==job["base"] and p.get("head",{}).get("sha")==job["head"] for p in run.get("pull_requests",[]))):
-        raise InstallError("Нет успешного профильного CI именно для согласованного коммита и базы.")
+        or run.get("path","").split("@")[0]!=WORKFLOW):
+        raise InstallError("Нет успешного профильного CI для согласованного кандидата.")
+    links=run.get("pull_requests") or []
+    if links and not any(p.get("number")==job["pr"] and p.get("base",{}).get("sha")==job["base"] and p.get("head",{}).get("sha")==job["head"] for p in links):
+        raise InstallError("Проверка PR относится к другой базе.")
+    # GitHub can erase pull_requests associations after a PR closes.
+    # Require fresh independent push CI for the exact merged SHA on BASE,
+    # even if the historical PR association is still present.
+    query=urllib.parse.urlencode({"head_sha":job["merged"],"branch":BASE,"event":"push","per_page":20})
+    rows=api("/actions/workflows/hi-jack-ops-regression.yml/runs?"+query).get("workflow_runs",[])
+    matches=[r for r in rows if r.get("head_sha")==job["merged"] and r.get("head_branch")==BASE and r.get("event")=="push" and r.get("path","").split("@")[0]==WORKFLOW]
+    if not matches: raise CIPending("Ожидается запуск профильного CI итогового коммита.")
+    latest=max(matches,key=lambda r:(r["id"],r.get("run_attempt",1)))
+    if latest.get("status")!="completed": raise CIPending("Профильный CI итогового коммита выполняется.")
+    if latest.get("conclusion")!="success": raise InstallError("Профильный CI итогового коммита не прошёл. Установка запрещена.")
 def validate_diff(job):
     base,head,merged=job["base"],job["head"],job["merged"]
     if git("rev-parse",merged+"^1")!=base or git("rev-parse",merged+"^2")!=head or git("rev-parse",merged+"^{tree}")!=git("rev-parse",head+"^{tree}"):
@@ -318,6 +333,9 @@ def once():
                 try:
                     job=read_json(reqfd,name);validate_request(job,n)
                     message=install(job);ok=True
+                except CIPending:
+                    # No terminal result; timer retries validation, without touching live code.
+                    continue
                 except Exception as exc:
                     message=str(exc) if isinstance(exc,InstallError) else "Ошибка отдельной службы установки: "+type(exc).__name__
                     ok=False

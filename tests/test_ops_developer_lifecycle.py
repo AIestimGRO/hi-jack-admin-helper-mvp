@@ -206,3 +206,25 @@ def test_root_stop_waits_for_install_lock_before_ack(tmp_path):
 def mock_open_for_lock():
     from unittest.mock import mock_open
     return mock_open()
+
+
+def test_closed_pr_missing_association_requires_green_merge_push():
+    m=installer_module()
+    job=install_job()
+    merged_pr={"merged":True,"merge_commit_sha":MERGED,"head":{"sha":HEAD},"base":{"ref":m.BASE}}
+    historical={"event":"pull_request","head_sha":HEAD,"status":"completed","conclusion":"success","path":m.WORKFLOW,"pull_requests":[]}
+    push={"id":77,"event":"push","head_sha":MERGED,"head_branch":m.BASE,"status":"completed","conclusion":"success","path":m.WORKFLOW}
+    with patch.object(m,"api",side_effect=[merged_pr,historical,{"workflow_runs":[push]}]):
+        m.validate_remote(job)
+    with patch.object(m,"api",side_effect=[merged_pr,historical,{"workflow_runs":[{**push,"head_sha":HEAD}]}]):
+        with pytest.raises(m.CIPending):
+            m.validate_remote(job)
+    with patch.object(m,"api",side_effect=[merged_pr,historical,{"workflow_runs":[{**push,"status":"in_progress"}]}]):
+        with pytest.raises(m.CIPending):
+            m.validate_remote(job)
+    with patch.object(m,"api",side_effect=[merged_pr,historical,{"workflow_runs":[{**push,"conclusion":"failure"}]}]):
+        with pytest.raises(m.InstallError,match="не прошёл"):
+            m.validate_remote(job)
+    with patch.object(m,"api",side_effect=[merged_pr,{**historical,"pull_requests":[{"number":P,"base":{"sha":"0"*40},"head":{"sha":HEAD}}]}]):
+        with pytest.raises(m.InstallError,match="другой базе"):
+            m.validate_remote(job)
