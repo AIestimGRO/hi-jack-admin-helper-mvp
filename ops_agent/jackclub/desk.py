@@ -475,7 +475,7 @@ class ClubDesk:
         rating_words=re.fullmatch(r"(?:джек[, !:]+)?(?:(?:посчитай|рассчитай|покажи|проверь|что с)\s+)?рейтинг(?:ом)?\s+за\s+вчера[.!? ]*",text.strip(),re.I)
         rating_cmd=(private_owner or private_artem or (chat==self.staff and sender in self.reviewers)) and (bool(re.match(r"^/jc_rating(?:@\w+)?(?:\s|$)",text.strip(),re.I)) or bool(rating_words))
         resend_cmd=private_artem and sender in {self.artem,self.s.owner_user_id} and bool(re.fullmatch(r"/jc_excel [1-9]\d*",text.strip()))
-        owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"],["/jc_repost"],["/jc_recheck"])
+        owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"],["/jc_rating_month"],["/jc_repost"],["/jc_recheck"])
         if not any((schedule,final_source,rating_cmd,owner_cmd,resend_cmd)): return False
         if not self.store.record_update(update): return True
         try:
@@ -550,7 +550,14 @@ class ClubDesk:
                     out="\n".join(f"#{x[0]} {x[1]} — {x[2]}" for x in items) or "Нет задач JACK CLUB."
                 else:
                     read,_=clients()
-                    if cmd=="/jc_rating_period":
+                    if cmd=="/jc_rating_month":
+                        if not re.fullmatch(r"\d{4}-\d{2}",query.strip()): raise ValueError("Use YYYY-MM")
+                        a=date.fromisoformat(query.strip()+"-01")
+                        z=date(a.year+(a.month==12),a.month%12+1,1)
+                        data=read.get("/ratings/",{"from":a.isoformat(),"to":z.isoformat(),"basis":"rating_month","limit":40})
+                        if data.get("basis")!="rating_month": raise ValueError("Mini App R4.9 required")
+                        out="Горячая серия "+query.strip()+" (по завершённым турнирам):\n"+"\n".join(f"{i+1}. {x['nickname']}: {x['points']}" for i,x in enumerate(data["items"]))
+                    elif cmd=="/jc_rating_period":
                         a,z=query.split()
                         date.fromisoformat(a);date.fromisoformat(z)
                         data=read.get("/ratings/",{"from":a,"to":z,"limit":40})
