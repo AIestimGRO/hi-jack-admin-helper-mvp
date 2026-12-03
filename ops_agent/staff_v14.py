@@ -154,6 +154,7 @@ class StaffDesk:
         CREATE TABLE IF NOT EXISTS r14_attendance_query(user_id INTEGER,chat_id INTEGER,day TEXT,prompt_id INTEGER,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,chat_id));
         CREATE TABLE IF NOT EXISTS r14_arrivals(day TEXT,user_id INTEGER,clock TEXT,confirmed_at TEXT,PRIMARY KEY(day,user_id));
+        CREATE TABLE IF NOT EXISTS r14_compact_notice(key TEXT PRIMARY KEY,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS r14_attendance(
           day TEXT NOT NULL,user_id INTEGER NOT NULL,status TEXT NOT NULL,eta TEXT NOT NULL DEFAULT '',
           updated_at TEXT NOT NULL, PRIMARY KEY(day,user_id));
@@ -283,7 +284,7 @@ class StaffDesk:
             anchored=bool(q["sent_message_id"] and reply==q["sent_message_id"])
             positive=re.fullmatch(r"(?:да[,! .]+)?(?:приш[её]л\s+)?(?:в\s+)?(\d{1,2})[:.](\d{2})[.! ]*",value,re.I)
             explicit=bool(positive and re.match(r"^(?:да\b|приш[её]л\b)",value,re.I))
-            if anchored or explicit:
+            if anchored or (q["sent_message_id"] and (explicit or (not reply and re.fullmatch(r"(?:да|нет)[.! ]*",value,re.I)))):
                 if positive:
                     h,m=map(int,positive.groups())
                     local=now.astimezone(MSK)
@@ -585,6 +586,8 @@ class StaffDesk:
 
     def list_private(self,user,update):
         rows=self.task_rows(None if user in managers(self.s) else user, False)
+        if compact() and user not in managers(self.s) and self.attendance().get(user,("",""))[0]=="present":
+            rows+= [r for r in self.task_rows() if not r["user_id"] and self.shift_mode(r["id"])=="claim"]
         text=self.board(rows,"Мои задачи" if user not in managers(self.s) else "Утверждённые задачи")
         if user in managers(self.s):
             count=len(self.task_rows(None,True))-len(rows)
@@ -669,7 +672,8 @@ class StaffDesk:
                                  source_type="r14",text=summary,finding=finding)
         self.remember_origin(n,actor,actor)
         self.manager.capture(n,finding,summary)
-        self.assign(n,user,actor,bool(user))
+        if compact() and not user: self.assign_shift(n,actor,"auto")
+        else: self.assign(n,user,actor,bool(user))
         card,markup=self.card(self.task(n),True)
         self.queue(f"personal:new:{update}",actor,card,markup,raw=True)
         return None
@@ -955,7 +959,8 @@ class StaffDesk:
         if action in {"approve_due","reject_due"} and (not row["request_due"] or match.group(3)!=hashlib.sha256(row["request_due"].encode()).hexdigest()[:10]):
             return True
         ismanager=actor in managers(self.s)
-        if action=="open" and private and (ismanager or row["user_id"]==actor):
+        if action=="open" and private and (ismanager or row["user_id"]==actor or
+                (compact() and self.role(actor) and not row["user_id"] and self.shift_mode(n)=="claim" and self.attendance().get(actor,("",""))[0]=="present")):
             card,markup=self.card(row,True)
             self.queue(f"personal:card:{update}",actor,card,markup,raw=True)
         elif compact() and action=="choose" and ismanager and row["status"] in {"pending","approved"} and not row["reported_at"]:
@@ -1025,6 +1030,54 @@ class StaffDesk:
             self.store.review(n,"pending","approved",row["creator"])
             self.db.execute("INSERT INTO r14_occurrences VALUES(?,?,?)",(row["id"],day,n))
 
+    def compact_reminders(self,now):
+        """One digest per destination per hour, no assignment echoes in source group.
+        Never send another chat's tasks to the wrong group. Undelivered private tasks
+        are reported only to their original author."""
+        day=now.astimezone(MSK).date().isoformat()
+        hour=int(now.timestamp()//3600)
+        batches={}
+        present={u for u,(state,_) in self.attendance(now).items() if state=="present"}
+        def add(target,key,text):
+            if target is None or self.db.execute("SELECT 1 FROM r14_compact_notice WHERE key=?",(key,)).fetchone(): return
+            batches.setdefault(target,[]).append((key,text))
+        for row in self.task_rows():
+            n,rev,u=row["id"],row["revision"],row["user_id"]
+            if row["reported_at"]:continue
+            summary=clean(row["summary"],100)
+            source,_=self.origin(row)
+            author=self.author(row)
+            if not u:
+                if self.shift_mode(n)=="claim":
+                    for uid in present & set(self.team().values()):
+                        if ready(self.db,uid): add(uid,f"claim:{n}:{rev}:{uid}:{day}",f"#{n} — свободная задача смены: {summary}")
+                continue
+            private_ready=ready(self.db,u)
+            if private_ready:
+                add(u,f"assigned:{n}:{rev}:{u}",f"#{n} — назначено: {summary}")
+            elif source not in task_groups(self.s):
+                add(author,f"undelivered:{n}:{rev}:{u}",f"#{n} — исполнителю нужно открыть личку JACK (/start).")
+            if row["due_at_utc"]:
+                due=datetime.strptime(row["due_at_utc"],"%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                remaining=(due-now).total_seconds()
+                phase="soon" if 0<remaining<=3600 else "late" if remaining<=-1800 else ""
+                if phase:
+                    target=u if private_ready else source if source in task_groups(self.s) else author
+                    add(target,f"{phase}:{n}:{rev}:{row['due_at_utc']}:{u}",f"#{n} — {self.name(u)}: "+("срок менее часа" if phase=="soon" else "просрочено"))
+                if remaining<=-86400:
+                    add(author,f"overdue:{n}:{rev}:{day}",f"#{n} — просрочка более суток: {summary}")
+            if now.astimezone(MSK).hour>=13 and now.astimezone(MSK).hour<14 and private_ready:
+                add(u,f"daily:{n}:{rev}:{u}:{day}",f"#{n} — открытая задача: {summary}")
+        for target,items in batches.items():
+            key=f"compact-digest:{target}:{hour}"
+            # Preserve pending information for next hour instead of sending a second message.
+            if self.db.execute("SELECT 1 FROM outgoing WHERE event_key=?",("r14:"+("group:" if target<0 else "personal:")+key,)).fetchone():continue
+            selected=items[:20]
+            text="📋 Задачи — обновления\n"+"\n".join(x[1] for x in selected)+"\nОткрой /tasks для полного списка."
+            oid=self.queue(("group:" if target<0 else "personal:")+key,target,text)
+            if oid:
+                self.db.executemany("INSERT OR IGNORE INTO r14_compact_notice(key) VALUES(?)",[(x[0],) for x in selected])
+
     def remind(self,now):
         local=now.astimezone(MSK);day=local.date().isoformat()
         statuses=self.attendance(now)
@@ -1035,6 +1088,9 @@ class StaffDesk:
                         "Кто сегодня на смене? Отпишитесь, кто уже на месте. Если опаздываете — через сколько будете?")
             if local.minute>=20 and not any(state=="present" for state,_ in statuses.values()):
                 self.queue(f"private:attendance:{day}",self.s.owner_user_id,f"{local:%H:%M} МСК: пока никто не подтвердил присутствие.\n"+self.shift_text(now))
+        if compact():
+            self.compact_reminders(now)
+            return
         def notify(row,key,text):
             user=row["user_id"]
             if not user: return
