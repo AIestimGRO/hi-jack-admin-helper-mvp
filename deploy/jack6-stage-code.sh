@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Phase 1 only: stage reviewed code, not activate the new agent/schedule writes.
+# Run a root-owned reviewed copy AFTER fetch, with an exact verified SHA.
+set -Eeuo pipefail
+umask 022
+APP=/opt/hi-jack-ops-agent-test
+DATA=/var/lib/hi-jack-ops-agent-test
+SERVICE=hi-jack-ops-agent-test.service
+TARGET="$1"
+[[ $EUID -eq 0 && $TARGET =~ ^[0-9a-f]{40}$ ]]
+cd "$APP"
+exec 9>/run/lock/hjops-dev-installer.lock
+flock -n 9
+[[ -z $(git status --porcelain --untracked-files=no) ]]
+git cat-file -e "$TARGET^{commit}"
+git merge-base --is-ancestor HEAD "$TARGET"
+PREVIOUS=$(git rev-parse HEAD)
+[[ $PREVIOUS != "$TARGET" ]] || { echo "Already at reviewed commit; no code change"; exit 0; }
+PID=$(systemctl show "$SERVICE" -p MainPID --value)
+[[ $PID -gt 1 ]]
+[[ $(systemctl show "$SERVICE" -p User --value) == hjops ]]
+python3 - "$PID" "$DATA" <<'PY'
+import os,sys,sqlite3
+from pathlib import Path
+from contextlib import closing
+p=Path("/proc")/sys.argv[1]/"environ"
+e=dict(x.decode().split("=",1) for x in p.read_bytes().split(b"\0") if b"=" in x)
+for key in ("HJOPS_AGENT_ENABLED","HJOPS_AGENT_WRITE_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED"):
+    if e.get(key)=="true":raise SystemExit("Stop: new capability already enabled: "+key)
+root=Path(sys.argv[2]).resolve()
+for k in ("HJOPS_DATABASE_PATH","HJOPS_JACKCLUB_ARCHIVE_DIR"):
+    v=e.get(k)
+    if v and not Path(v).resolve().is_relative_to(root):raise SystemExit("Unexpected path: "+k)
+db=Path(e["HJOPS_DATABASE_PATH"]).resolve()
+if not db.is_file():raise SystemExit("Database missing")
+with closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=5)) as conn:
+    tables={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table,field,states in (
+      ("jc_rating_work","status",("running",)),
+      ("owner_cross_jobs","status",("running","working")),
+      ("agent_missions","status",("executing","thinking","execute"))):
+        if table in tables and conn.execute(f"SELECT 1 FROM {table} WHERE {field} IN ("+",".join("?" for _ in states)+") LIMIT 1",states).fetchone():
+            raise SystemExit("Stop: active operation: "+table)
+PY
+for name in hi-jack-ops-updater.service hi-jack-ops-dev-installer.service hi-jack-ops-developer.service hjops-agent-worker.service; do
+  if systemctl is-active --quiet "$name"; then echo "Stop: $name active"; exit 1; fi
+done
+STAMP=$(date +%Y%m%d-%H%M%S)
+BACKUP=/root/hjops-backups/pre-jack6-$STAMP
+CHECK=/opt/hjops-jack6-check-$STAMP
+install -d -m 0700 "$BACKUP"
+printf '%s\n' "$PREVIOUS" > "$BACKUP/previous-revision"
+printf '%s\n' "$TARGET" > "$BACKUP/target-revision"
+NAMES=("$SERVICE")
+for name in hjops-owner-worker.service hjops-rating-worker.service; do
+  if systemctl is-active --quiet "$name"; then NAMES+=("$name"); fi
+done
+printf '%s\n' "${NAMES[@]}" > "$BACKUP/runtime-services"
+TIMERS=()
+for name in hi-jack-ops-updater.timer hi-jack-ops-developer.timer hi-jack-ops-dev-installer.timer; do
+  if systemctl is-active --quiet "$name"; then TIMERS+=("$name"); fi
+done
+printf '%s\n' "${TIMERS[@]}" > "$BACKUP/previous-timers"
+# Rehearse as service user, without live credentials.
+git worktree add --detach "$CHECK" "$TARGET"
+cleanup_check() { git -C "$APP" worktree remove --force "$CHECK" >/dev/null 2>&1 || true; }
+trap cleanup_check EXIT
+(
+  cd "$CHECK"
+  runuser -u hjops -- env -i PATH=/usr/bin:/bin HOME=/tmp PYTHONDONTWRITEBYTECODE=1 HJOPS_IIKO_ENABLED=false HJOPS_SENDING_ENABLED=false \
+    "$APP/.venv/bin/python" -m pytest -q -p no:cacheprovider tests/test_ops_*.py
+  runuser -u hjops -- env -i PATH=/usr/bin:/bin HOME=/tmp PYTHONDONTWRITEBYTECODE=1 HJOPS_SENDING_ENABLED=false \
+    "$APP/.venv/bin/python" -m pytest -q -p no:cacheprovider --noconftest tests/test_jackclub*.py
+)
+cleanup_check
+trap - EXIT
+STOPPED=0
+rollback() {
+  local rc=$?
+  trap - ERR
+  if [[ $STOPPED -eq 1 ]]; then
+    echo "Release failed; attempting code rollback, NOT database restore" >&2
+    set +e
+    for ((i=${#NAMES[@]}-1;i>=0;i--)); do systemctl stop "${NAMES[i]}"; done
+    cd "$APP"
+    git -c core.hooksPath=/dev/null checkout --detach "$PREVIOUS"
+    for name in "${NAMES[@]}"; do systemctl start "$name"; done
+    for name in "${NAMES[@]}"; do systemctl is-active "$name"; done
+    echo "Developer/updater timers remain stopped; review $BACKUP" >&2
+  fi
+  exit "$rc"
+}
+trap rollback ERR
+for name in "${TIMERS[@]}"; do systemctl stop "$name"; done
+# Recheck after timers are paused to avoid a code switch during development.
+for name in hi-jack-ops-updater.service hi-jack-ops-dev-installer.service hi-jack-ops-developer.service; do
+  if systemctl is-active --quiet "$name"; then echo "Stop: $name active"; exit 1; fi
+done
+STOPPED=1
+for ((i=${#NAMES[@]}-1;i>=0;i--)); do systemctl stop "${NAMES[i]}"; done
+# Backup local OPS data including review artifacts. External iiko/JACKSIDE
+# caches and Mini App PostgreSQL are NOT part of this snapshot.
+python3 - "$DATA" "$BACKUP" <<'PY'
+import os,shutil,sqlite3,sys
+from pathlib import Path
+from contextlib import closing
+src=Path(sys.argv[1]).resolve();dst=Path(sys.argv[2])/"data"
+for p in src.rglob("*"):
+    if not (p.is_symlink() or p.is_file() or p.is_dir()):raise SystemExit("Unexpected special file in data root")
+shutil.copytree(src,dst,symlinks=True,ignore=shutil.ignore_patterns("*-wal","*-shm","*.lock"))
+for p in src.rglob("*"):
+    if p.is_symlink() or not p.is_file():continue
+    with p.open("rb") as f:header=f.read(16)
+    if header!=b"SQLite format 3\0":continue
+    q=dst/p.relative_to(src)
+    q.parent.mkdir(parents=True,exist_ok=True)
+    q.unlink(missing_ok=True)
+    with closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True,timeout=10)) as a,closing(sqlite3.connect(q)) as b:
+        a.backup(b)
+        if b.execute("PRAGMA integrity_check").fetchone()[0]!="ok":raise SystemExit("Backup integrity failed")
+    os.chmod(q,0o600)
+print("Local OPS data backup verified")
+PY
+git -c core.hooksPath=/dev/null checkout --detach "$TARGET"
+for name in "${NAMES[@]}"; do systemctl start "$name"; done
+for name in "${NAMES[@]}"; do systemctl is-active --quiet "$name"; done
+PID=$(systemctl show "$SERVICE" -p MainPID --value)
+DB=$(python3 - "$PID" <<'PY'
+import sys
+from pathlib import Path
+e=dict(x.decode().split("=",1) for x in Path(f"/proc/{sys.argv[1]}/environ").read_bytes().split(b"\0") if b"=" in x)
+print(e["HJOPS_DATABASE_PATH"])
+PY
+)
+for attempt in $(seq 1 24); do
+  if runuser -u hjops -- "$APP/.venv/bin/python" -m ops_agent.foundation_health --db "$DB" --max-poller-age 30; then break; fi
+  sleep 5
+done
+runuser -u hjops -- "$APP/.venv/bin/python" -m ops_agent.foundation_health --db "$DB" --max-poller-age 30
+STOPPED=0
+trap - ERR
+echo "=== JACK6 CODE STAGED; NEW FEATURES NOT ACTIVATED ==="
+git log -1 --oneline
+echo "Backup: $BACKUP"
+echo "Developer and updater timers intentionally paused until separate acceptance."
