@@ -21,7 +21,7 @@ def test_pdf_scan_and_xlsm():
 
 def test_dispatch_and_inbound(tmp_path,monkeypatch):
     monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
-    settings=Settings(owner_user_id=101,operations_chat_ids=frozenset(),strategy_chat_ids=frozenset(),database_path=tmp_path/"ops.sqlite",sending_enabled=True)
+    settings=Settings(owner_user_id=101,operations_chat_ids=frozenset({-1001}),strategy_chat_ids=frozenset(),database_path=tmp_path/"ops.sqlite",sending_enabled=True)
     store=Store(settings.database_path);desk=FileDesk(settings,store,None)
     assert desk.handle(1,{"chat":{"type":"private"},"message_id":1},None,101,101,"/files_test",True)
     data_by_id={};api=Mock()
@@ -44,6 +44,12 @@ def test_dispatch_and_inbound(tmp_path,monkeypatch):
     assert "125" in responses.create.call_args.kwargs["input"][0]["content"][1]["text"]
     assert store.conn.execute("SELECT text FROM outgoing WHERE event_key='owner-files:2'").fetchone()[0].startswith("Тест прочитан")
     assert not desk.handle(3,{"chat":{"type":"private"},"message_id":3},None,999,999,"/files_test",False)
+    import json
+    responses.create.return_value=SimpleNamespace(output_text=json.dumps(SAMPLE))
+    assert desk.handle(4,{"chat":{"type":"private"},"message_id":4},None,101,101,"Джек, подготовь Word по образцу",True)
+    result=store.conn.execute("SELECT name,data FROM file_outbox").fetchone()
+    assert result[0]=="JACK_document.docx"
+    assert "125" in read_document(result[0],result[1])[0]
 
 def test_multipart(monkeypatch):
     import io,json
