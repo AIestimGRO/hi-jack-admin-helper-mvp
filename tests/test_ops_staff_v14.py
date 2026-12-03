@@ -666,3 +666,50 @@ def test_compact_assignment_and_deadline_digest_not_message_per_task(setup,monke
     assert len(rows)==1
     assert f"#{n}" in rows[0]["text"] and f"#{q}" in rows[0]["text"]
     assert not out(store,"r14:group:reminder:assigned:")
+
+
+def test_compact_plain_reply_is_task_note_not_a_status_change(setup,monkeypatch):
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED","true")
+    s,store,a,api=setup
+    n,m=compact_proposal(setup,20,"Проверить ящик","artem")
+    a.process(msg(32,ARTEM,STAFF,"Ящик был принят вчера",reply_to_message={"message_id":20}))
+    assert a.staff_v14.task(n)["status"]=="approved"
+    assert not a.staff_v14.task(n)["reported_at"]
+    assert store.conn.execute("SELECT body FROM r14_task_comments WHERE item_id=?",(n,)).fetchone()[0]=="Ящик был принят вчера"
+    drain(s,store,api)
+    assert any(x[0]=="editMessageText" and x[1]["message_id"]==m and "Ящик был принят вчера" in x[1]["text"] for x in api.calls)
+    a.process(callback(33,ARTEM,STAFF,m,f"r14:issue:{n}"))
+    drain(s,store,api)
+    a.process(msg(34,ARTEM,STAFF,"Нет накладной",reply_to_message={"message_id":m}))
+    drain(s,store,api)
+    a.process(callback(35,ILYA,STAFF,m,f"r14:resolved:{n}"))
+    assert a.staff_v14.task(n)["issue"]=="Нет накладной"
+    a.process(callback(36,ARTEM,STAFF,m,f"r14:resolved:{n}"))
+    assert not a.staff_v14.task(n)["issue"]
+    assert a.staff_v14.task(n)["status"]=="approved"
+    assert not out(store,"r14:prompt:")
+
+def test_compact_stale_reassignment_menu_cannot_override_new_assignment(setup,monkeypatch):
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED","true")
+    s,store,a,api=setup
+    n,m=compact_proposal(setup,20,"Проверить воду","artem")
+    a.process(callback(30,OWNER,STAFF,m,f"r14:choose:{n}"))
+    drain(s,store,api)
+    data=f"r14:pick:{n}:{ILYA:x}"
+    menu=button(store,OWNER,data)
+    a.staff_v14.assign(n,ILYA,OWNER)
+    a.staff_v14.assign(n,ARTEM,OWNER)
+    a.process(callback(31,OWNER,OWNER,menu,data))
+    assert a.staff_v14.task(n)["user_id"]==ARTEM
+
+def test_compact_unrelated_reply_does_not_infer_attendance(setup,monkeypatch):
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED","true")
+    s,store,a,api=setup
+    a.process(msg(30,ARTEM,STAFF,"Я тут",reply_to_message={"message_id":29,"text":"Кто в общем чате?"}))
+    assert not a.staff_v14.attendance()
+    assert not out(store,"r14:attendance:clarify:")
+    a.process(msg(31,ARTEM,STAFF,"Я тут"))
+    drain(s,store,api)
+    a.process(msg(32,ARTEM,STAFF,"Нет"))
+    assert not a.staff_v14.attendance()
+    assert not store.conn.execute("SELECT 1 FROM r14_attendance_query").fetchone()
