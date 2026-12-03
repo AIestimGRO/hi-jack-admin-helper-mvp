@@ -58,7 +58,8 @@ def test_ready_requires_exact_green_ci(tmp_path):
 
 def test_base_refresh_does_not_overwrite_new_work(tmp_path):
     root=spool(tmp_path);gh=Mock();gh.head.return_value=NEW_BASE
-    gh.call.side_effect=[pr(base=NEW_BASE),pr_files()]
+    # Actual PR 71 retained the old base SHA after the base branch advanced.
+    gh.call.side_effect=[pr(),pr_files()]
     gh.source.side_effect=["old","changed"]
     assert inspect(root,gh,state(),Mock())
     assert load(location(root,"lifecycle",N))["status"]=="blocked"
@@ -133,3 +134,16 @@ def test_root_installer_rolls_back_on_failed_health():
             m.install(install_job())
     assert current[0]==BASE_SHA
     assert [a[0] for a in actions]==["stop","start","stop","start"]
+
+def test_refresh_when_github_pr_base_metadata_is_stale(tmp_path):
+    root=spool(tmp_path);gh=Mock();gh.head.return_value=NEW_BASE
+    gh.call.side_effect=[pr(),pr_files()]
+    gh.source.return_value="unchanged"
+    with patch("ops_agent.developer_lifecycle.create_revision",return_value="e"*40) as revision:
+        assert inspect(root,gh,state(),Mock())
+    assert revision.call_args.args[3]==NEW_BASE
+    saved=load(location(root,"lifecycle",N))
+    assert saved["base"]==NEW_BASE and saved["head"]=="e"*40
+    gh.call.side_effect=None
+    gh.call.return_value={"workflow_runs":[run_info(base=BASE_SHA,head="e"*40),run_info(base=NEW_BASE,head="e"*40)]}
+    assert ci_run(gh,pr(head="e"*40),NEW_BASE)["pull_requests"][0]["base"]["sha"]==NEW_BASE

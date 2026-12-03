@@ -51,8 +51,8 @@ def create_revision(gh,state,pr,base,files):
     gh.call("/git/refs/heads/"+urllib.parse.quote(state["branch"],safe="/"),{"sha":target,"force":False},method="PATCH")
     return target
 
-def ci_run(gh,pr):
-    sha=pr["head"]["sha"];base=pr["base"]["sha"]
+def ci_run(gh,pr,base=None):
+    sha=pr["head"]["sha"];base=base or pr["base"]["sha"]
     query=urllib.parse.urlencode({"head_sha":sha,"event":"pull_request","per_page":20})
     rows=gh.call("/actions/workflows/"+WORKFLOW+"/runs?"+query).get("workflow_runs",[])
     matches=[r for r in rows if r.get("head_sha")==sha and r.get("path","").split("@")[0]==WORKFLOW_PATH and
@@ -102,10 +102,10 @@ def approve_install(root,gh,job):
     if state.get("status")!="ready" or any(state.get(k)!=job.get(k) for k in ("head","base","run")):
         raise DevError("Версия изменилась. Дождись нового подтверждения.")
     pr=pr_info(gh,n,state)
-    if pr["state"]!="open" or pr["head"]["sha"]!=state["head"] or pr["base"]["sha"]!=state["base"] or gh.head()!=state["base"]:
+    if pr["state"]!="open" or pr["head"]["sha"]!=state["head"] or gh.head()!=state["base"]:
         raise DevError("PR или базовая ветка изменились после подтверждения.")
     check_files(gh,pr,n,state["files"])
-    run=ci_run(gh,pr)
+    run=ci_run(gh,pr,state["base"])
     if not run or run["id"]!=state["run"] or run.get("status")!="completed" or run.get("conclusion")!="success":
         raise DevError("Нет успешного CI для этой версии.")
     # GitHub itself enforces branch rules; never force-push or bypass required checks.
@@ -159,7 +159,8 @@ def inspect(root,gh,state,repair):
         return True
     check_files(gh,pr,n,state["files"])
     base=gh.head()
-    if pr["base"]["sha"]!=base: return False
+    # GitHub's PR base object can lag the actual ref. The live ref is
+    # authoritative; the workflow run must explicitly attest that base SHA.
     if base!=state["base"]:
         for path in state["files"]:
             if path in ALLOWED and gh.source(state["base"],path)!=gh.source(base,path):
@@ -168,7 +169,7 @@ def inspect(root,gh,state,repair):
         target=create_revision(gh,state,pr,base,state["files"])
         state_write(root,state,"checking",f"PR #{state['pr']}: базовая версия обновлена, ожидаю новые тесты.",base=base,head=target,run=None)
         return True
-    run=ci_run(gh,pr)
+    run=ci_run(gh,pr,base)
     if not run or run.get("status")!="completed": return False
     if run.get("conclusion")=="success":
         if status=="ready" and state.get("run")==run["id"]: return False
