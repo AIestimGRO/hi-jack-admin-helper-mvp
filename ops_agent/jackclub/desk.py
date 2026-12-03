@@ -257,6 +257,8 @@ class ClubDesk:
         p["source_events_hash"]=digest([asdict(e) for e in events])
         return p,result
     def finish_rating(self,i,p,actor,result):
+        fh=p["file_hash"]
+        if self.archive().file_hash(p["artifact"])!=fh: raise ValueError("Changed review attachment")
         live=p["preview_mode"]=="live"
         writer=p["preview_mode"]!="read_only"
         open_rows=p["open_rows"]
