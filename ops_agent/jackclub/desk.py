@@ -196,7 +196,7 @@ class ClubDesk:
         for old in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating' ORDER BY id DESC").fetchall():
             previous=json.loads(old[1])
             if previous.get("tid")!=tid or old[2]=="superseded": continue
-            if old[2] in ("published","verified","approved_pending","approved_read_only","calculating"): return old[0]
+            if old[2] in ("published","verified","approved_pending","approved_read_only","calculating","rechecking","recheck_failed"): return old[0]
             if datetime.fromisoformat(previous["start"])==start and datetime.fromisoformat(previous["end"])==end:
                 return old[0]
             self.db.execute("UPDATE jc_jobs SET state='superseded' WHERE id=?",(old[0],))
@@ -424,7 +424,9 @@ class ClubDesk:
             self.queue(f"error:{update}",target,f"Не удалось выполнить операцию по задаче #{i}: {type(exc).__name__}. Повтори действие, если кнопка ещё актуальна. Если запрос уже был отправлен, запись могла состояться; повтор использует тот же ключ операции.")
     def rating_status(self,i):
         kind,state,p=self.get(i)
-        labels={"calculating":"Расчёт в отдельном рабочем процессе. После завершения отправлю Excel.",
+        labels={"rechecking":"Проверка правил в отдельном рабочем процессе.",
+                 "recheck_failed":"Проверка правил не завершилась. Владелец может повторить /jc_recheck.",
+                 "calculating":"Расчёт в отдельном рабочем процессе. После завершения отправлю Excel.",
                  "tables":"Ожидаю подтверждения количества столов и закрытия счетов в STAFF. Если карточка удалена — /jc_repost "+str(p["tid"]),
                 "artem":"Excel подготовлен, ожидаю предварительного согласования.",
                 "owner":"Предварительное согласование получено, ожидаю окончательного утверждения владельцем.",
@@ -497,27 +499,23 @@ class ClubDesk:
                 if cmd=="/jc_recheck":
                     tid=int(query)
                     row=next((x for x in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC") if json.loads(x[1]).get("tid")==tid),None)
-                    if not row or row[2] in ("approved_pending","published","calculating"): raise ValueError("Unresolved write; inspect before recalculating")
+                    if not row or row[2] in ("approved_pending","published","calculating","rechecking"): raise ValueError("Unresolved write; inspect before recalculating")
                     i,p=row[0],json.loads(row[1])
-                    read,_=clients();t=read.get(f"/tournaments/{tid}/")["item"]
-                    if t["status"]!="INACTIVE": raise ValueError("Tournament not finished")
-                    desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
-                    rule_hash=digest({"title":t["title"],"description":desc})
-                    if rule_hash!=p["source_rule_hash"]:
-                        p.update(title=t["title"],description=desc,source_rule_hash=rule_hash,mechanics=mechanics(t["title"],desc))
-                        p.pop("mechanics_evidence",None)
-                    self.reviews().invalidate(tid,sender)
-                    p["revision"]+=1
-                    for k in ("artifact","file_hash","preview","write_wire","write_receipt","top3"): p.pop(k,None)
-                    self.save(i,"tables",p,sender);self.ask_tables(i,p)
-                    out=f"#{tid}: старые согласования отменены. Артём получит новый Excel после подтверждения столов."
+                    from .rating_worker import enabled,enqueue
+                    if enabled():
+                        enqueue(self,i,p,sender,"recheck")
+                        out=f"#{tid}: проверка правил поставлена в очередь."
+                    else:
+                        p=self.load_recheck(p)
+                        self.finish_recheck(i,p,sender)
+                        out=f"#{tid}: старые согласования отменены. Артём получит новый Excel после подтверждения столов."
                 elif cmd in ("/jc_rules","/jc_adjust"):
                     if cmd=="/jc_rules":
                         i,mode,bm,rm,reason=query.split(maxsplit=4)
                         i=int(i)
                         if mode not in ("ko","bounty") or bm not in ("1","2") or rm not in ("1","1.2") or len(reason)<3: raise ValueError()
                         kind,state,p=self.get(i)
-                        if kind!="rating" or state in ("published","superseded","approved_pending","calculating"): raise ValueError()
+                        if kind!="rating" or state in ("published","superseded","approved_pending","calculating","rechecking","recheck_failed"): raise ValueError()
                         p["mechanics"]={"knockout_mode":mode,"bounty_multiplier":int(bm),"rating_multiplier":rm};p["mechanics_evidence"]="owner:"+reason[:300]
                     else:
                         i,raw=query.split(maxsplit=1);i=int(i)
@@ -579,6 +577,23 @@ class ClubDesk:
             log.warning("JACK CLUB input failed: %s update=%s",type(exc).__name__,update)
             self.queue(f"input-error:{update}",chat,f"Операция #{update} не завершена ({type(exc).__name__}). Проверь /jc_jobs. При неизвестном результате записи не запускай повторный расчёт до сверки.")
         return True
+    def load_recheck(self,p):
+        p=dict(p);tid=p["tid"]
+        read,_=clients();t=read.get(f"/tournaments/{tid}/")["item"]
+        if t["status"]!="INACTIVE": raise ValueError("Tournament not finished")
+        desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
+        rule_hash=digest({"title":t["title"],"description":desc})
+        if rule_hash!=p["source_rule_hash"]:
+            p.update(title=t["title"],description=desc,source_rule_hash=rule_hash,mechanics=mechanics(t["title"],desc))
+            p.pop("mechanics_evidence",None)
+        return p
+
+    def finish_recheck(self,i,p,actor):
+        self.reviews().invalidate(p["tid"],actor)
+        p["revision"]+=1
+        for k in ("artifact","file_hash","preview","write_wire","write_receipt","top3"): p.pop(k,None)
+        self.save(i,"tables",p,actor);self.ask_tables(i,p)
+
     def resend_excel(self,tid,actor,update):
         """Reissue the current immutable artifact without touching calculation or approvals."""
         if actor not in {self.artem,self.s.owner_user_id}:
