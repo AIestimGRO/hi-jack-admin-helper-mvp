@@ -1,0 +1,116 @@
+"""Shared per-process reservation ledger, explicit operator-supplied USD rates.
+
+No model input/output is stored. The ledger conservatively reserves before calls.
+Unknown usage after timeout remains reserved; no automatic refund on ambiguity.
+"""
+import json
+import os
+import time
+from datetime import datetime
+from decimal import Decimal, ROUND_CEILING
+from zoneinfo import ZoneInfo
+from .resilience import connection, guarded
+
+class BudgetExceeded(RuntimeError): pass
+
+def micro(value):
+    d=Decimal(str(value))
+    if not d.is_finite() or d<0: raise ValueError("Invalid budget value")
+    return int((d*1000000).to_integral_value(rounding=ROUND_CEILING))
+
+def schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS api_usage(
+      id INTEGER PRIMARY KEY, day TEXT NOT NULL, month TEXT NOT NULL, model TEXT NOT NULL,
+      endpoint TEXT NOT NULL, reserved INTEGER NOT NULL, charged INTEGER NOT NULL,
+      status TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, created REAL NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS api_usage_day ON api_usage(day)")
+    db.execute("CREATE INDEX IF NOT EXISTS api_usage_month ON api_usage(month)")
+
+def rates(model):
+    try:
+        raw=json.loads(os.environ["HJOPS_API_RATES_JSON"])[model]
+        if not isinstance(raw,dict): raise ValueError()
+        return raw
+    except (KeyError,ValueError,TypeError): raise BudgetExceeded("No verified rate configured for model") from None
+
+def estimate(endpoint,kwargs,rate):
+    if endpoint!="responses" or any(x in json.dumps(kwargs.get("input",""),default=str) for x in ('"input_image"','"input_audio"','"input_file"')):
+        if "media_reserve_usd" not in rate: raise BudgetExceeded("Media reservation not configured")
+        return micro(rate["media_reserve_usd"])
+    # UTF-8 bytes + generous fixed protocol/schema margin. No cache discount.
+    n=len(json.dumps(kwargs,ensure_ascii=False,default=str).encode())+4096
+    m=kwargs.get("max_output_tokens",2048)
+    if type(m) is not int or not 1<=m<=120000: raise BudgetExceeded("Invalid output limit")
+    return int((Decimal(n)*Decimal(str(rate["input_per_million"]))+Decimal(m)*Decimal(str(rate["output_per_million"]))).to_integral_value(rounding=ROUND_CEILING))
+
+def reserve(model,endpoint,amount):
+    if amount<=0: raise BudgetExceeded("Positive API reservation required")
+    try:
+        daily=micro(os.environ["HJOPS_API_DAILY_USD"])
+        monthly=micro(os.environ["HJOPS_API_MONTHLY_USD"])
+    except (KeyError,ValueError,ArithmeticError): raise BudgetExceeded("Configure explicit API budgets") from None
+    local=datetime.now(ZoneInfo("Europe/Moscow"));day=local.date().isoformat();month=day[:7]
+    with connection() as db:
+        with db: schema(db)
+        db.execute("BEGIN IMMEDIATE")
+        d=db.execute("SELECT COALESCE(SUM(charged),0) FROM api_usage WHERE day=?",(day,)).fetchone()[0]
+        m=db.execute("SELECT COALESCE(SUM(charged),0) FROM api_usage WHERE month=?",(month,)).fetchone()[0]
+        if d+amount>daily or m+amount>monthly:
+            db.rollback();raise BudgetExceeded("API spending limit reached")
+        i=db.execute("INSERT INTO api_usage(day,month,model,endpoint,reserved,charged,status,created) VALUES(?,?,?,?,?,?,'reserved',?)",(day,month,model,endpoint,amount,amount,time.time())).lastrowid
+        db.commit();return i
+
+def settle(i,response,rate,endpoint):
+    usage=getattr(response,"usage",None)
+    n=getattr(usage,"input_tokens",None);m=getattr(usage,"output_tokens",None)
+    if endpoint!="responses" or type(n) is not int or type(m) is not int or min(n,m)<0: return
+    cost=int((Decimal(n)*Decimal(str(rate["input_per_million"]))+Decimal(m)*Decimal(str(rate["output_per_million"]))).to_integral_value(rounding=ROUND_CEILING))
+    with connection() as db,db:
+        db.execute("UPDATE api_usage SET charged=?,status='settled',input_tokens=?,output_tokens=? WHERE id=? AND status='reserved'",(cost,n,m,i))
+
+def report():
+    if os.getenv("HJOPS_API_BUDGET_ENABLED")!="true": return "Контроль API: выключен."
+    with connection() as db,db:
+        schema(db)
+        day=datetime.now(ZoneInfo("Europe/Moscow")).date().isoformat()
+        d=db.execute("SELECT COALESCE(SUM(charged),0),COUNT(*) FROM api_usage WHERE day=?",(day,)).fetchone()
+        m=db.execute("SELECT COALESCE(SUM(charged),0),COUNT(*) FROM api_usage WHERE month=?",(day[:7],)).fetchone()
+        pending=db.execute("SELECT COUNT(*) FROM api_usage WHERE status='reserved' AND month=?",(day[:7],)).fetchone()[0]
+        return f"API (локальная оценка, USD):\nСегодня: {d[0]/1000000:.4f}, вызовов {d[1]}.\nМесяц: {m[0]/1000000:.4f}, вызовов {m[1]}.\nБез подтверждённого usage: {pending}. Лимиты задаются в конфигурации."
+
+class Endpoint:
+    def __init__(self,raw,name): self.raw,self.name=raw,name
+    def create(self,*args,**kwargs):
+        def call():
+            if os.getenv("HJOPS_API_BUDGET_ENABLED")!="true": return self.raw.create(*args,**kwargs)
+            if args or kwargs.get("stream") or kwargs.get("background"): raise BudgetExceeded("Unsupported unmetered request")
+            if self.name=="responses": kwargs.setdefault("max_output_tokens",2048)
+            model=kwargs.get("model")
+            rate=rates(model)
+            for k in ("input_per_million","output_per_million"):
+                if not Decimal(str(rate[k])).is_finite() or Decimal(str(rate[k]))<0: raise BudgetExceeded("Invalid rate")
+            i=reserve(model,self.name,estimate(self.name,kwargs,rate))
+            result=self.raw.create(**kwargs)
+            settle(i,result,rate,self.name)
+            return result
+        return guarded("openai",call)
+    def __getattr__(self,name): return getattr(self.raw,name)
+
+class Client:
+    def __init__(self,raw): self.raw=raw
+    @property
+    def responses(self): return Endpoint(self.raw.responses,"responses")
+    @property
+    def audio(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(transcriptions=Endpoint(self.raw.audio.transcriptions,"transcription"))
+    def with_options(self,**kwargs):
+        if os.getenv("HJOPS_API_BUDGET_ENABLED")=="true": kwargs["max_retries"]=0
+        return Client(self.raw.with_options(**kwargs))
+    def __getattr__(self,name): return getattr(self.raw,name)
+
+def wrap(raw):
+    if os.getenv("HJOPS_API_BUDGET_ENABLED")=="true" or os.getenv("HJOPS_CIRCUIT_BREAKER_ENABLED")=="true":
+        if os.getenv("HJOPS_API_BUDGET_ENABLED")=="true": raw=raw.with_options(max_retries=0)
+        return Client(raw)
+    return raw
