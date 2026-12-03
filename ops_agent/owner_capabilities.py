@@ -39,7 +39,7 @@ def authenticated(settings, message):
             and chat.get("type")=="private" and chat.get("id")==settings.owner_user_id
             and type(actor.get("id")) is int and actor.get("id")==settings.owner_user_id and not actor.get("is_bot")
             and not message.get("sender_chat")
-            and not any(message.get(k) for k in ("forward_origin","forward_from","forward_from_chat","is_automatic_forward")))
+            and not any(message.get(k) for k in ("forward_origin","forward_date","forward_from","forward_from_chat","is_automatic_forward","via_bot")))
 
 def catalog():
     return "OWNER CONTROL — доступ из личного чата\n" + "\n".join(

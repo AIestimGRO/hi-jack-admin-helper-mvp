@@ -40,7 +40,7 @@ def snapshot(db,now=None):
         for stamp, in db.execute("SELECT updated FROM owner_cross_health WHERE id=1"): add("owner_control","worker",stamp)
     if "jc_rating_worker_health" in tables:
         for stamp,phase in db.execute("SELECT updated,state FROM jc_rating_worker_health WHERE id=1"): add("rating",phase,stamp)
-    for table in ("jc_rating_work","owner_cross_jobs","jc_jobs"):
+    for table in ("jc_rating_work","owner_cross_jobs","owner_intents","jc_jobs"):
         if table in tables:
             col="state" if table=="jc_jobs" else "status"
             result["queues"][table]={k:n for k,n in db.execute(f"SELECT {col},COUNT(*) FROM {table} GROUP BY {col}")}

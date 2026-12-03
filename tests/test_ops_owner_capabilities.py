@@ -99,9 +99,14 @@ def test_model_router_requires_exact_owner_confirmation(tmp_path):
         click(41,789,789,92)
         click(42,456,456,999)
         assert st.conn.execute("SELECT status FROM owner_intents WHERE id=40").fetchone()[0]=="ready"
+        # A changed stored command cannot be approved by a card showing another action.
+        st.conn.execute("UPDATE owner_intents SET command='/digest' WHERE id=40")
         click(43,456,456,92)
+        assert st.conn.execute("SELECT status FROM owner_intents WHERE id=40").fetchone()[0]=="ready"
+        st.conn.execute("UPDATE owner_intents SET command='/health' WHERE id=40")
+        click(45,456,456,92)
         assert st.conn.execute("SELECT status FROM owner_intents WHERE id=40").fetchone()[0]=="dispatched"
-        assert "локальная диагностика" in st.conn.execute("SELECT text FROM outgoing WHERE event_key='owner-response:43'").fetchone()[0]
+        assert "локальная диагностика" in st.conn.execute("SELECT text FROM outgoing WHERE event_key='owner-response:45'").fetchone()[0]
         click(44,456,456,92)
         assert not st.conn.execute("SELECT 1 FROM outgoing WHERE event_key='owner-response:44'").fetchone()
 

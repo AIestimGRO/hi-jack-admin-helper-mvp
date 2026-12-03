@@ -29,7 +29,7 @@ def safe(value,limit):
 def candidate(data):
     if not isinstance(data,dict) or set(data)!={"command","args","uncertainty"}: return None
     command,args,uncertainty=data["command"],data["args"],data["uncertainty"]
-    if uncertainty or not isinstance(command,str) or command not in cap.PLAN_ARGS or not safe(args,900): return None
+    if not isinstance(uncertainty,str) or uncertainty or not isinstance(command,str) or command not in cap.PLAN_ARGS or not safe(args,900): return None
     args=args.strip()
     if not cap.PLAN_ARGS[command] and args: return None
     if args.startswith("/"): return None
@@ -39,6 +39,9 @@ def candidate(data):
     if command=="/jc_schedule" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}\s+—\s+.{1,64}",args): return None
     if command in {"/jc_excel","/jc_recheck","/history","/replydraft"} and not re.fullmatch(r"[1-9]\d{0,8}",args): return None
     return command+(" "+args if args else "")
+
+def card_text(cmd):
+    return "Предлагаю выполнить:\n"+cmd+"\nПроверь команду и аргументы. Подтверждения соответствующего модуля сохраняются. Пока ничего не выполнено."
 
 class OwnerIntents:
     def __init__(self,settings,store):
@@ -68,6 +71,9 @@ class OwnerIntents:
         if not cap.enabled() or not self.s.ai_enabled or not self.s.sending_enabled: return False
         now=time.time()
         with self.db:
+            for stale in self.db.execute("SELECT id FROM owner_intents WHERE status='dispatching' AND lease<?",(now,)).fetchall():
+                self.db.execute("UPDATE owner_intents SET status='uncertain' WHERE id=?",(stale[0],))
+                self.store.queue(f"owner-intent-uncertain:{stale[0]}",self.s.owner_user_id,"Передача подтверждённого поручения прервалась. Проверь результат; автоматически не повторяю.")
             self.db.execute("UPDATE owner_intents SET status='expired' WHERE status IN ('pending','running','ready') AND created<?",(now-TTL,))
             self.db.execute("UPDATE owner_intents SET status='pending' WHERE status='running' AND lease<?",(now,))
             row=self.db.execute("SELECT * FROM owner_intents WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
@@ -97,7 +103,7 @@ class OwnerIntents:
             markup={"inline_keyboard":[[{"text":"Выполнить","callback_data":f"oc2:run:{row['id']}"},
                                         {"text":"Отмена","callback_data":f"oc2:cancel:{row['id']}"}]]}
             oid=self.store.queue(f"owner-intent-card:{row['id']}",self.s.owner_user_id,
-                "Предлагаю выполнить:\n"+cmd+"\nПроверь команду и аргументы. Подтверждения соответствующего модуля сохраняются. Пока ничего не выполнено.",markup=markup)
+                card_text(cmd),markup=markup)
             self.db.execute("UPDATE owner_intents SET status='ready',command=?,card_id=? WHERE id=?",(cmd,oid,row["id"]))
         return True
 
@@ -108,18 +114,25 @@ class OwnerIntents:
         match=CALLBACK.fullmatch(str(callback.get("data","")))
         if not match or type(sender.get("id")) is not int or sender["id"]!=self.s.owner_user_id or sender.get("is_bot") or chat.get("type")!="private" or chat.get("id")!=self.s.owner_user_id: return None
         action,i=match[1],int(match[2])
+        if i>=2**63: return None
         with self.db:
-            row=self.db.execute("""SELECT p.*,o.sent_message_id,o.target_chat_id,o.event_key
+            row=self.db.execute("""SELECT p.*,o.sent_message_id,o.target_chat_id,o.event_key,o.text AS delivered_text,o.reply_markup_json
                 FROM owner_intents p JOIN outgoing o ON o.id=p.card_id WHERE p.id=?""",(i,)).fetchone()
             if not row or row["actor"]!=sender["id"] or row["status"]!="ready" or time.time()-row["created"]>TTL or row["target_chat_id"]!=sender["id"] or row["event_key"]!=f"owner-intent-card:{i}" or type(msg.get("message_id")) is not int or row["sent_message_id"]!=msg["message_id"]: return None
+            try:
+                buttons=json.loads(row["reply_markup_json"])["inline_keyboard"]
+                if callback["data"] not in [b["callback_data"] for line in buttons for b in line]: return None
+            except (TypeError,ValueError,KeyError): return None
             if action=="cancel":
                 self.db.execute("UPDATE owner_intents SET status='cancelled' WHERE id=?",(i,))
                 self.store.queue(f"owner-intent-cancelled:{i}",sender["id"],"Поручение отменено. Ничего не выполнено.")
                 return None
             cmd=row["command"]
-            if not cmd or cap.canonical(cmd)!=cmd or cmd.split(maxsplit=1)[0] not in cap.PLAN_ARGS: return None
+            if not cmd or cap.canonical(cmd)!=cmd or row["delivered_text"]!=card_text(cmd): return None
+            command,_,args=cmd.partition(" ")
+            if candidate({"command":command,"args":args,"uncertainty":""})!=cmd: return None
             # Claim before handing off; a crash here is uncertain, not replayable.
-            self.db.execute("UPDATE owner_intents SET status='dispatching' WHERE id=?",(i,))
+            self.db.execute("UPDATE owner_intents SET status='dispatching',lease=? WHERE id=?",(time.time()+300,i))
             return i,cmd,row["message_id"]
 
     def finish(self,i,ok):

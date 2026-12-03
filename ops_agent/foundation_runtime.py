@@ -13,6 +13,7 @@ SOURCES=(
  ("jc_jobs","id","state","club.state"),
  ("jc_rating_work","id","status","rating.state"),
  ("owner_cross_jobs","id","status","owner.state"),
+ ("owner_intents","id","status","owner.intent"),
  ("knowledge_candidates","id","status","learning.state"),
  ("outgoing","id","CASE WHEN {r}.sent_at IS NULL THEN 'queued' WHEN {r}.sent_message_id IS NOT NULL THEN 'delivered' ELSE 'closed_without_receipt' END","delivery.state"),
  ("delivery_failures","outgoing_id","CASE WHEN {r}.terminal=1 THEN 'terminal' ELSE 'retry' END","delivery.failure"),
@@ -91,6 +92,9 @@ def risks(db):
         if n: findings.append(f"Неопределённый результат импорта рейтинга: {n}. Нужна сверка, не автоматический повтор.")
         n=count("SELECT COUNT(*) FROM jc_rating_work WHERE status IN ('pending','running') AND created<?",(time.time()-900,))
         if n: findings.append(f"Рейтинговые операции старше 15 минут: {n}. Проверь worker.")
+    if "owner_intents" in tables:
+        n=count("SELECT COUNT(*) FROM owner_intents WHERE status='uncertain'")
+        if n: findings.append(f"Поручения владельца с неопределённой передачей: {n}. Не повторять без сверки.")
     if "task_details" in tables:
         n=count("""SELECT COUNT(*) FROM work_items w JOIN task_details t ON w.id=t.item_id
             WHERE w.status='approved' AND t.due_at_utc IS NOT NULL
