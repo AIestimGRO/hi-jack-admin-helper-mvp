@@ -850,16 +850,22 @@ class StaffDesk:
             elif cmd=="/due":
                 due=as_utc(parts[2]) if len(parts)==3 else None
                 if due and item["status"] in {"pending","approved"}:
+                    old_due=self.db.execute("SELECT due_at_utc FROM task_details WHERE item_id=?",(n,)).fetchone()
                     self.db.execute("""INSERT INTO task_details(item_id,due_at_utc) VALUES(?,?)
                         ON CONFLICT(item_id) DO UPDATE SET due_at_utc=excluded.due_at_utc""",(n,due))
                     self.db.execute("UPDATE r14_tasks SET request_due='' WHERE item_id=?",(n,))
                     self.manager._history(n,"r14_due",actor,due);answer="Срок сохранён."
+                    if actor!=self.s.owner_user_id and (not old_due or old_due[0]!=due):
+                        self.owner_progress(self.task(n),"Срок изменён",_show_date(due),update)
                 else: answer="Укажи будущий срок ISO с часовым поясом."
             elif cmd=="/history":
                 answer=self.manager.owner_command(cmd,parts,update)
             else:
                 before,after=("approved","done") if cmd=="/done" else ("pending","approved" if cmd=="/approve" else "rejected")
-                answer="Статус изменён." if self.store.review(n,before,after,actor) else "Недопустимый статус."
+                changed=self.store.review(n,before,after,actor)
+                if changed and after=="done" and actor!=self.s.owner_user_id:
+                    self.owner_progress(self.task(n),"Задача закрыта","Закрыта руководителем.",update)
+                answer="Статус изменён." if changed else "Недопустимый статус."
         elif actor==self.s.owner_user_id and (cmd in {"/train","/knowledge_edit","/knowledge_delete"} or re.match(r"^(?:джек[, ]+)?(?:запомни\b|правило:)",text,re.I)):
             answer=self.train(update,text)
         elif actor==self.s.owner_user_id and cmd=="/knowledge_find":
