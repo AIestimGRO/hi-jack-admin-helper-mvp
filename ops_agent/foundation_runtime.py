@@ -18,8 +18,21 @@ SOURCES=(
  ("rshift_audit","rowid",None,"shift.audit"),
  ("task_history","id",None,"task.audit"),
  ("observations","id",None,"memory.observation"),
+ ("r14_attendance","rowid","status","attendance.state"),
+ ("r14_training","id","status","training.state"),
+ ("r14_occurrences","rowid",None,"task.repeat"),
+ ("r22_policy_proposals","id","status","stock.policy"),
+ ("r22_checks","update_id",None,"stock.check"),
+ ("r22_events","update_id",None,"stock.event"),
+ ("rshift_items","id","state","shift.item"),
+ ("rshift_days","id","stage","shift.state"),
+ ("release_requests","id","status","release.state"),
+ ("rmedia_log","update_id","status","media.state"),
+ ("writing_revisions","id","origin","writing.revision"),
+ ("iiko_report_profiles","id",None,"report.profile"),
+ ("audit","id",None,"core.audit"),
 )
-TOPICS=tuple(x[3] for x in SOURCES)
+TOPICS=tuple(x[3] for x in SOURCES)+("integration.snapshot",)
 
 def install(db):
     event_bus.schema(db)
@@ -55,7 +68,7 @@ def drain(store,limit=80):
             with db:
                 # The effect and ack are atomic; stale lease cannot increment a counter.
                 if not event_bus.ack(db,"analytics",e): continue
-                day=datetime.now(ZoneInfo("Europe/Moscow")).date().isoformat()
+                day=datetime.fromtimestamp(e["created"],ZoneInfo("Europe/Moscow")).date().isoformat()
                 db.execute("""INSERT INTO foundation_metrics VALUES(?,?,?,1)
                    ON CONFLICT(day,topic,state) DO UPDATE SET count=count+1""",
                    (day,e["topic"],str(e["payload"].get("state","unknown"))))
@@ -116,11 +129,37 @@ def business(iiko,now):
         else: lines.append(f"Сравнение продаж: покрытие {coverage}/7 и {old_coverage}/7 дней; надёжного сравнения нет.")
     return lines
 
+def capture_snapshots(agent):
+    """External caches have their own DB; only publish committed snapshot markers."""
+    import hashlib
+    from contextlib import closing
+    from .iiko_analytics import open_readonly
+    stamps=[]
+    if agent.iiko.enabled:
+        try:
+            with closing(open_readonly(agent.iiko.path)) as db:
+                rows=db.execute("""SELECT job,MAX(slot_at) FROM iiko_sync_runs
+                    WHERE organization_id=? AND status='ok' GROUP BY job""",(agent.iiko.org,)).fetchall()
+                stamps.extend(("iiko."+job,stamp) for job,stamp in rows if isinstance(job,str) and isinstance(stamp,str))
+        except Exception: pass
+    if agent.jackside.enabled:
+        try:
+            with closing(open_readonly(agent.jackside.path)) as db:
+                row=db.execute("SELECT value FROM js_meta WHERE key='last_success'").fetchone()
+                if row and isinstance(row[0],str): stamps.append(("jackside",row[0]))
+        except Exception: pass
+    with agent.store.conn:
+        for service,stamp in stamps:
+            if service not in {"iiko.catalog","iiko.stock","iiko.sales","iiko.invoices","iiko.writeoffs","iiko.finance","jackside"}: continue
+            key="snapshot:"+hashlib.sha256((service+":"+stamp).encode()).hexdigest()
+            event_bus.publish(agent.store.conn,key,"integration.snapshot",0,{"service":service,"state":"ok"})
+
 def tick(agent):
     if os.getenv("HJOPS_FOUNDATION_ENABLED")!="true": return
     db=agent.store.conn
     # Subscriber processing is bounded per poll, no external API calls.
     with db: install(db)
+    capture_snapshots(agent)
     drain(agent.store)
     if os.getenv("HJOPS_PROACTIVE_ENABLED")!="true" or not agent.settings.sending_enabled: return
     now=datetime.now(timezone.utc);bucket=int(now.timestamp()//3600)

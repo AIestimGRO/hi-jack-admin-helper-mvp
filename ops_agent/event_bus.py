@@ -46,14 +46,14 @@ def claim(db,consumer,*,now=None,lease_seconds=60):
     try:
         # Expired fifth attempt becomes dead, including crashes without fail().
         db.execute("UPDATE foundation_deliveries SET state='dead',lease=NULL WHERE consumer=? AND state='running' AND due<=? AND attempts>=5",(consumer,now))
-        row=db.execute("""SELECT e.id,e.topic,e.entity,e.payload,d.attempts FROM foundation_deliveries d
+        row=db.execute("""SELECT e.id,e.topic,e.entity,e.payload,d.attempts,e.created FROM foundation_deliveries d
           JOIN foundation_events e ON e.id=d.event_id WHERE d.consumer=? AND d.state IN ('pending','running')
-          AND d.due<=? AND d.attempts<5 ORDER BY e.id LIMIT 1""",(consumer,now)).fetchone()
+          AND d.due<=? AND d.attempts<5 ORDER BY CASE e.topic WHEN 'rating.state' THEN 0 WHEN 'delivery.failure' THEN 0 ELSE 1 END,e.id LIMIT 1""",(consumer,now)).fetchone()
         if row is None: db.commit();return None
         lease=uuid.uuid4().hex
         db.execute("UPDATE foundation_deliveries SET state='running',attempts=attempts+1,due=?,lease=? WHERE consumer=? AND event_id=?",(now+lease_seconds,lease,consumer,row[0]))
         db.commit()
-        return dict(id=row[0],topic=row[1],entity=row[2],payload=json.loads(row[3]),attempt=row[4]+1,lease=lease)
+        return dict(id=row[0],topic=row[1],entity=row[2],payload=json.loads(row[3]),attempt=row[4]+1,lease=lease,created=row[5])
     except BaseException: db.rollback();raise
 
 def ack(db,consumer,event):
