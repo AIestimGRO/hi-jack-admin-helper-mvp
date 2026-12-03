@@ -6,6 +6,8 @@ from datetime import date,datetime,timedelta,timezone
 import json
 import re
 import os
+import time
+import hashlib
 from .multichat import observation_text
 from .owner_control import permitted_chats,fingerprint
 from .jackclub.engine import MSK
@@ -25,13 +27,16 @@ class Field:
     def validate(self,value):
         if self.kind=="text": return safe_text(value,self.limit)
         if self.kind=="int": return type(value) is int and 0<value<=self.limit
+        if self.kind=="nonnegative": return type(value) is int and 0<=value<=self.limit
+        if self.kind=="bool": return type(value) is bool
         if self.kind=="enum": return isinstance(value,str) and value in self.choices
         if self.kind=="date":
             try: return isinstance(value,str) and date.fromisoformat(value).isoformat()==value
             except ValueError: return False
         return False
     def schema(self):
-        if self.kind=="int": return {"type":"integer","minimum":1,"maximum":self.limit}
+        if self.kind in ("int","nonnegative"): return {"type":"integer","minimum":1 if self.kind=="int" else 0,"maximum":self.limit}
+        if self.kind=="bool": return {"type":"boolean"}
         if self.kind=="enum": return {"type":"string","enum":list(self.choices)}
         if self.kind=="date": return {"type":"string","format":"date"}
         return {"type":"string","maxLength":self.limit}
@@ -71,7 +76,8 @@ TOOLS=(
  Tool("tournament_details","Точные правила, особенности и параметры турнира Mini App по ID","read",{"id":I()},"tournament_details"),
  Tool("rating_period","Топ рейтинга Mini App за период; явно выбери учётный месяц или фактическую дату","read",{"start":D,"end":D,"basis":E("actual_date","rating_month")},"rating_period"),
  Tool("rating_jobs","Последние операции расчёта рейтинга: состояние, турнир, версия; без личных данных игроков","read",{},"rating_jobs"),
- Tool("schedule_preview","Подготовить параметры будущего турнира по проверенному аналогу. Не создаёт турнир в production; изменение параметров образца не поддерживается этим инструментом","read",{"day":D,"title":T(64)},"schedule_preview"),
+ Tool("schedule_preview","Подготовить параметры будущего турнира по проверенному аналогу. Не создаёт турнир. Опциональные изменения задаются только явно согласованными параметрами; время по умолчанию 19:10 в будни, 19:00 в выходные","read",{"day":D,"title":T(64),"clock":T(5,True),"max_participants":I(500,True),"max_waitlist":Field("nonnegative",500,optional=True),"buy_in":Field("nonnegative",10000000,optional=True),"registerable":Field("bool",optional=True),"location":T(128,True),"rating_month":Field("date",optional=True)},"schedule_preview"),
+ Tool("tournament_create","Создать турнир в production по точному подготовленному preview_step этой же миссии. Только после подтверждения владельцем, отдельного разрешения API и живого диспетчера. Проверяет ID, параметры, синхронизацию с партнёром и квитанцию брокера","write",{"preview_step":I(2**53-1)},"tournament_create"),
  Tool("task_create","Создать поручение на сотрудника или смену. Подтверждение владельца обязательно; задача остаётся в штатном процессе согласования","write",{"assignee":T(40),"summary":T(350)},"task_create"),
  Tool("rating_start","Запустить штатный процесс расчёта завершённого турнира. Требуется подтверждение исходных данных в STAFF и независимые согласования Excel","write",{"tournament_id":I()},"rating_start"),
  Tool("rating_recheck","Запустить штатную перепроверку правил существующего расчёта. Старые согласования сбрасываются только в штатном процессе","write",{"tournament_id":I()},"rating_recheck"),
@@ -213,13 +219,90 @@ class DomainTools:
         return result([{"job_id":r[0],"state":r[1],**{k:v for k,v in json.loads(r[2]).items() if k in ("tid","title","revision","start","end")}} for r in rows])
     def schedule_preview(self,a,s):
         from .jackclub.schedule import ScheduleItem,prepare
-        from .jackclub.transport import history
+        from .jackclub.transport import history,schedule_writer
         day=date.fromisoformat(a["day"]);now=datetime.now(MSK)
         if not now.date()<=day<=now.date()+timedelta(days=60): raise ToolBlocked("Дата вне будущих 60 дней")
         aliases=json.loads(os.getenv("HJOPS_JACKCLUB_ALIASES","{}"))
         drafts=prepare([ScheduleItem(day,a["title"])],history(self.read_client()),aliases)
-        if datetime.fromisoformat(drafts[0]["started_at"])<=now: raise ToolBlocked("Время начала уже прошло")
-        return result({"draft":drafts[0],"production_write_available":False,"note":"Подготовка, не создание. Рабочий API записи расписания пока отсутствует."})
+        d=drafts[0]
+        if d["status"]!="draft": return result({"draft":d,"production_write_available":False})
+        start=datetime.fromisoformat(d["started_at"])
+        if a.get("clock"):
+            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",a["clock"]):raise ToolBlocked("Время ЧЧ:ММ")
+            hour,minute=map(int,a["clock"].split(":"));start=start.replace(hour=hour,minute=minute)
+        if start<=now: raise ToolBlocked("Время начала уже прошло")
+        overrides={k:v for k,v in a.items() if k not in ("day","title","clock")}
+        request={"source_id":d["source_id"],"started_at":start.isoformat(),"overrides":overrides}
+        writer=schedule_writer()
+        if not writer:
+            return result({"draft":d,"requested_overrides":overrides,"requested_start":start.isoformat(),"production_write_available":False,"note":"Подготовка, не создание. Рабочий API записи расписания не настроен."})
+        p=writer.post("/schedule/preview/",request)
+        draft=p.get("draft");ph=p.get("preview_hash")
+        if p.get("production") is not True or not isinstance(draft,dict) or draft.get("source_id")!=d["source_id"] or not isinstance(ph,str) or not re.fullmatch(r"[a-f0-9]{64}",ph):
+            raise ToolBlocked("Сервер не подтвердил точный preview")
+        if datetime.fromisoformat(draft["started_at"])!=start or any(draft["fields"].get(k)!=v for k,v in overrides.items()):
+            raise ToolBlocked("Параметры preview отличаются")
+        raw=json.dumps(draft,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+        if len(raw.encode())>65536:raise ToolBlocked("Образец слишком большой")
+        if hashlib.sha256(raw.encode()).hexdigest()!=ph:raise ToolBlocked("Хеш preview не совпадает")
+        with self.db:
+            self.db.execute("INSERT INTO agent_schedule_previews(step_id,mission_id,request,draft,preview_hash,created) VALUES(?,?,?,?,?,?)",
+                (s["id"],s["mission_id"],json.dumps(request,ensure_ascii=False),raw,ph,time.time()))
+        return result({"draft":draft,"preview_step":s["id"],"production_write_available":p.get("dispatcher_ready") is True,"note":"До подтверждения ничего не создано."})
+    def tournament_create(self,a,s):
+        from .jackclub.transport import schedule_writer
+        writer=schedule_writer()
+        if not writer:raise ToolBlocked("Production API расписания не включён")
+        r=self.db.execute("""SELECT p.* FROM agent_schedule_previews p JOIN agent_steps x ON x.id=p.step_id
+            WHERE p.step_id=? AND p.mission_id=? AND x.state='done' AND x.tool='schedule_preview'""",(a["preview_step"],s["mission_id"])).fetchone()
+        if not r or time.time()-r["created"]>900:raise ToolBlocked("Нужен новый подтверждённый preview")
+        request=json.loads(r["request"])
+        check=writer.post("/schedule/preview/",request)
+        if check.get("preview_hash")!=r["preview_hash"] or check.get("dispatcher_ready") is not True:
+            raise ToolBlocked("Образец изменился или диспетчер не готов")
+        key=hashlib.sha256(f"jack6-schedule:{s['actor']}:{s['mission_id']}:{s['id']}:{r['preview_hash']}".encode()).hexdigest()
+        with self.db:
+            self.db.execute("INSERT INTO agent_schedule_writes(step_id,preview_step,operation_key,status,updated) VALUES(?,?,?,'requested',?)",(s["id"],r["step_id"],key,time.time()))
+        # Checkpoint before POST. No automatic replay. On any ambiguous reply
+        # only query the receipt endpoint with the exact idempotency key.
+        try:
+            v=writer.post("/schedule/publish/",{"request":request,"preview_hash":r["preview_hash"],"idempotency_key":key,"owner_id":s["actor"]})
+            tid=v.get("created_id")
+            if v.get("production") is not True or v.get("preview_hash")!=r["preview_hash"] or type(tid) is not int or tid<=0:raise ValueError("Invalid publish receipt")
+            with self.db:self.db.execute("UPDATE agent_schedule_writes SET status='receipt',tournament_id=? WHERE step_id=?",(tid,s["id"]))
+        except Exception:
+            pass
+        return result({"operation_key":key,"preview_step":r["step_id"],"note":"Публикация запрошена; сверяю запись и независимые квитанции"},state="waiting_schedule")
+    def schedule_status(self,s):
+        from .jackclub.transport import schedule_writer
+        r=self.db.execute("""SELECT w.*,p.draft,p.preview_hash FROM agent_schedule_writes w JOIN agent_schedule_previews p ON p.step_id=w.preview_step WHERE w.step_id=?""",(s["id"],)).fetchone()
+        if not r:return {"state":"uncertain","data":{"reason":"Нет контрольной записи"}}
+        if time.time()-r["updated"]<10:return None
+        writer=schedule_writer()
+        try:
+            if not writer:raise ValueError("writer disabled")
+            v=writer.post("/schedule/status/",{"idempotency_key":r["operation_key"],"owner_id":s["actor"]})
+            expected=json.loads(r["draft"]);tid=v.get("created_id")
+            actual=v.get("current");original=v.get("original")
+            if v.get("production") is not True or v.get("preview_hash")!=r["preview_hash"] or type(tid) is not int or tid<=0 or (r["tournament_id"] is not None and tid!=r["tournament_id"]):
+                raise ValueError("wrong receipt")
+            if not isinstance(actual,dict) or not isinstance(original,dict):raise ValueError("missing tournament")
+            for x in (original,actual):
+                if x["id"]!=tid or datetime.fromisoformat(x["started_at"])!=datetime.fromisoformat(expected["started_at"]) or any(x.get(k)!=val for k,val in expected["fields"].items()):
+                    raise ValueError("tournament parameters changed")
+            dispatch=v["dispatch"]
+            if not isinstance(dispatch,list) or len(dispatch)!=2 or {x["kind"] for x in dispatch}!={"start","partner"}:raise ValueError("missing dispatch")
+            states={x["kind"]:x["state"] for x in dispatch}
+            data={"tournament_id":tid,"created":True,"parameters_verified":True,"dispatch":states,
+                  "note":"Квитанция брокера подтверждает постановку запуска, не фактический будущий старт."}
+            with self.db:self.db.execute("UPDATE agent_schedule_writes SET tournament_id=?,status='receipt',updated=?,checks=0 WHERE step_id=?",(tid,time.time(),s["id"]))
+            if all(x=="accepted" for x in states.values()):return {"state":"done","data":data}
+            if any(x in ("blocked","uncertain") for x in states.values()):return {"state":"uncertain","data":data}
+            return None
+        except Exception as exc:
+            with self.db:self.db.execute("UPDATE agent_schedule_writes SET updated=?,checks=checks+1 WHERE step_id=?",(time.time(),s["id"]))
+            if r["checks"]>=2:return {"state":"uncertain","data":{"tournament_id":r["tournament_id"],"operation_key":r["operation_key"],"reason":type(exc).__name__}}
+            return None
     def task_create(self,a,s):
         desk=self.domain().staff_v14
         if not desk.active(): raise ToolBlocked("Персонал не настроен")

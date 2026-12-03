@@ -88,3 +88,23 @@ def source(client,tid,start,end):
         if t.tzinfo is None: t=t.replace(tzinfo=MSK)
         events.append(Event(str(row["order"]),str(row["dish"]),t,Decimal(str(row["quantity"])),str(row.get("card") or ""),str(row.get("name") or ""),str(row.get("comment") or ""),str(row["source_id"])))
     return report,sorted(events,key=lambda e:e.source_id)
+
+
+class ScheduleClient(StageClient):
+    """Dedicated, disabled-by-default production schedule contract."""
+    endpoint=r"/schedule/(?:preview|publish|status)/"
+    def __init__(self,base,token,allowed_host):
+        if os.getenv("HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED")!="true": raise ValueError("production schedule disabled")
+        MiniAppClient.__init__(self,base,token,allowed_host)
+    def post(self,path,payload):
+        from ..resilience import guarded
+        service="miniapp_schedule_write" if path.endswith("/publish/") else "miniapp_schedule_read"
+        return guarded(service,lambda:self._post(path,payload),blocked=lambda:ApiError("circuit open"))
+
+def schedule_writer():
+    if os.getenv("HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED")!="true": return None
+    if os.getenv("HJOPS_JACKCLUB_STAGE_WRITE_ENABLED")=="true": raise ValueError("production and staging mutually exclusive")
+    token=os.environ["HJOPS_JACKCLUB_SCHEDULE_WRITE_TOKEN"]
+    if token in (os.environ["HJOPS_JACKCLUB_READ_TOKEN"],os.getenv("HJOPS_JACKCLUB_STAGE_WRITE_TOKEN",""),os.getenv("HJOPS_JACKCLUB_RATING_WRITE_TOKEN","")):
+        raise ValueError("separate schedule credential required")
+    return ScheduleClient(os.environ["HJOPS_JACKCLUB_API_URL"],token,os.environ["HJOPS_JACKCLUB_API_HOST"])
