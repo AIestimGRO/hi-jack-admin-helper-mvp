@@ -132,7 +132,7 @@ class MissionDesk:
         if m["status"]=="wait_approval" and action=="run":
             step=self.db.execute("SELECT * FROM agent_steps WHERE id=? AND mission_id=? AND state='proposed'",(m["active_step"],m["id"])).fetchone()
             if not step or self.approval_text(m,step)!=self.delivered(m)["text"]: return False
-            self.db.execute("INSERT INTO agent_step_approvals VALUES(?,?,?,?)",(step["id"],m["actor"],hash_value({"tool":step["tool"],"args":step["args"],"mission":m["id"]}),time.time()))
+            self.db.execute("INSERT INTO agent_step_approvals VALUES(?,?,?,?)",(step["id"],m["actor"],self.approval_digest(m,step),time.time()))
             self.db.execute("UPDATE agent_steps SET state='approved',updated=? WHERE id=?",(time.time(),step["id"]))
             self.set(m["id"],"execute",prompt_id=None,prompt_hash=None)
             return True
@@ -168,7 +168,12 @@ class MissionDesk:
             else:
                 last=self.db.execute("SELECT MAX(id) FROM outgoing WHERE target_chat_id=? AND sent_message_id IS NOT NULL",(self.s.owner_user_id,)).fetchone()[0]
                 pairs=[(m,r) for m,r in pairs if len(pairs)==1 and r["id"]==last]
-            if len(pairs)!=1: return False
+            if len(pairs)!=1:
+                if rows and (YES.fullmatch(text) or NO.fullmatch(text) or text.casefold() in CHOICE):
+                    if self.store.record_update(update):
+                        self.store.queue(f"agent-ambiguous:{update}",self.s.owner_user_id,"Ответь на конкретную карточку миссии или нажми её кнопку: есть неоднозначность. Ничего не выполнено.")
+                    return True
+                return False
             m,r=pairs[0]
             choice=CHOICE.get(re.sub(r"^(?:давай|выбери|используй)\s+","",text.casefold()).rstrip(".!"))
             action="cancel" if NO.fullmatch(text) else "run" if YES.fullmatch(text) and m["status"]=="wait_approval" else choice if m["status"]=="wait_model" else None
@@ -187,6 +192,14 @@ class MissionDesk:
             self.set(m["id"],"plan" if m["tier"] else "route",context=pack(context),active_step=None,prompt_id=None,prompt_hash=None)
             self.notify(m["id"],f"clarify:{update}","Уточнение принято. Прежняя карточка больше не действует.")
             return True
+    def approval_digest(self,m,step):
+        value={"tool":step["tool"],"args":step["args"],"mission":m["id"]}
+        if step["tool"]=="tournament_create":
+            sid=json.loads(step["args"])["preview_step"]
+            p=self.db.execute("SELECT request,draft,preview_hash FROM agent_schedule_previews WHERE step_id=? AND mission_id=?",(sid,m["id"])).fetchone()
+            if not p:raise ToolBlocked("Образец не найден")
+            value["preview"]=dict(p)
+        return hash_value(value)
     def approval_text(self,m,step):
         extra=""
         if step["tool"]=="tournament_create":
@@ -200,6 +213,12 @@ class MissionDesk:
     def recover(self):
         with self.db:
             for m in self.db.execute("SELECT * FROM agent_missions WHERE status='executing'").fetchall():
+                checkpoint=self.db.execute("SELECT w.operation_key,w.preview_step FROM agent_schedule_writes w JOIN agent_steps s ON s.id=w.step_id WHERE s.id=? AND s.mission_id=? AND s.tool='tournament_create'",(m["active_step"],m["id"])).fetchone()
+                if checkpoint:
+                    data={"state":"waiting_schedule","data":dict(checkpoint)}
+                    self.db.execute("UPDATE agent_steps SET state='waiting_schedule',result=?,updated=? WHERE id=?",(pack(data),time.time(),m["active_step"]))
+                    self.set(m["id"],"waiting_schedule")
+                    continue
                 self.db.execute("UPDATE agent_steps SET state='uncertain',updated=? WHERE id=?",(time.time(),m["active_step"]))
                 self.terminal(m["id"],"uncertain","Исполнение прервано. Проверь реальное состояние перед повтором; автоматически не повторяю.")
             self.db.execute("UPDATE agent_calls SET state='uncertain' WHERE state='running'")
@@ -275,9 +294,9 @@ class MissionDesk:
                 refs=data.get("evidence");ids={x["id"] for x in ev if x["state"]=="done"}
                 if not isinstance(refs,list) or any(type(x) is not int or x not in ids for x in refs): raise ToolBlocked("Неподтверждённые доказательства")
                 if ev and not refs: raise ToolBlocked("Не указаны источники результата")
-                if any(x["state"] in ("proposed","approved","running","waiting_domain","waiting_delivery","waiting_developer","uncertain") for x in ev): raise ToolBlocked("Есть незавершённое действие")
+                if any(x["state"] in ("proposed","approved","running","waiting_domain","waiting_delivery","waiting_developer","waiting_schedule","uncertain") for x in ev): raise ToolBlocked("Есть незавершённое действие")
                 receipts=[x for x in ev if REGISTRY[x["tool"]].effect=="write" and x["state"]=="done"]
-                suffix="\n\nПроверенные операции: "+", ".join(f"#{x['id']} {x['tool']}" for x in receipts) if receipts else "\n\nОтвет по имеющимся данным; записи не выполнялись."
+                suffix="\n\nПроверенные операции: "+"\n".join(f"#{x['id']} {x['tool']}: "+pack(x["result"]["data"])[:450] for x in receipts) if receipts else "\n\nОтвет по имеющимся данным; записи не выполнялись."
                 failed=[x for x in ev if x["state"]=="failed"]
                 if failed: suffix+="\nНе завершены шаги: "+", ".join(f"#{x['id']} {x['tool']}" for x in failed)
                 if any(x["tool"]=="schedule_preview" and x["state"]=="done" for x in ev) and not any(x["tool"]=="tournament_create" and x["state"]=="done" for x in ev):
@@ -306,7 +325,7 @@ class MissionDesk:
             if not tool: raise ToolBlocked("Инструмент удалён")
             if tool.effect=="write":
                 approved=self.db.execute("SELECT actor,digest,created FROM agent_step_approvals WHERE step_id=?",(row["id"],)).fetchone()
-                if not approved or approved[0]!=m["actor"] or time.time()-approved[2]>APPROVAL_TTL or approved[1]!=hash_value({"tool":row["tool"],"args":row["args"],"mission":m["id"]}):
+                if not approved or approved[0]!=m["actor"] or time.time()-approved[2]>APPROVAL_TTL or approved[1]!=self.approval_digest(m,row):
                     raise ToolBlocked("Подтверждённые параметры изменились или истекли")
             self.db.execute("UPDATE agent_steps SET state='running',updated=? WHERE id=?",(time.time(),row["id"]))
             self.set(m["id"],"executing")
@@ -370,7 +389,9 @@ class MissionDesk:
     def reconcile_schedule(self,tools):
         for m in self.db.execute("SELECT * FROM agent_missions WHERE status='waiting_schedule'").fetchall():
             step=self.db.execute("SELECT * FROM agent_steps WHERE id=?",(m["active_step"],)).fetchone()
-            if not step:continue
+            if not step or m["actor"]!=self.s.owner_user_id or not self.s.sending_enabled:
+                with self.db:self.terminal(m["id"],"uncertain","Нет действующих полномочий или контрольной записи для сверки расписания.")
+                continue
             v=tools.schedule_status({**dict(step),"actor":m["actor"]})
             if v is None:continue
             with self.db:

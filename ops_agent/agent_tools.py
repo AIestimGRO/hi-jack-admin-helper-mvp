@@ -240,7 +240,8 @@ class DomainTools:
         draft=p.get("draft");ph=p.get("preview_hash")
         if p.get("production") is not True or not isinstance(draft,dict) or draft.get("source_id")!=d["source_id"] or not isinstance(ph,str) or not re.fullmatch(r"[a-f0-9]{64}",ph):
             raise ToolBlocked("Сервер не подтвердил точный preview")
-        if datetime.fromisoformat(draft["started_at"])!=start or any(draft["fields"].get(k)!=v for k,v in overrides.items()):
+        expected={**d["fields"],"rating_month":None,**overrides}
+        if datetime.fromisoformat(draft["started_at"])!=start or any(draft["fields"].get(k)!=v for k,v in expected.items()):
             raise ToolBlocked("Параметры preview отличаются")
         raw=json.dumps(draft,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
         if len(raw.encode())>65536:raise ToolBlocked("Образец слишком большой")
@@ -278,8 +279,8 @@ class DomainTools:
         r=self.db.execute("""SELECT w.*,p.draft,p.preview_hash FROM agent_schedule_writes w JOIN agent_schedule_previews p ON p.step_id=w.preview_step WHERE w.step_id=?""",(s["id"],)).fetchone()
         if not r:return {"state":"uncertain","data":{"reason":"Нет контрольной записи"}}
         if time.time()-r["updated"]<10:return None
-        writer=schedule_writer()
         try:
+            writer=schedule_writer()
             if not writer:raise ValueError("writer disabled")
             v=writer.post("/schedule/status/",{"idempotency_key":r["operation_key"],"owner_id":s["actor"]})
             expected=json.loads(r["draft"]);tid=v.get("created_id")

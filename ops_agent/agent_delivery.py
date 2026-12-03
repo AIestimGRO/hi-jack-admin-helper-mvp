@@ -5,6 +5,7 @@ retryable. Scope, anchor and exact approved body are rechecked at delivery.
 """
 import json
 import time
+import hashlib
 from .agent_models import enabled
 from .owner_control import permitted_chats,fingerprint
 
@@ -13,7 +14,7 @@ def claim(settings,store,row):
     with db:
         # Acquire the SQLite write lock before reading the decision.
         db.execute("UPDATE agent_delivery SET status=status WHERE outgoing_id=?",(row["id"],))
-        r=db.execute("""SELECT d.*,s.args,s.tool,s.state AS step_state,m.actor,m.status AS mission_state,m.active_step
+        r=db.execute("""SELECT d.*,s.args,s.tool,s.state AS step_state,m.actor,m.status AS mission_state,m.active_step,m.id AS mission_id
             FROM agent_delivery d JOIN agent_steps s ON s.id=d.step_id
             JOIN agent_missions m ON m.id=s.mission_id WHERE d.outgoing_id=?""",(row["id"],)).fetchone()
         if not r:
@@ -35,6 +36,11 @@ def claim(settings,store,row):
             and c not in settings.comments_chat_ids and c not in settings.channel_chat_ids
             and str(c)==a.get("chat") and row["text"]==a.get("text") and row["reply_message_id"]==a.get("reply_to")
             and row["reply_markup_json"] is None)
+        if ok:
+            p=db.execute("SELECT actor,digest,created FROM agent_step_approvals WHERE step_id=?",(r["step_id"],)).fetchone()
+            payload={"tool":r["tool"],"args":r["args"],"mission":r["mission_id"]}
+            digest=hashlib.sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+            ok=bool(p and p["actor"]==r["actor"] and p["digest"]==digest and time.time()-p["created"]<=900)
         if ok and row["reply_message_id"] is not None:
             anchor=db.execute("SELECT body FROM observations WHERE chat_id=? AND message_id=? AND first_seen>=datetime('now','-7 days')",(c,row["reply_message_id"])).fetchone()
             ok=anchor is not None and fingerprint(anchor[0])==r["anchor_hash"]
