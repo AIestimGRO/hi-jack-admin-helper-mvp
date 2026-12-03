@@ -73,7 +73,8 @@ class DeveloperDesk:
     def command(self,text,update,*,message):
         if not authorized(self.s,message): return None
         cmd,_,tail=text.strip().partition(" ");cmd=cmd.split("@",1)[0].casefold();tail=tail.strip()
-        cmd=control_command(text) or cmd
+        explicit_control=control_command(text)
+        if explicit_control: cmd,tail=explicit_control,""
         natural=bool(NATURAL.search(text.strip()))
         if cmd not in COMMANDS and not natural: return None
         if not enabled(): return "Разработка из Telegram ещё не включена."
