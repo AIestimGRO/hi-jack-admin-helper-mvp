@@ -122,6 +122,7 @@ for p in src.rglob("*"):
 print("Local OPS data backup verified")
 PY
 git -c core.hooksPath=/dev/null checkout --detach "$TARGET"
+SINCE=$(date +%s)
 for name in "${NAMES[@]}"; do systemctl start "$name"; done
 for name in "${NAMES[@]}"; do systemctl is-active --quiet "$name"; done
 PID=$(systemctl show "$SERVICE" -p MainPID --value)
@@ -132,11 +133,29 @@ e=dict(x.decode().split("=",1) for x in Path(f"/proc/{sys.argv[1]}/environ").rea
 print(e["HJOPS_DATABASE_PATH"])
 PY
 )
-for attempt in $(seq 1 24); do
-  if runuser -u hjops -- "$APP/.venv/bin/python" -m ops_agent.foundation_health --db "$DB" --max-poller-age 30; then break; fi
+check_health() {
+  for name in "${NAMES[@]}"; do systemctl is-active --quiet "$name" || return 1; done
+  runuser -u hjops -- "$APP/.venv/bin/python" - "$DB" "$SINCE" "${NAMES[@]}" <<'PY'
+import sqlite3,sys,time,json
+from pathlib import Path
+from contextlib import closing
+from ops_agent.foundation_health import snapshot
+p=Path(sys.argv[1]).resolve();since=int(sys.argv[2])
+with closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+    checks={"hi-jack-ops-agent-test.service":"SELECT updated FROM foundation_health WHERE component='poller' AND phase='idle'",
+            "hjops-owner-worker.service":"SELECT updated FROM owner_cross_health WHERE id=1",
+            "hjops-rating-worker.service":"SELECT updated FROM jc_rating_worker_health WHERE id=1"}
+    for name in sys.argv[3:]:
+        r=db.execute(checks[name]).fetchone()
+        if not r or not since<=r[0]<=time.time()+5 or time.time()-r[0]>120:raise SystemExit(2)
+    print(json.dumps(snapshot(db),ensure_ascii=False))
+PY
+}
+for attempt in $(seq 1 36); do
+  if check_health; then break; fi
   sleep 5
 done
-runuser -u hjops -- "$APP/.venv/bin/python" -m ops_agent.foundation_health --db "$DB" --max-poller-age 30
+check_health
 STOPPED=0
 trap - ERR
 echo "=== JACK6 CODE STAGED; NEW FEATURES NOT ACTIVATED ==="
