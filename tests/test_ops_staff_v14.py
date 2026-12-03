@@ -713,3 +713,48 @@ def test_compact_unrelated_reply_does_not_infer_attendance(setup,monkeypatch):
     a.process(msg(32,ARTEM,STAFF,"Нет"))
     assert not a.staff_v14.attendance()
     assert not store.conn.execute("SELECT 1 FROM r14_attendance_query").fetchone()
+
+
+def test_owner_progress_only_substantial_scoped_and_deduplicated(setup,monkeypatch):
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED","true")
+    s,store,a,api=setup
+    n,m=compact_proposal(setup,20,"Проверить поставку","artem")
+    a.process(callback(30,ARTEM,STAFF,m,f"r14:accept:{n}"))
+    a.process(msg(31,ARTEM,STAFF,"Ок, посмотрю",reply_to_message={"message_id":m}))
+    a.process(msg(32,ARTEM,STAFF,"Ещё не заказал",reply_to_message={"message_id":m}))
+    assert not out(store,"r14:owner-progress:")
+    a.process(msg(33,ARTEM,STAFF,"Поставщик подтвердил замену ящика",reply_to_message={"message_id":m}))
+    a.process(msg(34,ARTEM,STAFF,"Поставщик подтвердил замену ящика",reply_to_message={"message_id":m}))
+    rows=out(store,"r14:owner-progress:")
+    assert len(rows)==1 and rows[0]["target_chat_id"]==OWNER
+    assert "Поставщик подтвердил замену ящика" in rows[0]["text"]
+    assert a.staff_v14.task(n)["status"]=="approved"
+    assert not a.staff_v14.task(n)["reported_at"]
+    drain(s,store,api)
+    assert button(store,OWNER,f"r14:open:{n}")
+    a.process(callback(35,ARTEM,STAFF,m,f"r14:progress:{n}"))
+    drain(s,store,api)
+    a.process(msg(36,ARTEM,STAFF,"Согласование на втором этапе",reply_to_message={"message_id":m}))
+    assert len(out(store,"r14:owner-progress:"))==2
+    a.staff_v14.remember_origin(n,STAFF,STAS)
+    a.process(msg(37,ARTEM,STAFF,"Получил товар",reply_to_message={"message_id":m}))
+    assert len(out(store,"r14:owner-progress:"))==2
+
+def test_owner_progress_shift_assignment_and_existing_report_no_double_notice(setup,monkeypatch):
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED","true")
+    s,store,a,api=setup
+    n,m=compact_proposal(setup,20,"Проверить воду","shift")
+    assert not out(store,"r14:owner-progress:")
+    a.staff_v14.mark_attendance(ARTEM,"На смене")
+    a.staff_v14.tick(today());a.staff_v14.tick(today())
+    drain(s,store,api)
+    assert len(out(store,"r14:owner-progress:"))==1
+    a.process(msg(40,ARTEM,STAFF,f"/report {n} Вода проверена"))
+    assert len(out(store,"r14:owner-progress:"))==1
+    assert len([r for r in out(store,f"r14:review:{n}:") if r["target_chat_id"]==OWNER])==1
+    drain(s,store,api)
+    data=f"r14:close:{n}:{a.staff_v14.task(n)['revision']}"
+    a.staff_v14.tick(today());drain(s,store,api)
+    a.process(callback(41,STAS,STAFF,button(store,STAFF,data),data))
+    assert a.staff_v14.task(n)["status"]=="done"
+    assert len(out(store,"r14:owner-progress:"))==2
