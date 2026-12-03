@@ -326,3 +326,93 @@ def test_ambiguous_yes_does_not_create_new_mission(env):
     assert e.a.missions.row(132) is None
     assert status(e,130)==status(e,131)=="wait_model"
     assert not e.st.conn.execute("SELECT 1 FROM agent_steps").fetchone()
+
+
+def test_voice_confirm_enters_same_mission_and_cannot_replay(env):
+    e=env
+    from ops_agent.agent_media import callback
+    text="Проверь задачи и состояние служб"
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO rmedia_optin VALUES(?,1)",(OWNER,))
+        e.st.conn.execute("INSERT INTO rmedia_log(update_id,chat_id,sender_id,message_id,kind,status,summary) VALUES(?,?,?,?,?,?,?)",(150,OWNER,OWNER,150,"voice","ok",text))
+        oid=e.st.queue("owner-media:150",OWNER,"🎙 Расшифровка (проверь точность):\n"+text+"\n\nПодтверди",markup={"inline_keyboard":[[{"text":"Запустить","callback_data":"agvoice:150"}]]})
+    drain(e)
+    mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(oid,)).fetchone()[0]
+    cb={"data":"agvoice:150","from":{"id":999},"message":{"chat":{"type":"private","id":OWNER},"message_id":mid}}
+    callback(e.a.missions,e.a.media_v1,151,cb)
+    assert e.a.missions.row(151) is None
+    cb["from"]["id"]=OWNER
+    callback(e.a.missions,e.a.media_v1,152,cb)
+    assert e.a.missions.row(152)["goal"]==text
+    callback(e.a.missions,e.a.media_v1,153,cb)
+    assert e.a.missions.row(153) is None
+    route(e)
+    assert status(e,152)=="plan"
+
+def test_voice_requires_exact_delivered_transcript(env):
+    e=env
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO rmedia_optin VALUES(?,1)",(OWNER,))
+        e.st.conn.execute("INSERT INTO rmedia_log(update_id,chat_id,sender_id,message_id,kind,status,summary) VALUES(?,?,?,?,?,?,?)",(160,OWNER,OWNER,160,"voice","ok","Подменённый текст"))
+        e.st.queue("owner-media:160",OWNER,"🎙 Расшифровка (проверь точность):\nПроверь задачи\n\nПодтверди")
+    drain(e)
+    msg(e.a,161,"/voice_apply 160")
+    assert e.a.missions.row(161) is None
+
+def test_save_skill_and_reuse_in_later_mission(env):
+    e=env
+    msg(e.a,170,"Сохрани навык проверки работы клуба");route(e)
+    args={"name":"club_status","description":"Проверка задач и системы","definition":json.dumps([{"tool":"tasks","args":{}},{"tool":"health","args":{}}])}
+    step(e,action("skill_create",args));drain(e)
+    assert not e.st.conn.execute("SELECT 1 FROM agent_skills").fetchone()
+    click(e,171,170,"run");step(e)
+    row=last_step(e,170);assert row["state"]=="done"
+    skill_id=json.loads(row["result"])["data"]["skill_id"]
+    step(e,action(kind="finish",message="Навык сохранён",evidence=[row["id"]]))
+    msg(e.a,172,"Проверь состояние клуба сохранённым способом");route(e)
+    step(e,action("skill_list"));step(e)
+    step(e,action("skill_run",{"skill_id":skill_id,"inputs":"{}"}));step(e)
+    data=json.loads(last_step(e,172)["result"])["data"]
+    assert data["complete"] is True
+    assert [x["tool"] for x in data["items"]]==["tasks","health"]
+
+@pytest.mark.parametrize("name",["send_chat","tournament_create","skill_run","schedule_preview","shell"])
+def test_skill_cannot_expand_permissions(env,name):
+    e=env
+    from ops_agent.agent_skills import validate
+    with pytest.raises(ToolBlocked):validate({"name":"test_skill","description":"Test","definition":json.dumps([{"tool":name,"args":{}}])})
+
+def test_skill_parameters_typed_and_versions_immutable(env):
+    e=env
+    from ops_agent.agent_skills import create,run
+    args={"name":"chat_digest","description":"Chat data","definition":json.dumps([{"tool":"chat_history","args":{"chat":{"input":"chat_id","example":str(STAFF)},"limit":5}}])}
+    first=create(e.st.conn,args,{"actor":OWNER,"id":200})
+    second=create(e.st.conn,args,{"actor":OWNER,"id":201})
+    assert first["data"]["version"]==1 and second["data"]["version"]==2
+    with pytest.raises(ToolBlocked):run(e.tools,{"skill_id":200,"inputs":json.dumps({"chat_id":True})},{"actor":OWNER,"id":202})
+    with pytest.raises(ToolBlocked):run(e.tools,{"skill_id":200,"inputs":json.dumps({"chat_id":str(STAFF)})},{"actor":999,"id":202})
+    data=run(e.tools,{"skill_id":200,"inputs":json.dumps({"chat_id":str(STAFF)})},{"actor":OWNER,"id":202})
+    assert data["data"]["version"]==1
+
+def test_developer_bridge_is_separate_and_requires_exact_approval(env,tmp_path,monkeypatch):
+    e=env
+    from ops_agent.developer import DeveloperDesk,job_path,load,atomic
+    from ops_agent.agent_dev_bridge import tick
+    monkeypatch.setenv("HJOPS_DEVELOPER_ENABLED","true")
+    root=tmp_path/"dev";root.mkdir()
+    for d in ("requests","results","control","install_results"): (root/d).mkdir()
+    e.a.developer=DeveloperDesk(e.s,e.st,root)
+    msg(e.a,210,"Предложи новый инструмент для чтения отчёта");route(e)
+    step(e,action("development_proposal",{"specification":"Добавить чтение нового отчёта"}));drain(e)
+    assert list((root/"requests").iterdir())==[]
+    click(e,211,210,"run");step(e)
+    s=last_step(e,210);assert status(e,210)=="waiting_developer"
+    tick(e.a)
+    uid=2**61+s["id"]
+    job=load(job_path(root,"requests",uid))
+    assert job["request"]=="Добавить чтение нового отчёта"
+    assert job["kind"]=="proposal"
+    atomic(job_path(root,"results",uid),{"id":uid,"epoch":0,"status":"ready"})
+    tick(e.a);e.a.missions.reconcile()
+    assert status(e,210)=="blocked"
+    assert last_step(e,210)["state"]=="done"
