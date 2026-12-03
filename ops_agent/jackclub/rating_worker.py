@@ -123,6 +123,7 @@ def run_one(desk,publisher):
 def main():
     import fcntl
     from ..core import Settings,Store
+    from ..foundation_health import notify_systemd
     from .desk import ClubDesk
     class CheckpointDesk(ClubDesk):
         def save(self,*args,**kwargs):
@@ -142,7 +143,9 @@ def main():
         publisher=CheckpointDesk(s,store,None)
         if not desk.cfg: raise RuntimeError("Rating worker missing JACK CLUB configuration")
         recover(desk)
+        notify_systemd("READY=1")
         while True:
+            notify_systemd("WATCHDOG=1")
             if not run_one(desk,publisher): time.sleep(2)
     finally:
         os.close(fd)
