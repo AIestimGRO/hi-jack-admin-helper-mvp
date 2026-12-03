@@ -10,6 +10,7 @@ SHA=re.compile(r"[a-f0-9]{40}")
 ALLOWED=frozenset("ai dialogue filedesk iiko_analytics iiko_bridge manager memory_v2 report_profiles writing".split())
 ALLOWED={f"ops_agent/{name}.py" for name in ALLOWED}
 class DevError(RuntimeError): pass
+class PatchError(DevError): pass
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**k): return None
 class GitHub:
@@ -64,30 +65,57 @@ class GitHub:
         return f"https://github.com/{REPO}/pull/{int(pr['number'])}",target
 
 PLAN={"type":"object","properties":{"files":{"type":"array","items":{"type":"string"}}},"required":["files"],"additionalProperties":False}
-CHANGE={"type":"object","properties":{"summary":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"],"additionalProperties":False}},"test":{"type":"string"},"limitations":{"type":"string"}},"required":["summary","edits","test","limitations"],"additionalProperties":False}
+CHANGE={"type":"object","properties":{"summary":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"new":{"type":"string"}},"required":["path","start_line","end_line","new"],"additionalProperties":False}},"test":{"type":"string"},"limitations":{"type":"string"}},"required":["summary","edits","test","limitations"],"additionalProperties":False}
 LITERAL_SECRET=re.compile(r"(?:\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|\b\d{5,16}:[A-Za-z0-9_-]{25,})")
 def validate_code(s):
     if not isinstance(s,str) or len(s)>110000 or "\0" in s or LITERAL_SECRET.search(s): raise DevError("Код слишком большой или содержит похожие на секрет значения.")
     try: ast.parse(s)
     except SyntaxError as e: raise DevError(f"Синтаксическая ошибка в кандидате, строка {e.lineno}.") from None
 def build_proposal(job,sha,sources,value):
+    if not SHA.fullmatch(sha) or not sources or any(p not in ALLOWED for p in sources):
+        raise DevError("Недопустимый исходный код или версия.")
     if not isinstance(value,dict) or not isinstance(value.get("edits"),list):
-        raise DevError("Модель вернула некорректную структуру патча.")
+        raise PatchError("Модель вернула некорректную структуру патча.")
     if not value["edits"]:
         reason=" ".join(str(value.get("limitations") or value.get("summary") or "").split())[:500]
         if SECRET.search(reason): reason=""
         raise DevError("Модель не предложила изменений."+((" Причина по ответу модели: "+reason) if reason else "")+" Проверь область задачи")
-    if len(value["edits"])>20: raise DevError("Патч содержит более 20 замен; раздели задачу на части")
-    changes=dict(sources)
-    for edit in value["edits"]:
-        path,old,new=edit["path"],edit["old"],edit["new"]
-        if path not in changes or not isinstance(old,str) or not old or len(old)>40000 or changes[path].count(old)!=1 or not isinstance(new,str) or len(new)>40000:
-            raise DevError("Патч не привязан однозначно к исходному коду.")
-        changes[path]=changes[path].replace(old,new,1)
-    changes={p:s for p,s in changes.items() if s!=sources[p]}
-    if not changes: raise DevError("Нет изменений.")
-    test=value["test"];validate_code(test)
-    if not re.search(r"\bdef test_\w+",test): raise DevError("Модель не подготовила регрессионный тест.")
+    if len(value["edits"])>20: raise PatchError("Патч содержит более 20 замен; сократи число блоков")
+    changes={}
+    ranges={}
+    for i,edit in enumerate(value["edits"],1):
+        if not isinstance(edit,dict): raise PatchError(f"Замена {i}: ожидается объект.")
+        path=edit.get("path")
+        if not isinstance(path,str) or path not in sources: raise PatchError(f"Замена {i}: файл не выбран или защищён.")
+        start,end,new=edit.get("start_line"),edit.get("end_line"),edit.get("new")
+        lines=sources[path].splitlines(keepends=True)
+        if type(start) is not int or type(end) is not int or not 1<=start<=end<=len(lines):
+            raise PatchError(f"Замена {i}: {path}: допустимые строки 1–{len(lines)}, начало и конец включительно.")
+        if not isinstance(new,str) or len(new)>40000 or end-start+1>400:
+            raise PatchError(f"Замена {i}: {path}:{start}–{end}: блок слишком большой или текст невалиден.")
+        if any(start<=z and end>=s for s,z,_ in ranges.get(path,[])):
+            raise PatchError(f"Замена {i}: {path}:{start}–{end}: пересекается с другой заменой. Объедини блоки.")
+        # Coordinates refer to the immutable original snapshot, not intermediate edits.
+        # Apply bottom-up, preserving newlines at boundaries and EOF.
+        if new and (end<len(lines) or lines[end-1].endswith(("\n","\r"))) and not new.endswith("\n"):
+            new+="\n"
+        ranges.setdefault(path,[]).append((start,end,new))
+    for path,edits in ranges.items():
+        lines=sources[path].splitlines(keepends=True)
+        for start,end,new in sorted(edits,reverse=True):
+            lines[start-1:end]=new.splitlines(keepends=True)
+        content="".join(lines)
+        if content!=sources[path]: changes[path]=content
+    if not changes: raise PatchError("Нет изменений: замены совпадают с исходными строками.")
+    test=value.get("test")
+    try:
+        validate_code(test)
+        for path,content in changes.items():
+            try: validate_code(content)
+            except DevError as exc: raise PatchError(f"{path}: {exc}") from None
+    except PatchError: raise
+    except DevError as exc: raise PatchError(f"Новый тест: {exc}") from None
+    if not re.search(r"\bdef test_\w+",test): raise PatchError("Модель не подготовила регрессионный тест.")
     path=f"tests/test_ops_jackdev_{job['id']}.py";changes[path]=test
     parts=[]
     for p,s in sorted(changes.items()):
@@ -103,7 +131,7 @@ def model_client():
     from openai import OpenAI
     base=os.getenv("HJDEV_AI_BASE_URL","");key=os.getenv("HJDEV_AI_API_KEY","")
     if not key: raise DevError("Нет отдельной настройки ключа AI разработчика.")
-    args={"api_key":key,"timeout":120,"max_retries":0}
+    args={"api_key":key,"timeout":75,"max_retries":0}
     if base: args["base_url"]=base
     return OpenAI(**args)
 def ask(client,model,effort,question,schema,name):
@@ -162,9 +190,25 @@ def run(job,root,github,client_factory=model_client):
     if not isinstance(paths,list) or not 1<=len(paths)<=4 or len(set(paths))!=len(paths) or any(p not in ALLOWED for p in paths): raise DevError("Задача выходит за доступную область самостоятельной разработки.")
     sources={p:github.source(sha,p) for p in paths}
     if sum(map(len,sources.values()))>170000: raise DevError("Слишком большой контекст для одного изменения.")
-    question="Задача: "+job["request"]+"\nСделай точные замены old/new, old должен встречаться ровно один раз. Не переписывай весь файл. Добавь независимый pytest тест, не меняй старые тесты. Исходники:\n"+json.dumps(sources,ensure_ascii=False)
-    value=ask(client,model,effort,question,CHANGE,"jack_dev_patch")
-    return build_proposal({**job,"selected_model":model},sha,sources,value)
+    numbered="\n\n".join("Файл "+path+"\n"+"\n".join(f"{i:04d} | {line}" for i,line in enumerate(content.splitlines(),1)) for path,content in sources.items())
+    question=("Задача: "+job["request"]+"\nВерсия "+sha+
+              "\nПредложи замены по номерам строк исходного файла: start_line и end_line включительно, new — полный новый текст этого диапазона без номеров строк. "
+              "Координаты всегда относятся к оригиналу, диапазоны одного файла не должны пересекаться. Для вставки замени соседнюю строку с сохранением её текста. "
+              "Сохраняй отступы Python. Не переписывай весь файл. Добавь независимый pytest тест, не меняй старые тесты. "
+              "Если задача недоступна, верни пустой edits и объяснение limitations. Исходники:\n"+numbered)
+    feedback=""
+    for attempt in range(1,4):
+        value=ask(client,model,effort,question+feedback,CHANGE,"jack_dev_patch")
+        try:
+            result=build_proposal({**job,"selected_model":model},sha,sources,value)
+            result["message"]+=f"\nПопыток подготовки: {attempt}."
+            return result
+        except PatchError as exc:
+            if attempt==3: raise DevError(f"После трёх попыток патч не прошёл проверку: {exc}") from None
+            logging.info("Developer job %s patch attempt %s rejected",n,attempt)
+            # Do not echo arbitrary model output or source data into diagnostics.
+            feedback="\n\nПредыдущий вариант не прошёл проверку: "+str(exc)+". Исправь эту ошибку и верни полный новый набор замен по оригинальным строкам."
+    raise DevError("Патч не подготовлен")
 
 def once(root=ROOT,github=None):
     root=Path(root);github=github or GitHub(os.getenv("HJDEV_GITHUB_TOKEN",""))

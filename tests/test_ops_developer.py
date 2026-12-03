@@ -32,7 +32,7 @@ def test_owner_command_and_model_preference(tmp_path,monkeypatch):
 def test_patch_requires_exact_anchor_and_new_test():
     p="ops_agent/report_profiles.py";job={"id":5,"selected_model":"test"}
     src={p:"def f():\n    return 1\n"}
-    v={"summary":"change","edits":[{"path":p,"old":"return 1","new":"return 2"}],"test":"def test_example():\n    assert True\n","limitations":""}
+    v={"summary":"change","edits":[{"path":p,"start_line":2,"end_line":2,"new":"    return 2"}],"test":"def test_example():\n    assert True\n","limitations":""}
     result=build_proposal(job,"a"*40,src,v)
     assert "return 2" in result["patch"] and result["status"]=="ready"
     assert "tests/test_ops_jackdev_5.py" in result["files"]
@@ -43,7 +43,7 @@ def test_patch_requires_exact_anchor_and_new_test():
 def test_worker_uses_selected_model_and_does_not_publish(tmp_path):
     p="ops_agent/report_profiles.py";job={"id":5,"kind":"proposal","request":"Сократи отчёт","model":"strong-model","effort":"high"}
     gh=Mock();gh.head.return_value="a"*40;gh.source.return_value="def f():\n    return 1\n"
-    responses=Mock();responses.create.side_effect=[SimpleNamespace(output_text=json.dumps({"files":[p]})),SimpleNamespace(output_text=json.dumps({"summary":"change","edits":[{"path":p,"old":"return 1","new":"return 2"}],"test":"def test_example():\n    assert True\n","limitations":""}))]
+    responses=Mock();responses.create.side_effect=[SimpleNamespace(output_text=json.dumps({"files":[p]})),SimpleNamespace(output_text=json.dumps({"summary":"change","edits":[{"path":p,"start_line":2,"end_line":2,"new":"    return 2"}],"test":"def test_example():\n    assert True\n","limitations":""}))]
     out=run(job,tmp_path,gh,lambda:SimpleNamespace(responses=responses))
     assert out["status"]=="ready"
     assert all(c.kwargs["model"]=="strong-model" and c.kwargs["reasoning"]=={"effort":"high"} for c in responses.create.call_args_list)
@@ -89,3 +89,39 @@ def test_empty_patch_reason_and_protected_request(tmp_path):
     with pytest.raises(DevError,match="защищённого модуля"):
         run({"kind":"proposal","id":9,"request":"Измени команду /dev_models"},tmp_path,gh,factory)
     factory.assert_not_called()
+
+
+def test_line_ranges_use_original_coordinates_and_preserve_unedited_text():
+    p="ops_agent/report_profiles.py"
+    source="a = 1\nb = 2\nc = 3\nd = 4\n"
+    v={"summary":"change","edits":[
+        {"path":p,"start_line":1,"end_line":1,"new":"a = 10\nx = 20"},
+        {"path":p,"start_line":3,"end_line":3,"new":"c = 30"}],
+        "test":"def test_example():\n    assert True\n","limitations":""}
+    result=build_proposal({"id":8,"selected_model":"test"},"a"*40,{p:source},v)
+    assert result["files"][p]=="a = 10\nx = 20\nb = 2\nc = 30\nd = 4\n"
+    v["edits"][1]["start_line"]=1
+    with pytest.raises(DevError,match="пересекается"):
+        build_proposal({"id":8,"selected_model":"test"},"a"*40,{p:source},v)
+
+def test_invalid_range_automatically_repaired(tmp_path):
+    p="ops_agent/manager.py";job={"id":6,"kind":"proposal","request":"Сократи заголовок","model":"strong-model","effort":"high"}
+    gh=Mock();gh.head.return_value="a"*40;gh.source.return_value="def f():\n    return 1\n"
+    responses=Mock()
+    def response(start,end):
+        return SimpleNamespace(output_text=json.dumps({"summary":"change","edits":[{"path":p,"start_line":start,"end_line":end,"new":"    return 2"}],"test":"def test_example():\n    assert True\n","limitations":""}))
+    responses.create.side_effect=[SimpleNamespace(output_text=json.dumps({"files":[p]})),response(99,99),response(2,2)]
+    out=run(job,tmp_path,gh,lambda:SimpleNamespace(responses=responses))
+    assert out["files"][p]=="def f():\n    return 2\n"
+    assert "Попыток подготовки: 2" in out["message"]
+    assert "допустимые строки 1–2" in responses.create.call_args.kwargs["input"]
+    assert "0002 |     return 1" in responses.create.call_args.kwargs["input"]
+    gh.publish.assert_not_called()
+
+def test_syntax_error_is_repairable():
+    p="ops_agent/manager.py"
+    from ops_agent.developer_worker import PatchError
+    with pytest.raises(PatchError,match="manager.py"):
+        build_proposal({"id":9,"selected_model":"test"},"b"*40,{p:"x = 1\n"},
+            {"summary":"test","edits":[{"path":p,"start_line":1,"end_line":1,"new":"if:"}],
+             "test":"def test_sanity():\n    assert True\n","limitations":""})
