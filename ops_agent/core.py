@@ -35,6 +35,7 @@ from .shift_checklist import ShiftChecklist
 from .iiko_bridge import IikoDesk
 from .jackside import JacksideDesk
 from .jackclub.desk import ClubDesk
+from .owner_control import OwnerControl, permitted_chats
 
 log = logging.getLogger(__name__)
 
@@ -465,6 +466,7 @@ class OperationsAgent:
         self.iiko = IikoDesk(settings, store)
         self.jackside = JacksideDesk(settings, store)
         self.jackclub = ClubDesk(settings, store, dialogue_analyzer or self.analyzer)
+        self.owner_control = OwnerControl(settings, store)
         self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
         self.stock_v22 = StockDesk(settings, store, self.iiko, self.staff_v14)
         self.memory_v2 = MemoryDesk(settings, store)
@@ -559,6 +561,8 @@ class OperationsAgent:
                 if role in {"operations","strategy","staff","dealer"} and not self.store.conn.execute(
                         "SELECT 1 FROM processed_updates WHERE update_id=?", (update_id,)).fetchone():
                     self.memory_v2.observe(chat_id, role, message)
+                    if chat_id in permitted_chats(self.settings):
+                        self.multichat.record(message, role, update_id)
                 if self.jackclub.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return
                 if self.shift_checklist.handle(update_id, message, chat_id, sender_id, text):
@@ -636,7 +640,7 @@ class OperationsAgent:
                 return
             proposed_task = False
             if private_owner:
-                self._owner_command(update_id, text)
+                self._owner_command(update_id, text, message=message)
             elif finding and finding.actionable and finding.summary and (
                 not self.settings.multichat_enabled or self.store.conn.execute(
                     "SELECT COUNT(*) FROM work_items WHERE update_id=?", (update_id,)
@@ -805,7 +809,7 @@ class OperationsAgent:
                     int(question["item_id"]), second_question, reply_to=message_id,
                 )
 
-    def _owner_command(self, update_id: int, text: str) -> None:
+    def _owner_command(self, update_id: int, text: str, message: dict | None = None) -> None:
         text = self.composer.consume(self.settings.owner_user_id, text.strip()) or text
         text = OWNER_BUTTONS.get(text.strip(), text)
         parts = text.strip().split(maxsplit=2)
@@ -831,6 +835,8 @@ class OperationsAgent:
             answer = iiko_answer
         elif jackside_answer is not None:
             answer = jackside_answer
+        elif self.owner_control.accept(update_id, text, message):
+            return
         elif self.staff_v14.manager_command(owner_id, update_id, text):
             return
         elif command in {"/start", "/help", "/menu"}:
