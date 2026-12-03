@@ -125,3 +125,25 @@ def test_syntax_error_is_repairable():
         build_proposal({"id":9,"selected_model":"test"},"b"*40,{p:"x = 1\n"},
             {"summary":"test","edits":[{"path":p,"start_line":1,"end_line":1,"new":"if:"}],
              "test":"def test_sanity():\n    assert True\n","limitations":""})
+
+
+def test_api_timeout_retry_preserves_selected_model(monkeypatch):
+    from ops_agent.developer_worker import ask,PLAN
+    class APITimeoutError(Exception): pass
+    responses=Mock()
+    responses.create.side_effect=[APITimeoutError(),SimpleNamespace(output_text=json.dumps({"files":["ops_agent/manager.py"]}))]
+    monkeypatch.setattr("ops_agent.developer_worker.time.sleep",lambda n:None)
+    out=ask(SimpleNamespace(responses=responses),"strong-model","high","test",PLAN,"jack_dev_plan")
+    assert out["files"]==["ops_agent/manager.py"]
+    assert responses.create.call_count==2
+    assert all(c.kwargs["model"]=="strong-model" and c.kwargs["reasoning"]=={"effort":"high"} and c.kwargs["timeout"]==240 for c in responses.create.call_args_list)
+
+def test_quota_error_does_not_retry():
+    from ops_agent.developer_worker import ask,PLAN
+    class RateLimitError(Exception):
+        status_code=429
+        code="insufficient_quota"
+    responses=Mock();responses.create.side_effect=RateLimitError()
+    with pytest.raises(DevError,match="HTTP 429"):
+        ask(SimpleNamespace(responses=responses),"strong-model","high","test",PLAN,"jack_dev_plan")
+    assert responses.create.call_count==1
