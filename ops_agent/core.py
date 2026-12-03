@@ -555,9 +555,11 @@ class OperationsAgent:
                     return
                 if self.stock_v22.handle(update_id, message, chat_id, sender_id, text):
                     return
-                if self.staff_v14.handle(update_id, message, role, chat_id, sender_id, text):
+                if self.iiko.preference(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return
                 if self.files.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
+                    return
+                if self.staff_v14.handle(update_id, message, role, chat_id, sender_id, text):
                     return
                 if self.media_v1.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return

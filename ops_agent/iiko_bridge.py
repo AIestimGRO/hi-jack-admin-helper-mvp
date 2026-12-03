@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .ai import Finding
+from . import report_profiles
 from .iiko import MSK
 from .iiko_analytics import latest, open_readonly, report, stock_issues, load_audit_config
 
@@ -27,6 +28,7 @@ class IikoDesk:
         self.org = os.getenv("HJOPS_IIKO_ORGANIZATION", "")
         self.audit_path = os.getenv("HJOPS_IIKO_AUDIT_CONFIG", "/var/lib/hi-jack-ops-iiko-test/audit.json")
         self.target = None
+        report_profiles.schema(store.conn)
         if self.enabled:
             if not self.org:
                 raise ValueError("iiko organization required")
@@ -48,6 +50,29 @@ class IikoDesk:
                 maps[kind][key]=value
         return {**config,"stock_policy":maps}
 
+    def daily_report(self, db, today, config):
+        _,fields=report_profiles.current(self.store.conn)
+        if fields is not None: return report_profiles.render(db,self.org,today,fields,config)
+        return report(db,self.org,today,audit_config=config)
+
+    def preference(self, update, message, role, chat, sender, text, private_owner):
+        if not self.settings.sending_enabled or sender!=self.settings.owner_user_id: return False
+        if not private_owner and not (chat==self.target and role=="strategy"): return False
+        if message.get("forward_origin"): return False
+        mid=(message.get("reply_to_message") or {}).get("message_id")
+        anchored=bool(mid and self.store.conn.execute("SELECT 1 FROM outgoing WHERE target_chat_id=? AND sent_message_id=? AND (event_key LIKE 'iiko-report:%' OR (event_key LIKE 'owner-response:%' AND text LIKE 'JACK • iiko •%'))",(chat,mid)).fetchone())
+        self.store.conn.execute("SAVEPOINT report_preference")
+        try:
+            if not self.store.record_update(update):
+                self.store.conn.execute("ROLLBACK TO report_preference");self.store.conn.execute("RELEASE report_preference");return False
+            answer=report_profiles.change(self.store.conn,sender,text,anchored)
+            if answer is None:
+                self.store.conn.execute("ROLLBACK TO report_preference");self.store.conn.execute("RELEASE report_preference");return False
+            self.store.queue("owner-response:"+str(update),sender,answer)
+            self.store.conn.execute("RELEASE report_preference");return True
+        except Exception:
+            self.store.conn.execute("ROLLBACK TO report_preference");self.store.conn.execute("RELEASE report_preference");raise
+
     def command(self, text):
         word = text.strip().casefold()
         kind = COMMANDS.get(word) or PHRASES.get(word)
@@ -61,6 +86,7 @@ class IikoDesk:
             return "Интеграция iiko пока выключена."
         try:
             with open_readonly(self.path) as db:
+                if kind=="daily": return self.daily_report(db,datetime.now(MSK).date(),self.audit_config())
                 return report(db, self.org, datetime.now(MSK).date(), kind, self.audit_config(), query)
         except (OSError, sqlite3.Error, ValueError, KeyError):
             return "Данные iiko пока недоступны. Проверь журнал синхронизации."
@@ -79,7 +105,7 @@ class IikoDesk:
                 stock, stock_at, _ = latest(db, self.org, "stock")
                 config=self.audit_config()
                 if needs_report:
-                    text = report(db, self.org, local.date(), audit_config=config)
+                    text = self.daily_report(db,local.date(),config)
                     with self.store.conn:
                         self.store.queue(key, self.target, text)
                 if (not self.settings.management_enabled or not cat_at or not stock_at
