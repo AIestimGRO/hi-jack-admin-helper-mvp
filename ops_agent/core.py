@@ -475,6 +475,12 @@ class OperationsAgent:
         self.files = FileDesk(settings, store, dialogue_analyzer or self.analyzer)
         self.developer = DeveloperDesk(settings, store)
         self.shift_checklist = ShiftChecklist(settings, store, self.staff_v14, self.stock_v22)
+        if os.getenv("HJOPS_FOUNDATION_ENABLED")=="true":
+            from .foundation_runtime import install
+            from .memory_journal import install as install_memory
+            with self.store.conn:
+                install(self.store.conn)
+                install_memory(self.store.conn)
         leadership = load_private_profile(
             settings.leadership_profile_path, frozenset({"context"})
         )
@@ -822,7 +828,18 @@ class OperationsAgent:
         owner_id = self.settings.owner_user_id
         answer = "Неизвестная команда. /help"
         markup: dict | None = None
-        new_answer = self.media_v1.apply_voice(text, update_id, self.staff_v14)
+        new_answer = None
+        if os.getenv("HJOPS_FOUNDATION_ENABLED")=="true":
+            from .memory_journal import command as memory_command
+            new_answer=memory_command(self.settings,self.store,text)
+            if command=="/events":
+                from .foundation_runtime import status
+                new_answer=status(self.store.conn)
+        if command=="/api_budget":
+            from .api_budget import report
+            new_answer=report()
+        if new_answer is None:
+            new_answer = self.media_v1.apply_voice(text, update_id, self.staff_v14)
         if new_answer is None:
             new_answer = self.memory_v2.owner_command(text)
         if new_answer is None:
@@ -908,8 +925,8 @@ class OperationsAgent:
             answer = self.multichat.post_draft(text.partition(" ")[2], self.analyzer)
         elif command == "/learn":
             answer = self.multichat.learn(self.analyzer)
-        elif command in {"/learn_approve", "/learn_reject"}:
-            answer = self.multichat.review(int(parts[1]), command == "/learn_approve", owner_id) if len(parts) > 1 and parts[1].isdigit() else f"Формат: {command} ID"
+        elif command in {"/learn_approve", "/learn_reject", "/learn_replace"}:
+            answer = self.multichat.review(int(parts[1]), command != "/learn_reject", owner_id, replace=command=="/learn_replace") if len(parts) > 1 and parts[1].isdigit() else f"Формат: {command} ID"
         elif command in {"/board", "/tasks", "/task_proposals", "/assign", "/due", "/history", "/remember", "/knowledge"}:
             answer = self.manager.owner_command(command, parts, update_id) or "Неизвестная команда. /help"
             if command in {"/board", "/tasks"}:

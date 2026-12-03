@@ -171,7 +171,8 @@ class OpenAIAnalyzer:
             options["base_url"] = base_url
         if api_key:
             options["api_key"] = api_key
-        self.client = OpenAI(**options)
+        from .api_budget import wrap
+        self.client = wrap(OpenAI(**options))
         self.model = model
         self.context = ""
         self.leadership_context = ""

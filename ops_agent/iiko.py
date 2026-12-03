@@ -150,7 +150,8 @@ class IikoClient:
             if delay > 0:
                 self._sleep(delay)
         self._last_request = self._clock()
-        return self._transport(path, payload, token)
+        from .resilience import guarded
+        return guarded("iiko",lambda:self._transport(path,payload,token),blocked=lambda:IikoError(path,503,"circuit open"))
 
     def _authorize(self):
         if not self._token or self._clock() >= self._expires:

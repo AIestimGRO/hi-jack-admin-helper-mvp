@@ -81,6 +81,8 @@ def record_delivery_failure(store, row, error):
                              (oid,)).fetchone()
     attempts = (old[0] if old else 0) + 1
     terminal = error.code in {400, 403, 404} or attempts >= 5
+    if str(row["event_key"]).startswith("owner-cross-send:") and (error.category=="transport" or (type(error.code) is int and error.code>=500)):
+        terminal=True  # Ambiguous send: do not automatically duplicate owner-directed message.
     delay = max(error.retry_after, min(300, 10 * 2 ** (attempts - 1)))
     with store.conn:
         store.conn.execute("""INSERT INTO delivery_failures
@@ -106,6 +108,11 @@ class TelegramAPI:
         self._file_url = f"https://api.telegram.org/file/bot{token}/"
 
     def call(self, method: str, payload: dict) -> object:
+        from .resilience import guarded
+        service="telegram_poll" if method=="getUpdates" else "telegram_media" if method=="getFile" else "telegram_send"
+        return guarded(service,lambda:self._call(method,payload),blocked=lambda:TelegramError("Telegram circuit open",retry_after=120,category="circuit_open"))
+
+    def _call(self, method: str, payload: dict) -> object:
         request = Request(
             self._base_url + method,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -133,6 +140,10 @@ class TelegramAPI:
         return self.send_document(path.read_bytes(), 'JACK_CLUB_rating.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', chat_id, caption, markup)
 
     def send_document(self, data, name, mime, chat_id, caption, markup=None):
+        from .resilience import guarded
+        return guarded("telegram_send",lambda:self._send_document(data,name,mime,chat_id,caption,markup),blocked=lambda:TelegramError("Telegram circuit open",retry_after=120,category="circuit_open"))
+
+    def _send_document(self, data, name, mime, chat_id, caption, markup=None):
         import uuid
         if not isinstance(data,bytes) or not 0<len(data)<=MAX_FILE or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}\.[A-Za-z0-9]{2,5}',name) or not re.fullmatch(r'[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+',mime): raise ValueError('invalid document')
         boundary="hjclub"+uuid.uuid4().hex
@@ -417,6 +428,9 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
     if getattr(agent, 'jackside', None) is not None:
         pulse(store.conn,"poller","jackside_tick")
         agent.jackside.tick()
+    if os.getenv("HJOPS_FOUNDATION_ENABLED")=="true":
+        from .foundation_runtime import tick as foundation_tick
+        foundation_tick(agent)
     pulse(store.conn,"poller","deliver")
     deliver_pending(api, settings, store)
     pulse(store.conn,"poller","idle")

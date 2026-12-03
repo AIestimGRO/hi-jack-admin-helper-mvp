@@ -37,6 +37,10 @@ class JacksideClient:
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def get(self, path):
+        from .resilience import guarded
+        return guarded("jackside",lambda:self._get(path),blocked=lambda:JacksideError("circuit open"))
+
+    def _get(self, path):
         req = Request(BASE + path, headers={"Authorization": "Bearer " + self.token})
         try:
             with self.opener.open(req, timeout=10) as response:
