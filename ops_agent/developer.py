@@ -94,6 +94,53 @@ class DeveloperDesk:
         except (OSError,ValueError): return "Очередь разработки недоступна. Проверь отдельную службу разработчика."
         self.store.conn.execute("INSERT INTO dev_requests(id,kind) VALUES(?,?)",(update,kind))
         return f"Принял запрос разработки #{update}. Работаю отдельно, не останавливая клубный бот. /dev_status"
+    def approve_install(self,update,callback):
+        if not enabled() or not self.s.sending_enabled: return "Разработка выключена."
+        source=callback.get("from") or {};message=callback.get("message") or {};chat=message.get("chat") or {}
+        if source.get("id")!=self.s.owner_user_id or source.get("is_bot") or chat.get("id")!=self.s.owner_user_id or chat.get("type")!="private":
+            return "Нет полномочий."
+        found=re.fullmatch(r"dev:install:([1-9]\d{0,17}):([0-9a-f]{12}):([0-9a-f]{8})",callback.get("data",""))
+        if not found: return "Кнопка устарела."
+        n=int(found[1])
+        from .developer_lifecycle import location
+        try: state=load(location(self.root,"lifecycle",n))
+        except (OSError,ValueError): return "Нет проверенного релиза."
+        if state.get("status")!="ready" or state.get("head","")[:12]!=found[2] or state.get("base","")[:8]!=found[3]:
+            return "Версия изменилась. Дождись новой кнопки."
+        key=f"dev-life:{n}:ready:{state['head']}:{state['base']}:{state['run']}"
+        sent=self.store.conn.execute("SELECT sent_message_id,target_chat_id FROM outgoing WHERE event_key=?",(key,)).fetchone()
+        if not sent or not sent[0] or sent[0]!=message.get("message_id") or sent[1]!=self.s.owner_user_id:
+            return "Подтверди именно актуальную карточку релиза."
+        if self.store.conn.execute("SELECT 1 FROM dev_requests WHERE kind='install' AND id=?",(update,)).fetchone(): return "Уже принято."
+        # Same exact revision can be approved only once, even with repeated clicks.
+        approval=f"{n}:{state['head']}:{state['base']}:{state['run']}"
+        self.store.conn.execute("CREATE TABLE IF NOT EXISTS dev_install_approvals(revision TEXT PRIMARY KEY,update_id INTEGER NOT NULL)")
+        if not self.store.conn.execute("INSERT OR IGNORE INTO dev_install_approvals VALUES(?,?)",(approval,update)).rowcount: return "Эта версия уже согласована."
+        try: atomic(job_path(self.root,"requests",update),{"id":update,"kind":"install","proposal":n,"head":state["head"],"base":state["base"],"run":state["run"]})
+        except (OSError,ValueError):
+            self.store.conn.execute("DELETE FROM dev_install_approvals WHERE revision=?",(approval,))
+            return "Очередь установки недоступна."
+        self.store.conn.execute("INSERT INTO dev_requests(id,kind) VALUES(?,'install')",(update,))
+        return f"Подтверждена установка PR #{state['pr']}, версия {state['head'][:12]}. Повторно проверю GitHub и запрошу установку."
+    def notify_lifecycle(self):
+        from .developer_lifecycle import location
+        from .filedesk import enqueue
+        for row in self.store.conn.execute("SELECT id FROM dev_requests WHERE kind='proposal' ORDER BY id DESC LIMIT 50").fetchall():
+            n=row[0]
+            try: state=load(location(self.root,"lifecycle",n))
+            except (OSError,ValueError): continue
+            status=state.get("status")
+            if status not in {"checking","ready","repairing","blocked","merging","installing","installed","install_failed","failed"}: continue
+            head=state.get("head","");base=state.get("base","");run=state.get("run")
+            if not re.fullmatch("[0-9a-f]{40}",head) or not re.fullmatch("[0-9a-f]{40}",base): continue
+            key=f"dev-life:{n}:{status}:{head}:{base}:{run}"
+            if self.store.conn.execute("SELECT 1 FROM outgoing WHERE event_key=?",(key,)).fetchone(): continue
+            markup=None
+            if status=="ready" and type(run) is int:
+                markup={"inline_keyboard":[[{"text":"🚀 Установить обновление","callback_data":f"dev:install:{n}:{head[:12]}:{base[:8]}"}]]}
+            self.store.queue(key,self.s.owner_user_id,state["message"][:3500]+"\nhttps://github.com/AIestimGRO/hi-jack-admin-helper-mvp/pull/"+str(state["pr"]),markup=markup)
+            if status=="ready" and state.get("patch") and os.getenv("HJOPS_FILES_ENABLED")=="true":
+                enqueue(self.store,f"dev-repair:{n}:{head}",self.s.owner_user_id,f"JACK_DEV_{n}_{head[:8]}.txt",state["patch"].encode(),"Обновлённый патч после исправления CI. Проверь перед установкой.")
     def tick(self):
         if not enabled() or not self.s.sending_enabled: return
         from .filedesk import enqueue
@@ -111,3 +158,4 @@ class DeveloperDesk:
                 if isinstance(report,str) and report and os.getenv("HJOPS_FILES_ENABLED")=="true":
                     enqueue(self.store,f"dev-models:{n}",self.s.owner_user_id,f"JACK_MODELS_{n}.txt",report.encode(),"Полный список GPT-моделей, полученный от API.")
                 self.store.conn.execute("UPDATE dev_requests SET delivered=1 WHERE id=?",(n,))
+            self.notify_lifecycle()
