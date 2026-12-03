@@ -155,6 +155,10 @@ class StaffDesk:
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,chat_id));
         CREATE TABLE IF NOT EXISTS r14_arrivals(day TEXT,user_id INTEGER,clock TEXT,confirmed_at TEXT,PRIMARY KEY(day,user_id));
         CREATE TABLE IF NOT EXISTS r14_compact_notice(key TEXT PRIMARY KEY,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS r14_task_comments(item_id INTEGER PRIMARY KEY,revision INTEGER NOT NULL,body TEXT NOT NULL,
+            sender INTEGER NOT NULL,update_id INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS r14_assign_menus(item_id INTEGER,actor INTEGER,revision INTEGER NOT NULL,outgoing_id INTEGER NOT NULL,
+            PRIMARY KEY(item_id,actor));
         CREATE TABLE IF NOT EXISTS r14_attendance(
           day TEXT NOT NULL,user_id INTEGER NOT NULL,status TEXT NOT NULL,eta TEXT NOT NULL DEFAULT '',
           updated_at TEXT NOT NULL, PRIMARY KEY(day,user_id));
@@ -309,6 +313,11 @@ class StaffDesk:
                     if self.store.record_update(update):
                         self.queue(f"attendance:clock:{update}",chat,"Во сколько пришёл? Ответь «Да, в ЧЧ:ММ».",reply=message["message_id"])
                     return True
+        if reply and not q:
+            original=self.db.execute("SELECT event_key FROM outgoing WHERE target_chat_id=? AND sent_message_id=? ORDER BY id DESC LIMIT 1",(chat,reply)).fetchone()
+            original_text=str((message.get("reply_to_message") or {}).get("text",""))[:300]
+            if not ((original and str(original[0]).startswith(("r14:attendance:","opening-check:"))) or re.search(r"на смене|на месте|приш[её]л|в клубе",original_text,re.I)):
+                return False
         if not re.fullmatch(r"(?:я\s+)?(?:уже\s+)?(?:тут|здесь)[.! ]*",value,re.I) or self.attendance(now).get(sender,("",""))[0]=="present":
             return False
         if self.store.record_update(update) and not q:
@@ -496,6 +505,9 @@ class StaffDesk:
             if row["report"]: text += "\nОтчёт: "+esc(row["report"][:1000])
             if row["issue"]: text += "\nПроблема: "+esc(row["issue"][:350])
             if row["request_due"]: text += "\nЗапрос срока: "+esc(row["request_due"][:200])
+        if compact():
+            comment=self.db.execute("SELECT body FROM r14_task_comments WHERE item_id=? AND revision=?",(n,row["revision"])).fetchone()
+            if comment: text+="\nКомментарий: "+esc(comment[0][:350])
         if compact() and not private:
             pending=self.db.execute("SELECT action FROM r14_card_inputs WHERE item_id=? AND revision=? AND created_at>=datetime('now','-30 minutes') ORDER BY created_at DESC LIMIT 1",(n,row["revision"])).fetchone()
             if pending:
@@ -744,7 +756,9 @@ class StaffDesk:
             self.queue(f"personal:{update}",actor,self.board(rows,"Предложения на проверку (не поручения)"),
                 {"inline_keyboard":[[_button(f"Открыть #{r['id']}",f"r14:open:{r['id']}")] for r in rows[:16]]},raw=True)
             return True
-        if cmd=="/team_add" and actor==self.s.owner_user_id and compact():
+        if cmd=="/team_list" and actor in managers(self.s) and compact():
+            answer="Сотрудники:\n"+"\n".join(f"{self.name(u)} — {u}" for u in self.team().values())
+        elif cmd=="/team_add" and actor==self.s.owner_user_id and compact():
             args=tail.split(maxsplit=1)
             if len(args)!=2 or not args[0].isdecimal() or not 0<int(args[0])<2**53 or int(args[0]) in managers(self.s) or int(args[0]) in self.team().values() or len(self.team())>=12:
                 answer="Формат: /team_add TELEGRAM_ID Имя. Только новый сотрудник, максимум 12."
@@ -870,6 +884,22 @@ class StaffDesk:
                     if row and row["revision"]==entry["revision"]: self.request(row,sender,entry["action"],text,file_id,update,chat)
                     self.refresh()
                 return True
+        if compact() and not private and reply.get("message_id") and not text.startswith("/") and text.strip():
+            # A normal reply to the task's own card or original instruction is a note,
+            # never an inferred completion or problem. Require one exact open task.
+            mid=reply["message_id"]
+            found=[]
+            for row in self.task_rows(sender):
+                if row["reported_at"] or not self.visible(row,chat): continue
+                anchor=self.db.execute("SELECT o.sent_message_id FROM r14_render r JOIN outgoing o ON o.id=r.base_id WHERE r.kind='card' AND r.chat_id=? AND r.item_id=?",(chat,row["id"])).fetchone()
+                if row["source_message_id"]==mid or (anchor and anchor[0]==mid): found.append(row)
+            if len(found)==1 and not (pending and pending["sent_message_id"]==mid):
+                if self.store.record_update(update):
+                    row=found[0];value=clean(text,500)
+                    self.db.execute("INSERT OR REPLACE INTO r14_task_comments VALUES(?,?,?,?,?)",(row["id"],row["revision"],value,sender,update))
+                    self.manager._history(row["id"],"r14_comment",sender,value)
+                    self.refresh()
+                return True
         if pending and (private or (pending["sent_message_id"] and reply.get("message_id")==pending["sent_message_id"])) and not text.startswith("/"):
             if self.store.record_update(update):
                 self.db.execute("DELETE FROM r14_inputs WHERE user_id=? AND chat_id=?",(sender,chat))
@@ -965,7 +995,8 @@ class StaffDesk:
             self.queue(f"personal:card:{update}",actor,card,markup,raw=True)
         elif compact() and action=="choose" and ismanager and row["status"] in {"pending","approved"} and not row["reported_at"]:
             if actor==self.s.owner_user_id or ready(self.db,actor):
-                self.queue(f"personal:choose:{update}",actor,f"Выбери исполнителя задачи #{n}:",{"inline_keyboard":self.roster_buttons(n)})
+                oid=self.queue(f"personal:choose:{update}",actor,f"Выбери исполнителя задачи #{n}:",{"inline_keyboard":self.roster_buttons(n)})
+                if oid: self.db.execute("INSERT OR REPLACE INTO r14_assign_menus VALUES(?,?,?,?)",(n,actor,row["revision"],oid))
             return True
         elif compact() and action=="take" and row["status"]=="approved" and not row["user_id"] and self.shift_mode(n)=="claim" and self.role(actor):
             if self.attendance().get(actor,("",""))[0]=="present":
@@ -975,6 +1006,10 @@ class StaffDesk:
         elif action in {"artem","ilya","approve","reject","close","return","approve_due","reject_due","pick","shift","claimshift"}:
             if not ismanager: return True
             if compact() and action in {"pick","shift","claimshift"} and row["status"] in {"pending","approved"} and not row["reported_at"]:
+                if row["user_id"]:
+                    menu=self.db.execute("SELECT m.revision,o.sent_message_id FROM r14_assign_menus m JOIN outgoing o ON o.id=m.outgoing_id WHERE m.item_id=? AND m.actor=?",(n,actor)).fetchone()
+                    if not private or not menu or menu[0]!=row["revision"] or menu[1]!=(callback.get("message") or {}).get("message_id"): return True
+                    self.db.execute("DELETE FROM r14_assign_menus WHERE item_id=? AND actor=?",(n,actor))
                 if action=="pick":
                     uid=int(match.group(3),16) if match.group(3) else 0
                     if uid in self.team().values(): self.assign(n,uid,actor)
@@ -1048,9 +1083,11 @@ class StaffDesk:
             source,_=self.origin(row)
             author=self.author(row)
             if not u:
-                if self.shift_mode(n)=="claim":
-                    for uid in present & set(self.team().values()):
-                        if ready(self.db,uid): add(uid,f"claim:{n}:{rev}:{uid}:{day}",f"#{n} — свободная задача смены: {summary}")
+                mode=self.shift_mode(n)
+                candidates=(present if mode=="claim" else set(self.team().values()) if mode=="auto" else set()) & set(self.team().values())
+                for uid in candidates:
+                    if ready(self.db,uid):
+                        add(uid,f"{mode}:{n}:{rev}:{uid}:{day}",f"#{n} — "+("свободная задача смены: " if mode=="claim" else "ожидает подтверждения явки: ")+summary)
                 continue
             private_ready=ready(self.db,u)
             if private_ready:
