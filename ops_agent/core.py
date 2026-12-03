@@ -420,7 +420,7 @@ class Store:
         ]
         items = self.conn.execute(
             "SELECT id,source_type,summary,priority,status FROM work_items "
-            "WHERE status IN ('pending','approved') "
+            "WHERE status='approved' "
             "ORDER BY (priority='high') DESC,id DESC LIMIT 10"
         ).fetchall()
         for item in items:
@@ -834,7 +834,8 @@ class OperationsAgent:
                 "/people, /person_set, /memory_find — память и люди\n"
                 "/media_status, /media_on, /media_chat — медиа (явное включение)\n"
                 "/checklist_template, /checklist_set, /checklist_status — чек-лист смены\n"
-                "/board — задачи с исполнителями и сроками\n"
+                "/board — утверждённые задачи с исполнителями и сроками\n"
+                "/task_proposals — отдельно неподтверждённые предложения\n"
                 "/assign ID имя, /due ID ISO — ответственный и срок\n"
                 "/history ID — история поручения\n"
                 "/remember КЛЮЧ текст, /knowledge — память клуба\n"
@@ -879,7 +880,7 @@ class OperationsAgent:
             answer = self.multichat.learn(self.analyzer)
         elif command in {"/learn_approve", "/learn_reject"}:
             answer = self.multichat.review(int(parts[1]), command == "/learn_approve", owner_id) if len(parts) > 1 and parts[1].isdigit() else f"Формат: {command} ID"
-        elif command in {"/board", "/tasks", "/assign", "/due", "/history", "/remember", "/knowledge"}:
+        elif command in {"/board", "/tasks", "/task_proposals", "/assign", "/due", "/history", "/remember", "/knowledge"}:
             answer = self.manager.owner_command(command, parts, update_id) or "Неизвестная команда. /help"
             if command in {"/board", "/tasks"}:
                 markup = board_markup(self.store)

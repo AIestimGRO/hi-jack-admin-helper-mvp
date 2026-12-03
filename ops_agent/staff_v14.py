@@ -462,8 +462,12 @@ class StaffDesk:
                         self.render("card",chat,n,RETIRED_CARD,None)
 
     def list_private(self,user,update):
-        rows=self.task_rows(None if user in managers(self.s) else user, user in managers(self.s))
-        self.queue(f"personal:{update}",user,self.board(rows,"Мои задачи" if user not in managers(self.s) else "Управление задачами"),
+        rows=self.task_rows(None if user in managers(self.s) else user, False)
+        text=self.board(rows,"Мои задачи" if user not in managers(self.s) else "Утверждённые задачи")
+        if user in managers(self.s):
+            count=len(self.task_rows(None,True))-len(rows)
+            if count: text+=f"\nПредложения: {count} — /task_proposals"
+        self.queue(f"personal:{update}",user,text,
             {"inline_keyboard":[[_button(f"Открыть #{r['id']}",f"r14:open:{r['id']}")] for r in rows[:16]]},raw=True)
 
     def report(self,row,sender,text,photo,update,chat):
@@ -606,6 +610,13 @@ class StaffDesk:
         if not self.active(): return False
         if cmd in {"/r14_tasks","/mytasks"} or (actor!=self.s.owner_user_id and cmd in {"/start","/tasks","/board"}):
             self.list_private(actor,update);return True
+        if cmd=="/task_proposals":
+            if actor==self.s.owner_user_id: return False
+            if actor not in managers(self.s): return False
+            rows=[r for r in self.task_rows(None,True) if r["status"]=="pending"]
+            self.queue(f"personal:{update}",actor,self.board(rows,"Предложения на проверку (не поручения)"),
+                {"inline_keyboard":[[_button(f"Открыть #{r['id']}",f"r14:open:{r['id']}")] for r in rows[:16]]},raw=True)
+            return True
         if cmd=="/onshift": answer=self.shift_text()
         elif cmd=="/newtask" or re.match(r"^(?:джек[, ]+)?поставь задачу\s",text,re.I):
             if cmd=="/newtask":

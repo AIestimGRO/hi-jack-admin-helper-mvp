@@ -79,7 +79,8 @@ class ManagerTest(unittest.TestCase):
         row = store.conn.execute("SELECT * FROM task_details WHERE item_id=1").fetchone()
         self.assertEqual(row["assignee"], "Артём")
         self.assertIsNotNone(row["due_at_utc"])
-        self.assertIn("Артём", agent.manager.board())
+        self.assertIn("Артём", agent.manager.board(proposals=True))
+        self.assertNotIn("Подготовить стол",agent.manager.board())
         self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM task_history").fetchone()[0], 1)
 
     def test_cannot_infer_invalid_or_extreme_dates(self) -> None:
@@ -135,7 +136,7 @@ class ManagerTest(unittest.TestCase):
         agent.process(update(2, 101, 101, "/assign 1 Илья", private=True))
         tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
         agent.process(update(3, 101, 101, "/due 1 " + tomorrow.isoformat(timespec="minutes"), private=True))
-        self.assertIn("Илья", agent.manager.board())
+        self.assertIn("Илья", agent.manager.board(proposals=True))
         self.assertEqual(store.conn.execute(
             "SELECT COUNT(*) FROM task_history WHERE item_id=1"
         ).fetchone()[0], 3)
@@ -299,3 +300,17 @@ class ManagerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+def test_only_confirmed_tasks_in_daily_board(tmp_path):
+    settings=Settings(owner_user_id=101,operations_chat_ids=frozenset({-1001}),database_path=tmp_path/"ops.sqlite",sending_enabled=True,management_enabled=True)
+    store=Store(settings.database_path)
+    manager=Manager(settings,store)
+    for i,summary in [(1,"Проверить поставку воды"),(2,"Непонятное обсуждение")]:
+        finding=Finding(True,summary)
+        n=store.create_item(update_id=i,chat_id=-1001,message_id=i,source_type="operations",text=summary,finding=finding)
+        manager.capture(n,finding,summary)
+    assert store.review(1,"pending","approved",101)
+    board=manager.board()
+    assert "Проверить поставку воды" in board and "Непонятное обсуждение" not in board
+    assert "Непонятное обсуждение" in manager.board(proposals=True)
+    assert store.get_item(2)["status"]=="pending"

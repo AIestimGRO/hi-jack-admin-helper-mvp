@@ -153,24 +153,28 @@ class Manager:
             )
             self._history(item_id, "completion_claim", sender_id, answer)
 
-    def board(self) -> str:
+    def board(self, *, proposals=False) -> str:
+        status = "pending" if proposals else "approved"
         rows = self.store.conn.execute(
             "SELECT w.id,w.status,w.priority,w.summary,d.assignee,d.due_at_utc,d.reported_at "
             "FROM work_items w LEFT JOIN task_details d ON d.item_id=w.id "
-            "WHERE w.status IN ('pending','approved') "
+            "WHERE w.status=? "
             "ORDER BY (w.priority='high') DESC,"
-            "(d.due_at_utc IS NULL),d.due_at_utc,w.id DESC LIMIT 20"
+            "(d.due_at_utc IS NULL),d.due_at_utc,w.id DESC LIMIT 10", (status,)
         ).fetchall()
-        lines = ["Hi, Jack Ops — контроль задач"]
+        total=self.store.conn.execute("SELECT COUNT(*) FROM work_items WHERE status=?",(status,)).fetchone()[0]
+        lines = ["Предложения на проверку (не поручения)" if proposals else "Hi, Jack Ops — задачи в работе"]
         for row in rows:
-            reported = " | сотрудник сообщил о выполнении" if row["reported_at"] else ""
+            reported = " · отчёт на проверке" if row["reported_at"] else ""
             lines.append(
-                f"#{row['id']} [{row['status']}; {row['priority']}] "
-                f"{row['summary']}\n  ↳ {row['assignee'] or 'кто отвечает — неизвестно'}; "
-                f"до {_show_date(row['due_at_utc'])}{reported}"
+                f"#{row['id']} {row['summary'][:170]}\n"
+                f"  {row['assignee'] or 'Назначить ответственного'} · {_show_date(row['due_at_utc'])}{reported}"
             )
-        if not rows:
-            lines.append("Открытых задач нет.")
+        if not rows: lines.append("Нет предложений." if proposals else "Открытых утверждённых задач нет.")
+        if total>len(rows): lines.append(f"Показано {len(rows)} из {total}.")
+        if not proposals:
+            pending=self.store.conn.execute("SELECT COUNT(*) FROM work_items WHERE status='pending'").fetchone()[0]
+            if pending: lines.append(f"Предложения на проверку: {pending} — /task_proposals")
         return "\n".join(lines)[:3800]
 
     def knowledge_text(self, key: str | None = None) -> str:
@@ -190,8 +194,8 @@ class Manager:
         return "\n".join(f"{r['key']}: {r['value']}" for r in rows)[:2000]
 
     def owner_command(self, command: str, parts: list[str], update_id: int) -> str | None:
-        if command in {"/board", "/tasks"}:
-            return self.board()
+        if command in {"/board", "/tasks", "/task_proposals"}:
+            return self.board(proposals=command=="/task_proposals")
         if command == "/knowledge":
             return self.knowledge_text(parts[1] if len(parts) > 1 else None)
         if command == "/remember":

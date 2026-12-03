@@ -57,3 +57,18 @@ class DeskTests(unittest.TestCase):
         with patch("ops_agent.jackclub.desk.clients",return_value=(read,None)):
             self.assertEqual(desk.begin_rating(125,start,end,456),1)
         desk.create.assert_not_called();desk.ask_tables.assert_not_called()
+
+    def test_existing_rating_status_is_returned(self):
+        import sqlite3,json
+        from unittest.mock import patch
+        from ops_agent.jackclub.desk import ClubDesk
+        db=sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE jc_jobs(id INTEGER,kind TEXT,state TEXT,payload TEXT)")
+        start=datetime(2026,12,2,16,tzinfo=MSK)
+        db.execute("INSERT INTO jc_jobs VALUES(2,'rating','tables',?)",(json.dumps({"tid":125,"start":start.isoformat(),"title":"HONOR & MORE!"}),))
+        desk=ClubDesk.__new__(ClubDesk);desk.db=db
+        with patch("ops_agent.jackclub.desk.clients",side_effect=AssertionError("no second API call")):
+            out=desk.request_rating("/jc_rating 125",456)
+        self.assertIn("задача #2",out)
+        self.assertIn("Ожидаю",out)
+        self.assertIn("/jc_repost 125",out)

@@ -489,10 +489,10 @@ def main() -> None:
     }
     analyzer = OpenAIAnalyzer(**ai_kwargs) if settings.ai_enabled else RuleAnalyzer()
     strategy_analyzer = (
-        OpenAIAnalyzer(**ai_kwargs)
+        OpenAIAnalyzer(**{**ai_kwargs,"model":os.getenv("HJOPS_STRATEGY_MODEL") or settings.model})
         if settings.ai_enabled and settings.strategy_ai_enabled else RuleAnalyzer()
     )
-    dialogue_analyzer = (OpenAIAnalyzer(**ai_kwargs)
+    dialogue_analyzer = (OpenAIAnalyzer(**{**ai_kwargs,"model":os.getenv("HJOPS_DIALOGUE_MODEL") or settings.model})
                          if settings.dialogue_enabled else None)
     agent = OperationsAgent(settings, store, analyzer=analyzer,
                             strategy_analyzer=strategy_analyzer,

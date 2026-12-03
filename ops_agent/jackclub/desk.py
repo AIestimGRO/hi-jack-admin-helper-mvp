@@ -334,12 +334,57 @@ class ClubDesk:
             if not isinstance(attribute,str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,80}",attribute): attribute="-"
             log.warning("JACK CLUB workflow failed: %s job=%s action=%s attribute=%s trace=%s",type(exc).__name__,i,action,attribute,location)
             self.queue(f"error:{update}",target,f"Не удалось выполнить операцию по задаче #{i}: {type(exc).__name__}. Повтори действие, если кнопка ещё актуальна. Рабочая запись отключена.")
+    def rating_status(self,i):
+        kind,state,p=self.get(i)
+        labels={"tables":"Ожидаю подтверждения количества столов и закрытия счетов в STAFF. Если карточка удалена — /jc_repost "+str(p["tid"]),
+                "artem":"Excel подготовлен, ожидаю предварительного согласования.",
+                "owner":"Предварительное согласование получено, ожидаю окончательного утверждения владельцем.",
+                "blocked":"Расчёт подготовлен, есть вопросы к исходным данным. Проверь Excel в личном чате.",
+                "rejected":"Расчёт требует исправлений.",
+                "approved_read_only":"Рейтинг утверждён, рабочая запись пока отключена.",
+                "approved_pending":"Рейтинг утверждён, ожидаю завершения операции.",
+                "verified":"Результат сверён.","published":"Операция выполнена, требуется сверка."}
+        return f"{p['title']} #{p['tid']} · задача #{i}\n"+labels.get(state,state)
+
+    def request_rating(self,text,sender):
+        parts=text.strip().split()
+        cmd=parts[0].split("@",1)[0].casefold() if parts else ""
+        if cmd=="/jc_rating" and len(parts)==4:
+            i=self.begin_rating(int(parts[1]),datetime.fromisoformat(parts[2]),datetime.fromisoformat(parts[3]),sender)
+            return self.rating_status(i)
+        if cmd=="/jc_rating" and len(parts) not in (1,2):
+            return "Формат: /jc_rating ID [начало ISO конец ISO] или «Джек, посчитай рейтинг за вчера»."
+        if cmd=="/jc_rating" and len(parts)==2 and not parts[1].isdigit():
+            return "Укажи ID турнира или напиши «Джек, посчитай рейтинг за вчера»."
+        yesterday=datetime.now(MSK).date()-timedelta(days=1)
+        tid=int(parts[1]) if cmd=="/jc_rating" and len(parts)==2 else None
+        jobs=self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC").fetchall()
+        matches={}
+        for job in jobs:
+            p=json.loads(job[2])
+            if (tid is not None and p["tid"]==tid) or (tid is None and datetime.fromisoformat(p["start"]).astimezone(MSK).date()==yesterday):
+                matches.setdefault(p["tid"],job[0])
+        if tid is not None and tid in matches: return self.rating_status(matches[tid])
+        read,_=clients()
+        tournaments=[t for t in history(read) if (t["id"]==tid if tid is not None else t["started_at"].date()==yesterday) and t["status"]=="INACTIVE"]
+        if not tournaments:
+            return "Завершённый турнир не найден."
+        if len(tournaments)>1:
+            return "Найдено несколько турниров. Выбери:\n"+"\n".join(f"{t['title']} — /jc_rating {t['id']}" for t in tournaments)
+        t=tournaments[0]
+        if t["id"] in matches: return self.rating_status(matches[t["id"]])
+        start=t["started_at"].replace(hour=16,minute=0,second=0,microsecond=0)
+        end=start+timedelta(hours=12)
+        i=self.begin_rating(t["id"],start,end,sender)
+        return self.rating_status(i)
+
     def handle(self,update,message,role,chat,sender,text,private_owner):
         if not self.cfg or not self.s.sending_enabled or message.get("sender_chat"): return False
         private_artem=chat==sender and sender in self.reviewers and (message.get("chat") or {}).get("type")=="private"
         schedule=(chat==self.express and sender in self.approvers and (APPROVED.search(text) or text.startswith("/jc_schedule")))
         final_source=chat==self.express and sender in self.approvers and text.casefold().startswith(("джек, расписание:","/jc_source"))
-        rating_cmd=(private_owner or private_artem or (chat==self.staff and sender in self.reviewers)) and text.startswith("/jc_rating ")
+        rating_words=re.fullmatch(r"(?:джек[, !:]+)?(?:(?:посчитай|рассчитай|покажи|проверь|что с)\s+)?рейтинг(?:ом)?\s+за\s+вчера[.!? ]*",text.strip(),re.I)
+        rating_cmd=(private_owner or private_artem or (chat==self.staff and sender in self.reviewers)) and (bool(re.match(r"^/jc_rating(?:@\w+)?(?:\s|$)",text.strip(),re.I)) or bool(rating_words))
         owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"],["/jc_repost"])
         if not any((schedule,final_source,rating_cmd,owner_cmd)): return False
         if not self.store.record_update(update): return True
@@ -354,8 +399,8 @@ class ClubDesk:
                 src=p["source"];src["text"]=re.sub(r"^(?:джек,\s*расписание:|/jc_source)\s*","",src["text"],flags=re.I)
                 i=self.create("schedule","source",p,sender);self.prepare_schedule(i,p,sender)
             elif rating_cmd:
-                _,tid,a,z=text.split()
-                self.begin_rating(int(tid),datetime.fromisoformat(a),datetime.fromisoformat(z),sender)
+                out=self.request_rating(text,sender)
+                self.queue(f"rating-status:{update}",chat,out)
             else:
                 cmd,_,query=text.partition(" ")
                 if cmd in ("/jc_rules","/jc_adjust"):
