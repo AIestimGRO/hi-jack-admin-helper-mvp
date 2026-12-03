@@ -71,7 +71,13 @@ def validate_code(s):
     try: ast.parse(s)
     except SyntaxError as e: raise DevError(f"Синтаксическая ошибка в кандидате, строка {e.lineno}.") from None
 def build_proposal(job,sha,sources,value):
-    if not isinstance(value,dict) or not isinstance(value.get("edits"),list) or not 1<=len(value["edits"])<=20: raise DevError("Нет конкретного патча либо он слишком большой.")
+    if not isinstance(value,dict) or not isinstance(value.get("edits"),list):
+        raise DevError("Модель вернула некорректную структуру патча.")
+    if not value["edits"]:
+        reason=" ".join(str(value.get("limitations") or value.get("summary") or "").split())[:500]
+        if SECRET.search(reason): reason=""
+        raise DevError("Модель не предложила изменений."+((" Причина по ответу модели: "+reason) if reason else "")+" Проверь область задачи")
+    if len(value["edits"])>20: raise DevError("Патч содержит более 20 замен; раздели задачу на части")
     changes=dict(sources)
     for edit in value["edits"]:
         path,old,new=edit["path"],edit["old"],edit["new"]
@@ -109,14 +115,35 @@ def ask(client,model,effort,question,schema,name):
         return json.loads(res.output_text)
     except DevError: raise
     except Exception as e: raise DevError("Запрос модели не выполнен: "+type(e).__name__+". Проверь /dev_models и настройки /dev_model.") from None
+def model_catalog(ids,selected):
+    groups={}
+    for mid in sorted(set(ids)):
+        if not mid.startswith("gpt-") and mid!="chat-latest": continue
+        match=re.match(r"gpt-(\d+)(?:\.(\d+))?",mid)
+        key=(int(match[1]),int(match[2] or 0)) if match else (0,0)
+        groups.setdefault(key,[]).append(mid)
+    lines=["Выбранная модель: "+(selected or "не задана"),
+           "Присутствует в списке API: "+("да" if selected in ids else "нет"),
+           "Всего GPT ID: "+str(sum(map(len,groups.values())))]
+    candidates=[mid for key in sorted(groups,reverse=True) for mid in groups[key]
+                if re.search(r"(?:astra|codex|pro)(?:-|$)",mid)]
+    lines+=["","Кандидаты для разработки (по названию ID; поддержку режима reasoning нужно проверить):",*(candidates or ["Нет специальных вариантов в списке."])]
+    for key in sorted(groups,reverse=True):
+        lines+=["",("GPT-"+str(key[0])+("."+str(key[1]) if key[1] else "")) if key[0] else "Другие GPT",*groups[key]]
+    report="\n".join(lines)
+    return report
+
 def run(job,root,github,client_factory=model_client):
     kind=job["kind"];n=job["id"]
     if kind=="models":
         client=client_factory()
-        try: ids=sorted({x.id for x in client.models.list().data if isinstance(x.id,str) and MODEL.fullmatch(x.id)})
+        try: ids=sorted({x.id for x in client.models.list() if isinstance(x.id,str) and MODEL.fullmatch(x.id)})
         except Exception as e: raise DevError("Провайдер не вернул список моделей: "+type(e).__name__) from None
-        model=os.getenv("HJDEV_AI_MODEL","")
-        return {"id":n,"status":"done","message":"Модель по умолчанию: "+model+"\nДоступные ID (до 45):\n"+"\n".join(ids[:45])+"\nВыбор: /dev_model ID [high]"}
+        model=job.get("model") or os.getenv("HJDEV_AI_MODEL","")
+        report=model_catalog(ids,model)
+        if len(report)<=3500:
+            return {"id":n,"status":"done","message":report+"\nВыбор: /dev_model ID [high]"}
+        return {"id":n,"status":"done","message":"\n".join(report.splitlines()[:3])+"\nПолный список — в приложенном файле. Выбор: /dev_model ID [high]","report":report}
     if kind=="publish":
         prior=load(job_path(root,"results",int(job["request"])))
         if prior.get("status")!="ready" or prior.get("id")!=int(job["request"]): raise DevError("Нет готового проекта.")
@@ -124,6 +151,8 @@ def run(job,root,github,client_factory=model_client):
         return {"id":n,"status":"done","message":f"Черновик PR создан: {url}\nКоммит {sha[:12]}. CI проверит кандидат. Слияние и установка не выполнялись."}
     if kind!="proposal": raise DevError("Неизвестный тип запроса.")
     if SECRET.search(job["request"]): raise DevError("Удали секреты из запроса.")
+    if re.search(r"(?<!\w)/dev(?:_models|_model|_status|_publish)?(?!\w)|\bdeveloper(?:_worker)?\.py\b",job["request"],re.I):
+        raise DevError("Запрос касается защищённого модуля разработчика. Он не может изменять свой механизм доступа и публикации. Выбери рабочий модуль клуба: отчёты, документы, диалоги или задачи")
     model=job.get("model") or os.getenv("HJDEV_AI_MODEL","")
     effort=job.get("effort") or os.getenv("HJDEV_AI_EFFORT","")
     if not MODEL.fullmatch(model) or effort not in ("","low","medium","high","xhigh"): raise DevError("Выбери корректную модель разработки.")

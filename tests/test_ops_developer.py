@@ -70,3 +70,22 @@ def test_only_explicit_owner_private_text_can_request_code(tmp_path,monkeypatch)
     q=load(job_path(agent.developer.root,"requests",18))
     assert q["request"]=="сократить заголовок отчёта."
     assert len(list((agent.developer.root/"requests").iterdir()))==1
+
+def test_model_catalog_contains_all_gpt_ids_and_selected():
+    from ops_agent.developer_worker import model_catalog
+    ids=["gpt-4o-"+str(i) for i in range(60)]+["gpt-6.2-astra","gpt-5.3-codex","other-model"]
+    result=model_catalog(ids,"gpt-6.2-astra")
+    assert "Присутствует в списке API: да" in result
+    assert "Всего GPT ID: 62" in result
+    assert all(mid in result for mid in ids[:-1])
+    assert "other-model" not in result
+    assert result.index("GPT-6.2")<result.index("GPT-5.3")
+
+def test_empty_patch_reason_and_protected_request(tmp_path):
+    p="ops_agent/report_profiles.py"
+    with pytest.raises(DevError,match="Модуль недоступен"):
+        build_proposal({"id":5,"selected_model":"test"},"a"*40,{p:"pass\n"},{"edits":[],"limitations":"Модуль недоступен"})
+    gh=Mock();factory=Mock()
+    with pytest.raises(DevError,match="защищённого модуля"):
+        run({"kind":"proposal","id":9,"request":"Измени команду /dev_models"},tmp_path,gh,factory)
+    factory.assert_not_called()

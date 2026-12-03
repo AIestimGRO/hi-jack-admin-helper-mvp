@@ -107,4 +107,7 @@ class DeveloperDesk:
                 patch=result.get("patch")
                 if isinstance(patch,str) and patch and os.getenv("HJOPS_FILES_ENABLED")=="true":
                     enqueue(self.store,f"dev:{n}",self.s.owner_user_id,f"JACK_DEV_{n}.txt",patch.encode(),"Проект изменений — код не запускался и не установлен.")
+                report=result.get("report")
+                if isinstance(report,str) and report and os.getenv("HJOPS_FILES_ENABLED")=="true":
+                    enqueue(self.store,f"dev-models:{n}",self.s.owner_user_id,f"JACK_MODELS_{n}.txt",report.encode(),"Полный список GPT-моделей, полученный от API.")
                 self.store.conn.execute("UPDATE dev_requests SET delivered=1 WHERE id=?",(n,))
