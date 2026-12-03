@@ -105,6 +105,8 @@ class DeveloperDesk:
         from .developer_lifecycle import location
         try: state=load(location(self.root,"lifecycle",n))
         except (OSError,ValueError): return "Нет проверенного релиза."
+        if state.get("id")!=n or not self.store.conn.execute("SELECT 1 FROM dev_requests WHERE id=? AND kind='proposal'",(n,)).fetchone():
+            return "Проект не принадлежит зарегистрированному запросу."
         if state.get("status")!="ready" or state.get("head","")[:12]!=found[2] or state.get("base","")[:8]!=found[3]:
             return "Версия изменилась. Дождись новой кнопки."
         key=f"dev-life:{n}:ready:{state['head']}:{state['base']}:{state['run']}"

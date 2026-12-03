@@ -131,16 +131,24 @@ def install(job):
         raise InstallError("Неожиданный origin.")
     if git("status","--porcelain","--untracked-files=no"): raise InstallError("В рабочей копии есть локальные изменения.")
     previous=git("rev-parse","HEAD")
-    if previous==job["merged"]: return "Эта версия уже установлена."
+    if previous==job["merged"]:
+        # Recover an interrupted installation only if the bot is actually alive.
+        if healthy(time.time()-300): return "Эта версия уже установлена, рабочий цикл Telegram подтверждён."
+        validate_diff(job)
+        system("stop",SERVICE)
+        git("reset","--hard",job["base"])
+        since=time.time();system("start",SERVICE)
+        ok=healthy(since)
+        raise InstallError("Незавершённая установка отменена. "+("Предыдущий код восстановлен." if ok else "Нужна ручная проверка отката."))
     if previous!=job["base"]: raise InstallError("Рабочая версия не совпадает с утверждённой базой. Нужна ручная сверка.")
     git("fetch","--no-tags",ORIGIN,"refs/heads/"+BASE)
     if git("rev-parse","FETCH_HEAD")!=job["merged"]: raise InstallError("Базовая ветка сдвинулась после слияния.")
     validate_diff(job)
-    stopped=False;changed=False
+    stopped=False
     try:
-        system("stop",SERVICE);stopped=True
+        stopped=True;system("stop",SERVICE)
         saved=backup()
-        git("merge","--ff-only",job["merged"]);changed=True
+        git("merge","--ff-only",job["merged"])
         since=time.time();system("start",SERVICE)
         if not healthy(since): raise InstallError("Новый процесс не подтвердил успешный цикл Telegram.")
     except Exception as exc:

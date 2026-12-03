@@ -1,0 +1,135 @@
+"""Lifecycle tests use synthetic GitHub responses and a fake service, no network."""
+import importlib.util
+from pathlib import Path
+from unittest.mock import Mock,patch
+import pytest
+from ops_agent.core import Settings,Store,OperationsAgent
+from ops_agent.developer import atomic,load,job_path
+from ops_agent.developer_lifecycle import (BASE,REPO,WORKFLOW_PATH,location,blob_id,
+    ci_run,check_files,inspect,approve_install,register,DevError)
+
+BASE_SHA="a"*40
+HEAD="b"*40
+NEW_BASE="c"*40
+MERGED="d"*40
+N=123
+P=71
+FILES={"ops_agent/manager.py":"def f():\n    return 2\n",f"tests/test_ops_jackdev_{N}.py":"def test_f():\n    assert True\n"}
+def spool(tmp_path):
+    for d in ("requests","results","lifecycle","install_requests","install_results"): (tmp_path/d).mkdir()
+    return tmp_path
+def state(status="checking"):
+    return {"id":N,"pr":P,"branch":f"jack-dev/task-{N}-{BASE_SHA[:8]}","base":BASE_SHA,"head":HEAD,"files":FILES,"status":status,"repairs":0,"run":55,"checked_at":0}
+def pr(base=BASE_SHA,head=HEAD,merged=False):
+    return {"number":P,"state":"closed" if merged else "open","draft":not merged,"merged":merged,"merge_commit_sha":MERGED,"node_id":"PR_node",
+        "head":{"ref":state()["branch"],"sha":head,"repo":{"full_name":REPO}},
+        "base":{"ref":BASE,"sha":base,"repo":{"full_name":REPO}}}
+def run_info(base=BASE_SHA,head=HEAD,conclusion="success"):
+    return {"id":55,"path":WORKFLOW_PATH,"event":"pull_request","head_sha":head,"status":"completed","conclusion":conclusion,
+        "pull_requests":[{"number":P,"base":{"sha":base},"head":{"sha":head}}]}
+def pr_files():
+    return [{"filename":p,"sha":blob_id(content),"status":"added" if p.startswith("tests/") else "modified"} for p,content in FILES.items()]
+
+def test_register_legacy_publish_and_wait_for_current_base(tmp_path):
+    root=spool(tmp_path)
+    atomic(job_path(root,"results",N),{"id":N,"status":"ready","base":BASE_SHA,"files":FILES})
+    gh=Mock();gh.call.side_effect=[pr(),pr_files(),{"parents":[{"sha":BASE_SHA}]}]
+    assert register(root,gh,{"id":777,"kind":"publish","request":str(N)},{"status":"done","message":f"PR: https://github.com/{REPO}/pull/{P}"})
+    saved=load(location(root,"lifecycle",N))
+    assert saved["head"]==HEAD
+    gh.call.side_effect=None
+    gh.call.return_value={"workflow_runs":[run_info(base=NEW_BASE),run_info()]}
+    assert ci_run(gh,pr())["pull_requests"][0]["base"]["sha"]==BASE_SHA
+
+def test_changed_pr_file_is_rejected():
+    gh=Mock()
+    rows=pr_files();rows[0]["sha"]="0"*40;gh.call.return_value=rows
+    with pytest.raises(DevError,match="Содержимое"):
+        check_files(gh,pr(),N,FILES)
+
+def test_ready_requires_exact_green_ci(tmp_path):
+    root=spool(tmp_path);gh=Mock();gh.head.return_value=BASE_SHA
+    gh.call.side_effect=[pr(),pr_files(),{"workflow_runs":[run_info(base=NEW_BASE)]}]
+    s=state()
+    assert inspect(root,gh,s,Mock()) is False
+    gh.call.side_effect=[pr(),pr_files(),{"workflow_runs":[run_info()]}]
+    assert inspect(root,gh,s,Mock()) is True
+    assert load(location(root,"lifecycle",N))["status"]=="ready"
+
+def test_base_refresh_does_not_overwrite_new_work(tmp_path):
+    root=spool(tmp_path);gh=Mock();gh.head.return_value=NEW_BASE
+    gh.call.side_effect=[pr(base=NEW_BASE),pr_files()]
+    gh.source.side_effect=["old","changed"]
+    assert inspect(root,gh,state(),Mock())
+    assert load(location(root,"lifecycle",N))["status"]=="blocked"
+
+def test_ci_failure_bounded_repair_with_original_scope(tmp_path):
+    root=spool(tmp_path);gh=Mock();gh.head.return_value=BASE_SHA
+    atomic(job_path(root,"requests",N),{"id":N,"kind":"proposal","request":"Сократи отчёт","model":"strong-model","effort":"medium"})
+    atomic(job_path(root,"results",N),{"id":N,"patch":"old patch"})
+    s=state();gh.call.side_effect=[pr(),pr_files(),{"workflow_runs":[run_info(conclusion="failure")]}]
+    repair=Mock(return_value={"base":BASE_SHA,"files":FILES,"patch":"new patch"})
+    with patch("ops_agent.developer_lifecycle.failure_context",return_value=("FAILED test",True)),patch("ops_agent.developer_lifecycle.create_revision",return_value="e"*40):
+        assert inspect(root,gh,s,repair)
+    req=repair.call_args.args[0]
+    assert req["repair_paths"]==["ops_agent/manager.py"]
+    assert "FAILED test" in req["repair_context"] and "old patch" in req["repair_context"]
+    assert load(location(root,"lifecycle",N))["repairs"]==1
+
+def test_owner_button_bound_to_sent_card_and_exact_revision(tmp_path,monkeypatch):
+    root=spool(tmp_path);monkeypatch.setenv("HJOPS_DEVELOPER_ENABLED","true")
+    settings=Settings(owner_user_id=101,operations_chat_ids=frozenset({-1001}),database_path=tmp_path/"ops.sqlite",sending_enabled=True)
+    st=Store(settings.database_path);agent=OperationsAgent(settings,st);agent.developer.root=root
+    st.conn.execute("INSERT INTO dev_requests(id,kind) VALUES(?,'proposal')",(N,))
+    s=state("ready");s["message"]="ready";atomic(location(root,"lifecycle",N),s)
+    agent.developer.tick()
+    key=f"dev-life:{N}:ready:{HEAD}:{BASE_SHA}:55"
+    row=st.conn.execute("SELECT id FROM outgoing WHERE event_key=?",(key,)).fetchone()
+    st.sent(row[0],42)
+    def click(n,actor=101,chat=101,mid=42,head=HEAD):
+        agent.process({"update_id":n,"callback_query":{"id":str(n),"from":{"id":actor},"message":{"chat":{"type":"private" if chat>0 else "group","id":chat},"message_id":mid},"data":f"dev:install:{N}:{head[:12]}:{BASE_SHA[:8]}"}})
+    click(201,actor=999,chat=999);click(202,chat=-1001);click(203,mid=41);click(204,head="e"*40)
+    assert not list((root/"requests").iterdir())
+    click(205);click(206)
+    assert len(list((root/"requests").iterdir()))==1
+    assert load(job_path(root,"requests",205))["head"]==HEAD
+
+def test_merge_pins_sha_and_queues_only_verified_tree(tmp_path):
+    root=spool(tmp_path);s=state("ready");atomic(location(root,"lifecycle",N),s)
+    gh=Mock();gh.head.side_effect=[BASE_SHA,MERGED]
+    gh.call.side_effect=[pr(),pr_files(),{"workflow_runs":[run_info()]},{"merged":True,"sha":MERGED},pr(merged=True),
+        {"parents":[{"sha":BASE_SHA},{"sha":HEAD}],"tree":{"sha":"f"*40}},{"tree":{"sha":"f"*40}}]
+    job={"id":202,"proposal":N,"head":HEAD,"base":BASE_SHA,"run":55}
+    out=approve_install(root,gh,job)
+    assert out["status"]=="done"
+    gh.ready_for_review.assert_called_once_with("PR_node")
+    assert any(c.kwargs.get("method")=="PUT" and c.args[1]["sha"]==HEAD for c in gh.call.call_args_list)
+    assert load(location(root,"install_requests",N))["merged"]==MERGED
+    assert load(location(root,"lifecycle",N))["status"]=="installing"
+
+def installer_module():
+    path=Path(__file__).resolve().parents[1]/"deploy"/"jack-dev-installer.py"
+    spec=importlib.util.spec_from_file_location("jack_installer_test",path)
+    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+def install_job():
+    return {"id":N,"pr":P,"base":BASE_SHA,"head":HEAD,"merged":MERGED,"run":55}
+def test_root_diff_guard_rejects_protected_file():
+    m=installer_module()
+    with patch.object(m,"git",side_effect=[BASE_SHA,HEAD,"f"*40,"f"*40,"M\tops_agent/core.py\nA\ttests/test_ops_jackdev_123.py"]):
+        with pytest.raises(m.InstallError,match="защищённого"):
+            m.validate_diff(install_job())
+def test_root_installer_rolls_back_on_failed_health():
+    m=installer_module();current=[BASE_SHA];actions=[]
+    def git(*args):
+        if args[:2]==("remote","get-url"):return m.ORIGIN
+        if args[0]=="status":return ""
+        if args==("rev-parse","HEAD"):return current[0]
+        if args==("rev-parse","FETCH_HEAD"):return MERGED
+        if args[0]=="merge":current[0]=MERGED
+        if args[0]=="reset":current[0]=BASE_SHA
+        return ""
+    with patch.object(m,"validate_remote"),patch.object(m,"validate_diff"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"git",side_effect=git),patch.object(m,"system",side_effect=lambda *a:actions.append(a)),patch.object(m,"healthy",side_effect=[False,True]):
+        with pytest.raises(m.InstallError,match="Предыдущий код восстановлен"):
+            m.install(install_job())
+    assert current[0]==BASE_SHA
+    assert [a[0] for a in actions]==["stop","start","stop","start"]

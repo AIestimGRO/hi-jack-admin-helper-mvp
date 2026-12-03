@@ -253,8 +253,11 @@ def run(job,root,github,client_factory=model_client):
     if not MODEL.fullmatch(model) or effort not in ("","low","medium","high","xhigh"): raise DevError("Выбери корректную модель разработки.")
     deadline=time.monotonic()+API_BUDGET
     client=client_factory();sha=github.head()
-    plan=ask(client,model,effort,"Задача: "+job["request"]+"\nВыбери от одного до четырёх необходимых исходников из списка:\n"+"\n".join(sorted(ALLOWED)),PLAN,"jack_dev_plan",deadline=deadline)
-    paths=plan.get("files",[])
+    if job.get("repair_paths"):
+        paths=job["repair_paths"]
+    else:
+        plan=ask(client,model,effort,"Задача: "+job["request"]+"\nВыбери от одного до четырёх необходимых исходников из списка:\n"+"\n".join(sorted(ALLOWED)),PLAN,"jack_dev_plan",deadline=deadline)
+        paths=plan.get("files",[])
     if not isinstance(paths,list) or not 1<=len(paths)<=4 or len(set(paths))!=len(paths) or any(p not in ALLOWED for p in paths): raise DevError("Задача выходит за доступную область самостоятельной разработки.")
     sources={p:github.source(sha,p) for p in paths}
     if sum(map(len,sources.values()))>170000: raise DevError("Слишком большой контекст для одного изменения.")
@@ -264,6 +267,8 @@ def run(job,root,github,client_factory=model_client):
               "Координаты всегда относятся к оригиналу, диапазоны одного файла не должны пересекаться. Для вставки замени соседнюю строку с сохранением её текста. "
               "Сохраняй отступы Python. Не переписывай весь файл. Добавь независимый pytest тест, не меняй старые тесты. "
               "Если задача недоступна, верни пустой edits и объяснение limitations. Исходники:\n"+numbered)
+    if job.get("repair_context"):
+        question+="\n\n"+str(job["repair_context"])[:38000]
     feedback=""
     for attempt in range(1,4):
         value=ask(client,model,effort,question+feedback,CHANGE,"jack_dev_patch",deadline=deadline)
