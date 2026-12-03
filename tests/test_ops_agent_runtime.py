@@ -1,0 +1,258 @@
+"""JACK6 acceptance: real SQLite, real domain adapters, mocked remote transport."""
+import json
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock,patch
+import pytest
+from ops_agent import api_budget,agent_models
+from ops_agent.core import OperationsAgent,Settings,Store
+from ops_agent.agent_runtime import MissionDesk
+from ops_agent.agent_tools import DomainTools,REGISTRY,ToolBlocked
+from ops_agent.bot import deliver_pending,TelegramError
+from ops_agent.resilience import connection
+
+OWNER=456
+STAFF=-100
+EXPRESS=-200
+
+class Model:
+    def __init__(self):
+        self.answers=[];self.calls=[];self.responses=self
+    def with_options(self,**kwargs): return self
+    def create(self,**kwargs):
+        self.calls.append(kwargs)
+        if not self.answers: raise AssertionError("Unexpected model call")
+        answer=self.answers.pop(0)
+        if isinstance(answer,Exception): raise answer
+        return SimpleNamespace(output_text=json.dumps(answer,ensure_ascii=False),model=kwargs["model"],usage=SimpleNamespace(input_tokens=400,output_tokens=150))
+
+class Telegram:
+    def __init__(self): self.calls=[];self.number=800;self.fail=False
+    def call(self,method,payload):
+        self.calls.append((method,payload))
+        if self.fail and payload.get("chat_id")==STAFF: raise TelegramError("lost response")
+        self.number+=1
+        return {"message_id":self.number}
+
+@pytest.fixture
+def env(tmp_path,monkeypatch):
+    cfg={tier:{"model":"test-"+tier,"effort":"high" if tier=="deep" else "","max_output":1024}
+         for tier in ("fast","standard","deep","engineering")}
+    values={"HJOPS_AGENT_ENABLED":"true","HJOPS_OWNER_CONTROL_ENABLED":"true","HJOPS_OWNER_CONTROL_CHAT_IDS":"-100,-200",
+        "HJOPS_API_BUDGET_ENABLED":"true","HJOPS_API_DAILY_USD":"100","HJOPS_API_MONTHLY_USD":"1000",
+        "HJOPS_AGENT_MISSION_USD":"5","HJOPS_AGENT_MODELS_JSON":json.dumps(cfg),
+        "HJOPS_API_RATES_JSON":json.dumps({v["model"]:{"input_per_million":1,"output_per_million":2} for v in cfg.values()}),
+        "HJOPS_FOUNDATION_DB":str(tmp_path/"foundation.sqlite"),"HJOPS_STAFF_COMPACT_ENABLED":"true",
+        "HJOPS_JACKCLUB_ENABLED":"true","HJOPS_JACKCLUB_EXPRESS_CHAT_ID":str(EXPRESS),
+        "HJOPS_JACKCLUB_STAFF_CHAT_ID":str(STAFF),"HJOPS_JACKCLUB_ARTEM_ID":"201",
+        "HJOPS_JACKCLUB_SCHEDULE_APPROVERS":str(OWNER),"HJOPS_RATING_WORKER_ENABLED":"true"}
+    for k,v in values.items(): monkeypatch.setenv(k,v)
+    for k in ("HJOPS_IIKO_ENABLED","HJOPS_JACKSIDE_ENABLED","HJOPS_CIRCUIT_BREAKER_ENABLED","HJOPS_FOUNDATION_ENABLED"):
+        monkeypatch.setenv(k,"false")
+    s=Settings(owner_user_id=OWNER,operations_chat_ids=frozenset({STAFF}),strategy_chat_ids=frozenset({EXPRESS}),
+        dialogue_chat_ids=frozenset({EXPRESS}),database_path=tmp_path/"ops.sqlite",
+        multichat_enabled=True,management_enabled=True,task_suggestions_enabled=True,
+        task_suggestion_chat_ids=frozenset({STAFF}),sending_enabled=True,ai_enabled=True)
+    st=Store(s.database_path);a=OperationsAgent(s,st)
+    model=Model();client=api_budget.wrap(model);tg=Telegram()
+    msg(a,1,"/team_setup 201 202")
+    deliver_pending(tg,s,st)
+    yield SimpleNamespace(s=s,st=st,a=a,model=model,client=client,tg=tg,tools=DomainTools(s,st))
+    st.conn.close()
+
+def msg(a,n,text,actor=OWNER,chat=OWNER,**extra):
+    a.process({"update_id":n,"message":{"message_id":n,"chat":{"type":"private" if chat==actor else "supergroup","id":chat},"from":{"id":actor},"text":text,**extra}})
+
+def click(e,n,mission,action,actor=OWNER,mid=None,revision=None):
+    m=e.a.missions.row(mission)
+    if mid is None: mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
+    e.a.process({"update_id":n,"callback_query":{"data":f"ag6:{action}:{mission}:{revision or m['revision']}","from":{"id":actor},"message":{"chat":{"type":"private","id":OWNER},"message_id":mid}}})
+
+def action(tool=None,args=None,*,kind="tool",message="",evidence=(),tier="none"):
+    return {"action":kind,"tool":tool or "none","arguments":json.dumps(args or {}),"message":message,"evidence":list(evidence),"tier":tier}
+
+def step(e,answer=None):
+    if answer is not None:e.model.answers.append(answer)
+    assert e.a.missions.run_one(e.client,e.tools)
+
+def route(e,tier="standard"):
+    step(e,{"tier":tier,"reason":"Проверка сложности"})
+
+def last_step(e,mission):
+    return e.st.conn.execute("SELECT * FROM agent_steps WHERE mission_id=? ORDER BY id DESC",(mission,)).fetchone()
+
+def status(e,i):return e.a.missions.row(i)["status"]
+def drain(e):
+    for _ in range(5):
+        if not deliver_pending(e.tg,e.s,e.st):break
+
+def test_novel_goal_composes_tools_observes_and_replans(env):
+    e=env
+    msg(e.a,10,"Разберись, почему работа клуба стоит, проверь задачи и состояние служб")
+    route(e,"deep")
+    assert status(e,10)=="wait_model"
+    drain(e)
+    click(e,11,10,"deep",actor=999)
+    assert status(e,10)=="wait_model"
+    msg(e.a,12,"Давай глубокий")
+    assert status(e,10)=="plan"
+    step(e,action("health"));step(e)
+    assert last_step(e,10)["state"]=="done"
+    first=last_step(e,10)["id"]
+    step(e,action("tasks"))
+    assert json.loads(e.model.calls[-1]["input"])["prior_steps"][0]["tool"]=="health"
+    assert e.model.calls[-1]["model"]=="test-deep"
+    assert e.model.calls[-1]["reasoning"]=={"effort":"high"}
+    step(e)
+    second=last_step(e,10)["id"]
+    # Model sees no tasks, chooses another actual tool rather than invent a cause.
+    step(e,action("staff"));step(e)
+    third=last_step(e,10)["id"]
+    assert last_step(e,10)["state"]=="done"
+    step(e,action(kind="finish",message="Задачи и состояние проверены. Причина остановки не доказана.",evidence=[first,second,third]))
+    assert status(e,10)=="answered"
+    with connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM api_mission_usage WHERE mission='jack6:456:10'").fetchone()[0]==5
+    assert e.st.conn.execute("SELECT COUNT(*) FROM agent_calls WHERE mission_id=10 AND state='done'").fetchone()[0]==5
+
+def test_clarify_restart_then_confirm_real_task(env):
+    e=env
+    msg(e.a,20,"Поручи сотруднику сверить склад")
+    route(e)
+    step(e,action(kind="ask",message="Кому поручить?"))
+    drain(e)
+    # Restart desk with the same database.
+    e.a.missions=MissionDesk(e.s,e.st)
+    msg(e.a,21,"Артёму")
+    assert status(e,20)=="plan"
+    step(e,action("task_create",{"assignee":"Артём","summary":"Сверить склад"}))
+    assert json.loads(e.model.calls[-1]["input"])["clarifications"][0]["owner_answer"]=="Артёму"
+    assert status(e,20)=="wait_approval"
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
+    drain(e)
+    click(e,22,20,"run",actor=999)
+    assert status(e,20)=="wait_approval"
+    msg(e.a,23,"Да")
+    assert status(e,20)=="execute"
+    step(e)
+    row=last_step(e,20);assert row["state"]=="done"
+    data=json.loads(row["result"])["data"]
+    task=e.st.get_item(data["task_id"])
+    assert task["summary"]=="Сверить склад"
+    msg(e.a,23,"Да")
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
+    step(e,action(kind="finish",message="Поручение зарегистрировано.",evidence=[row["id"]]))
+    assert status(e,20)=="verified"
+
+def test_changed_args_after_approval_cannot_execute(env):
+    e=env;msg(e.a,30,"Попроси проверить склад");route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}));drain(e)
+    click(e,31,30,"run")
+    e.st.conn.execute("UPDATE agent_steps SET args=? WHERE mission_id=30",(json.dumps({"assignee":"Илья","summary":"Другое"}),));e.st.conn.commit()
+    step(e)
+    assert status(e,30)=="blocked"
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
+
+def test_revised_card_rejects_stale_click(env):
+    e=env;msg(e.a,40,"Попроси проверить склад");route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Склад"}));drain(e)
+    m=e.a.missions.row(40);old=m["revision"];mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
+    msg(e.a,41,"Нет, только холодильник")
+    assert status(e,40)=="plan"
+    click(e,42,40,"run",mid=mid,revision=old)
+    assert status(e,40)=="plan"
+    step(e,action("task_create",{"assignee":"Артём","summary":"Холодильник"}));drain(e)
+    click(e,43,40,"run");step(e)
+    assert e.st.conn.execute("SELECT summary FROM work_items").fetchone()[0]=="Холодильник"
+
+@pytest.mark.parametrize("fail",[False,True])
+def test_chat_write_requires_delivery_receipt_and_never_retries(env,fail):
+    e=env;msg(e.a,50,"Отправь в STAFF сообщение");route(e)
+    step(e,action("send_chat",{"chat":str(STAFF),"text":"Проверьте склад"}));drain(e)
+    assert not any(x[1]["chat_id"]==STAFF for x in e.tg.calls)
+    click(e,51,50,"run");step(e)
+    assert status(e,50)=="waiting_delivery"
+    e.tg.fail=fail;drain(e);drain(e)
+    sends=[x for x in e.tg.calls if x[1]["chat_id"]==STAFF]
+    assert len(sends)==1
+    e.a.missions.reconcile()
+    if fail:
+        assert status(e,50)=="uncertain"
+        assert last_step(e,50)["state"]=="uncertain"
+    else:
+        assert status(e,50)=="plan"
+        assert json.loads(last_step(e,50)["result"])["data"]["message_id"]>0
+
+def test_crash_recovery_does_not_repeat_write(env):
+    e=env;msg(e.a,60,"Поставь поручение");route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Склад"}));drain(e);click(e,61,60,"run")
+    e.st.conn.execute("UPDATE agent_missions SET status='executing' WHERE id=60")
+    e.st.conn.execute("UPDATE agent_steps SET state='running' WHERE mission_id=60");e.st.conn.commit()
+    desk=MissionDesk(e.s,e.st);desk.recover()
+    assert desk.row(60)["status"]=="uncertain"
+    assert not desk.run_one(e.client,e.tools)
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
+
+def test_wrong_owner_and_unregistered_tools(env):
+    e=env;msg(e.a,70,"создай поручение",actor=999,chat=999)
+    assert e.a.missions.row(70) is None
+    msg(e.a,71,"Новая задача");route(e)
+    step(e,action("shell",{"cmd":"id"}))
+    assert status(e,71)=="blocked"
+    with pytest.raises(ToolBlocked):REGISTRY["rating_start"].validate({"tournament_id":True})
+    with pytest.raises(ToolBlocked):REGISTRY["send_chat"].validate({"chat":"-100","text":"ok","arbitrary":1})
+
+def test_budget_blocks_before_model_and_preserves_ledger(env,monkeypatch):
+    e=env
+    monkeypatch.setenv("HJOPS_AGENT_MISSION_USD","0.000001")
+    msg(e.a,80,"Покажи состояние")
+    route(e)
+    assert status(e,80)=="blocked"
+    assert not e.model.calls
+    with connection() as db: assert db.execute("SELECT COUNT(*) FROM api_usage").fetchone()[0]==0
+
+def test_missing_model_never_silently_substituted(env):
+    e=env;msg(e.a,90,"Сложная аналитика")
+    route(e,"reasoning")
+    assert status(e,90)=="wait_model"
+    drain(e);click(e,91,90,"reasoning")
+    assert status(e,90)=="wait_model"
+    assert len(e.model.calls)==1
+
+def test_provider_failure_no_hidden_downgrade(env):
+    e=env;msg(e.a,95,"Сложная аналитика");route(e,"deep");drain(e);click(e,96,95,"deep")
+    step(e,TimeoutError())
+    assert status(e,95)=="blocked"
+    assert e.model.calls[-1]["model"]=="test-deep"
+    with connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM api_usage WHERE status='reserved'").fetchone()[0]==1
+
+def test_rating_recheck_native_queue_and_verification_revision(env):
+    e=env
+    d=e.a.jackclub
+    p={"tid":125,"revision":3,"title":"Test","start":"2026-12-01T16:00:00+03:00","end":"2026-12-02T04:00:00+03:00"}
+    with e.st.conn: i=d.create("rating","verified",p,OWNER)
+    msg(e.a,100,"Перепроверь рейтинг турнира 125");route(e)
+    step(e,action("rating_recheck",{"tournament_id":125}));drain(e);click(e,101,100,"run");step(e)
+    assert status(e,100)=="waiting_domain"
+    assert d.get(i)[1]=="rechecking"
+    assert e.st.conn.execute("SELECT COUNT(*) FROM jc_rating_work WHERE job_id=? AND kind='recheck' AND status='pending'",(i,)).fetchone()[0]==1
+    with e.st.conn:d.save(i,"verified",p,OWNER)
+    e.a.missions.reconcile()
+    assert status(e,100)=="waiting_domain"
+    p["revision"]=4
+    with e.st.conn:d.save(i,"verified",p,OWNER)
+    e.a.missions.reconcile()
+    assert status(e,100)=="plan"
+
+def test_real_schedule_preview_never_claims_production_write(env):
+    e=env
+    from datetime import datetime,timedelta
+    from ops_agent.jackclub.engine import MSK
+    now=datetime.now(MSK);day=(now+timedelta(days=10)).date()
+    source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":[],"icon":"x"}
+    with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[source]):
+        v=e.tools.invoke("schedule_preview",{"day":day.isoformat(),"title":source["title"]},{"actor":OWNER,"id":1})
+    assert v["data"]["draft"]["source_id"]==42
+    assert v["data"]["production_write_available"] is False
+    assert not e.st.conn.execute("SELECT 1 FROM jc_jobs").fetchone()
