@@ -23,6 +23,7 @@ from .core import OperationsAgent, Settings, Store
 from .staff_v14 import authorize_outgoing
 from .jackclub.desk import outgoing_allowed as jc_outgoing_allowed, document_attachment
 from .owner_control import outgoing_allowed as cross_outgoing_allowed
+from .foundation_health import pulse,notify_systemd
 from .filedesk import attachment as file_attachment, leaders as file_leaders, MAX_FILE
 
 
@@ -369,6 +370,7 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
 
 
 def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: OperationsAgent) -> int:
+    pulse(store.conn,"poller","getUpdates")
     result = api.call(
         "getUpdates",
         {
@@ -384,6 +386,7 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
     for update in result:
         if not isinstance(update, dict) or type(update.get("update_id")) is not int:
             continue
+        pulse(store.conn,"poller","process_update")
         agent.process(update)
         callback = update.get("callback_query")
         if isinstance(callback, dict) and isinstance(callback.get("id"), str):
@@ -392,6 +395,7 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
             except TelegramError as error:
                 logging.warning("Callback acknowledgement failed: %s", error.category)
         store.advance_offset(update["update_id"] + 1)
+    pulse(store.conn,"poller","staff_ticks")
     if getattr(agent, "staff_v14", None) is not None:
         agent.staff_v14.tick()
     if getattr(agent, "stock_v22", None) is not None:
@@ -399,6 +403,7 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
     if getattr(agent, "shift_checklist", None) is not None:
         agent.shift_checklist.tick()
     if getattr(agent, "jackclub", None) is not None:
+        pulse(store.conn,"poller","jackclub_tick")
         agent.jackclub.tick()
     if getattr(agent, "media_v1", None) is not None:
         agent.media_v1.tick()
@@ -407,10 +412,14 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
     agent.manager.tick()
     agent.multichat.daily_tick(analyzer=agent.analyzer)
     if getattr(agent, 'iiko', None) is not None:
+        pulse(store.conn,"poller","iiko_tick")
         agent.iiko.tick(agent.manager)
     if getattr(agent, 'jackside', None) is not None:
+        pulse(store.conn,"poller","jackside_tick")
         agent.jackside.tick()
+    pulse(store.conn,"poller","deliver")
     deliver_pending(api, settings, store)
+    pulse(store.conn,"poller","idle")
     if os.getenv("HJOPS_DEVELOPER_ENABLED")=="true":
         from .developer import atomic
         try: atomic(settings.database_path.parent/"developer-health.json",{"pid":os.getpid(),"at":time.time()})
@@ -511,6 +520,7 @@ def main() -> None:
     agent.media_v1.download = api.download_file
     agent.files.download = api.download_file
     agent.jackclub.download = api.download_file
+    notify_systemd("READY=1")
     if args.once:
         poll_once(api, settings, store, agent)
     else:
