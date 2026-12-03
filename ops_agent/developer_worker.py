@@ -65,8 +65,9 @@ class GitHub:
 
 PLAN={"type":"object","properties":{"files":{"type":"array","items":{"type":"string"}}},"required":["files"],"additionalProperties":False}
 CHANGE={"type":"object","properties":{"summary":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"],"additionalProperties":False}},"test":{"type":"string"},"limitations":{"type":"string"}},"required":["summary","edits","test","limitations"],"additionalProperties":False}
+LITERAL_SECRET=re.compile(r"(?:\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|\b\d{5,16}:[A-Za-z0-9_-]{25,})")
 def validate_code(s):
-    if not isinstance(s,str) or len(s)>110000 or "\0" in s or SECRET.search(s): raise DevError("Код слишком большой или содержит похожие на секрет значения.")
+    if not isinstance(s,str) or len(s)>110000 or "\0" in s or LITERAL_SECRET.search(s): raise DevError("Код слишком большой или содержит похожие на секрет значения.")
     try: ast.parse(s)
     except SyntaxError as e: raise DevError(f"Синтаксическая ошибка в кандидате, строка {e.lineno}.") from None
 def build_proposal(job,sha,sources,value):

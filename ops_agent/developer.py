@@ -28,6 +28,11 @@ def atomic(path,obj):
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
+def recognizes(text):
+    parts=text.strip().split(maxsplit=1)
+    cmd=parts[0].split("@",1)[0].casefold() if parts else ""
+    return cmd in {"/dev","/dev_models","/dev_model","/dev_status","/dev_publish"} or bool(NATURAL.search(text.strip()))
+
 class DeveloperDesk:
     def __init__(self,settings,store,root=ROOT):
         self.s,self.store,self.root=settings,store,Path(root)

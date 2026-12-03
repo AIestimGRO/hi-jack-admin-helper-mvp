@@ -19,7 +19,7 @@ def test_owner_command_and_model_preference(tmp_path,monkeypatch):
     def msg(i,sender,text): return {"update_id":i,"message":{"message_id":i,"from":{"id":sender},"chat":{"id":sender,"type":"private"},"text":text}}
     agent.process(msg(1,999,"/dev перепиши программу"));assert not list((agent.developer.root/"requests").iterdir())
     agent.process(msg(2,101,"/dev_model code-test high"))
-    agent.process(msg(3,101,"/dev сделай заголовок отчёта короче"))
+    agent.process(msg(3,101,"/dev сделай ежедневный отчёт короче и создай PDF"))
     q=load(job_path(agent.developer.root,"requests",3));assert q["model"]=="code-test" and q["effort"]=="high"
     atomic(job_path(agent.developer.root,"results",3),{"id":3,"status":"ready","message":"Готово","patch":"diff"})
     monkeypatch.setenv("HJOPS_FILES_ENABLED","true")

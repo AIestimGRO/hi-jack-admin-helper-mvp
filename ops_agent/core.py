@@ -30,7 +30,7 @@ from .stock_v22 import StockDesk
 from .memory_v2 import MemoryDesk
 from .media_v1 import MediaDesk
 from .filedesk import FileDesk
-from .developer import DeveloperDesk
+from .developer import DeveloperDesk, recognizes as development_request
 from .shift_checklist import ShiftChecklist
 from .iiko_bridge import IikoDesk
 from .jackside import JacksideDesk
@@ -557,6 +557,12 @@ class OperationsAgent:
                     return
                 if self.stock_v22.handle(update_id, message, chat_id, sender_id, text):
                     return
+                if private_owner and development_request(text):
+                    if self.store.record_update(update_id):
+                        answer = self.developer.command(text, update_id)
+                        if self.settings.sending_enabled and answer:
+                            self.store.queue(f"owner-response:{update_id}",sender_id,answer)
+                    return
                 if self.iiko.preference(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return
                 if self.files.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
@@ -803,9 +809,7 @@ class OperationsAgent:
         owner_id = self.settings.owner_user_id
         answer = "Неизвестная команда. /help"
         markup: dict | None = None
-        new_answer = self.developer.command(text, update_id)
-        if new_answer is None:
-            new_answer = self.media_v1.apply_voice(text, update_id, self.staff_v14)
+        new_answer = self.media_v1.apply_voice(text, update_id, self.staff_v14)
         if new_answer is None:
             new_answer = self.memory_v2.owner_command(text)
         if new_answer is None:
