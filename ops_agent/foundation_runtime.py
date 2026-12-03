@@ -114,9 +114,8 @@ def stock_projection(catalog,snapshots,now,config=None):
     if len(snapshots)!=3: return []
     snapshots=sorted(snapshots,key=lambda x:x[0])
     times=[x[0] for x in snapshots]
-    if (now-times[-1]).total_seconds() not in range(0,16*3600+1): 
-        age=(now-times[-1]).total_seconds()
-        if not 0<=age<=16*3600:return []
+    age=(now-times[-1]).total_seconds()
+    if not 0<=age<=16*3600:return []
     spans=[(times[i+1]-times[i]).total_seconds()/3600 for i in range(2)]
     if not all(6<=x<=18 for x in spans):return []
     maps=[]

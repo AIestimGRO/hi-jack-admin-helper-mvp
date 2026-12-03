@@ -326,7 +326,9 @@ class MultichatDesk:
             sources = [{"role": evidence[i]["role"], "chat_id": evidence[i]["chat_id"],
                         "message_id": evidence[i]["message_id"],
                         "body_hash":hashlib.sha256(evidence[i]["body"].encode()).hexdigest()} for i in dict.fromkeys(ids)]
-            digest = hashlib.sha256((key + "\x00" + value).encode("utf-8")).hexdigest()
+            identity=key+"\x00"+value
+            if os.getenv("HJOPS_FOUNDATION_ENABLED")=="true": identity+="\x00"+json.dumps(sources,sort_keys=True)
+            digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
             self.store.conn.execute(
                 "INSERT OR IGNORE INTO knowledge_candidates(digest,key,value,evidence_json) "
                 "VALUES(?,?,?,?)", (digest, key, value, json.dumps(sources, ensure_ascii=False)),
