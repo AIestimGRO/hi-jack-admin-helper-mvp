@@ -242,6 +242,7 @@ def main():
     from .core import Settings,Store
     from .ai import OpenAIAnalyzer
     from .foundation_health import notify_systemd
+    from .owner_intents import OwnerIntents
     logging.basicConfig(level=logging.INFO)
     s=Settings.from_env()
     if not permitted_chats(s) or not s.ai_enabled: raise RuntimeError("Owner control disabled or not configured")
@@ -251,13 +252,16 @@ def main():
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         store=Store(s.database_path)
         desk=OwnerControl(s,store)
+        intents=OwnerIntents(s,store)
         model=os.getenv("HJOPS_DIALOGUE_MODEL") or s.model
         ai=OpenAIAnalyzer(model=model,base_url=s.ai_base_url or None,api_key=os.getenv("HJOPS_AI_API_KEY") or None)
         notify_systemd("READY=1")
         while True:
             try:
                 notify_systemd("WATCHDOG=1")
-                if not desk.run_one(ai.client,model): time.sleep(2)
+                cross_work=desk.run_one(ai.client,model)
+                intent_work=intents.run_one(ai.client,model)
+                if not (cross_work or intent_work): time.sleep(2)
             except Exception as exc:
                 log.warning("Owner control worker loop failed: %s",type(exc).__name__);time.sleep(5)
     finally:

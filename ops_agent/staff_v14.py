@@ -777,7 +777,7 @@ class StaffDesk:
             (parts[0],clock,role,summary,actor,datetime.now(MSK).date().isoformat())).lastrowid
         return f"Повтор #{n} сохранён. /repeats, /repeat_stop {n}"
 
-    def manager_command(self,actor,update,text):
+    def manager_command(self,actor,update,text,allow_dialogue=True):
         parts=text.strip().split(maxsplit=2)
         if not parts: return False
         natural=re.sub(r"^джек[,! ]+","",text.strip(),flags=re.I)
@@ -872,7 +872,7 @@ class StaffDesk:
             terms=clean(tail,200).casefold().split()
             rows=[r for r in self.db.execute("SELECT key,value FROM knowledge ORDER BY key") if terms and all(t in (r["key"]+" "+r["value"]).casefold() for t in terms)]
             answer="\n".join(f"{r['key']}: {r['value'][:300]}" for r in rows[:10]) or "Совпадений нет."
-        elif not text.startswith("/") and text not in {"📋 Задачи","📊 Сводка"}:
+        elif allow_dialogue and not text.startswith("/") and text not in {"📋 Задачи","📊 Сводка"}:
             answer=self.private_dialogue(actor,text)
         else: return False
         if answer is not None: self.queue(f"personal:{update}",actor,answer)

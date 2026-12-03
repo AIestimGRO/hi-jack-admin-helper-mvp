@@ -37,7 +37,7 @@ def authenticated(settings, message):
     actor=message.get("from") or {}
     return (enabled() and settings.sending_enabled and settings.owner_user_id>0
             and chat.get("type")=="private" and chat.get("id")==settings.owner_user_id
-            and actor.get("id")==settings.owner_user_id and not actor.get("is_bot")
+            and type(actor.get("id")) is int and actor.get("id")==settings.owner_user_id and not actor.get("is_bot")
             and not message.get("sender_chat")
             and not any(message.get(k) for k in ("forward_origin","forward_from","forward_from_chat","is_automatic_forward")))
 
@@ -89,4 +89,85 @@ def resolve(text):
     for pattern, command in ALIASES:
         m=re.fullmatch(pattern,clean.rstrip("?!."),re.I)
         if m: return command.format(*m.groups())
-    return "/owner_unknown" if wrapped else None
+    return "/owner_intent "+raw if wrapped else None
+
+# Each registered domain supplies one private entrypoint. Commands do not pass
+# through unrelated handlers, and authorization remains inside the domain.
+def route_for(command):
+    if command not in COMMANDS: return None
+    if command.startswith("/jc_"): return "jackclub"
+    if command.startswith("/dev"): return "developer"
+    if command.startswith("/report_profile"): return "report_profile"
+    if command.startswith("/file"): return "files"
+    return "core"
+
+def canonical(text):
+    parts=text.strip().split(maxsplit=1)
+    if not parts or not parts[0].startswith("/"): return None
+    command=parts[0].split("@",1)[0].casefold()
+    if command not in COMMANDS: return None
+    return command+(" "+parts[1] if len(parts)>1 else "")
+
+# Model-assisted plans are deliberately narrower than explicit owner commands.
+# Native approvals, emergency controls, attachment-dependent and destructive
+# actions keep their independent explicit mechanisms.
+PLAN_ARGS = {
+    "/jc_tournaments":"", "/jc_players":"", "/jc_player":"точный ник или ID",
+    "/jc_jobs":"", "/jc_schedule":"YYYY-MM-DD — точное название турнира",
+    "/jc_rating":"ID турнира, либо пусто для вчера", "/jc_rating_month":"YYYY-MM",
+    "/jc_rating_period":"YYYY-MM-DD YYYY-MM-DD (конец не включён)",
+    "/jc_excel":"ID турнира", "/jc_recheck":"ID турнира",
+    "/r14_tasks":"", "/board":"", "/task_proposals":"", "/onshift":"",
+    "/team_list":"", "/newtask":"имя сотрудника или смена | текст задачи",
+    "/assign":"ID задачи имя сотрудника или смена", "/due":"ID задачи ISO-дата-время с часовым поясом",
+    "/history":"ID задачи", "/repeats":"", "/repeat":"daily|weekly ЧЧ:ММ сотрудник | текст",
+    "/checklist_status":"", "/checklist_template":"", "/stock_policy":"",
+    "/stock_catalog":"название или пусто", "/perish_status":"",
+    "/tournament_days":"", "/iiko":"", "/iiko_stock":"название или пусто",
+    "/iiko_stock_raw":"название", "/iiko_prices":"название или пусто", "/iiko_finance":"",
+    "/report_profile":"", "/jackside":"", "/jackside_pending":"",
+    "/jackside_catalog":"", "/jackside_player":"ник", "/jackside_purchases":"",
+    "/jackside_redeemed":"", "/sources":"", "/signals":"", "/replydraft":"ID",
+    "/postdraft":"текст задания для черновика", "/people":"", "/memory_find":"запрос",
+    "/knowledge":"", "/knowledge_find":"запрос", "/memory_health":"",
+    "/memory_versions":"ключ", "/train":"правило для подтверждения",
+    "/letter":"кому и о чём написать", "/style_list":"", "/media_status":"",
+    "/files_status":"", "/files_recent":"", "/dev_status":"", "/dev_models":"",
+    "/dev":"описание задачи разработки (только предложение)", "/update_status":"",
+    "/health":"", "/events":"", "/api_budget":"", "/digest":"",
+}
+assert set(PLAN_ARGS) <= COMMANDS
+
+def dispatch(agent, update, message, text):
+    """Single execution gateway for typed owner commands and approved plans.
+
+    The caller supplies the real owner Telegram envelope (or the stored original
+    request plus the independently authenticated approval callback). No group
+    identity is fabricated. Domain-specific approvals are not skipped.
+    """
+    if not authenticated(agent.settings,message): return False
+    normalized=canonical(text)
+    if not normalized: return False
+    command=normalized.split(maxsplit=1)[0]
+    route=route_for(command)
+    owner=agent.settings.owner_user_id
+    message=dict(message,text=normalized)
+    with agent.store.conn:
+        if route=="jackclub":
+            handled=agent.jackclub.handle(update,message,None,owner,owner,normalized,True)
+        elif route=="report_profile":
+            handled=agent.iiko.preference(update,message,None,owner,owner,normalized,True)
+        elif route=="files":
+            handled=agent.files.handle(update,message,None,owner,owner,normalized,True)
+        elif route=="developer":
+            handled=True
+            if agent.store.record_update(update):
+                answer=agent.developer.command(normalized,update,message=message)
+                agent.store.queue(f"owner-response:{update}",owner,answer or "Команда разработки недоступна.")
+        else:
+            handled=True
+            if agent.store.record_update(update):
+                agent._owner_command(update,normalized,message=message)
+        if not handled and agent.store.record_update(update):
+            agent.store.queue(f"owner-response:{update}",owner,"Функция отключена, недоступна в текущей конфигурации или нужны дополнительные данные. /capabilities")
+    return True

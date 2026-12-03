@@ -1,6 +1,7 @@
 import os,json
 from datetime import datetime,timedelta
 from unittest.mock import patch,Mock
+from types import SimpleNamespace
 from ops_agent.core import Settings,Store,OperationsAgent
 from ops_agent import owner_capabilities as cap
 from ops_agent.jackclub.engine import MSK
@@ -78,3 +79,36 @@ def test_owner_private_source_does_not_replace_express(tmp_path):
             assert prepare.call_count==1
             assert prepare.call_args.args[1]["schedule_target"]==456
             assert a.jackclub.get(group)[1]=="source"
+
+def test_model_router_requires_exact_owner_confirmation(tmp_path):
+    with patch.dict(os.environ,ENV):
+        a,st=agent(tmp_path)
+        # Enable only the mock planner; never call a real model.
+        a.owner_intents.s=SimpleNamespace(owner_user_id=456,ai_enabled=True,sending_enabled=True)
+        msg(a,40,"/owner покажи состояние Джека подробно")
+        assert st.conn.execute("SELECT status FROM owner_intents WHERE id=40").fetchone()[0]=="pending"
+        client=Mock()
+        client.with_options.return_value.responses.create.return_value=SimpleNamespace(output_text=json.dumps({"command":"/health","args":"","uncertainty":""}))
+        assert a.owner_intents.run_one(client,"fake")
+        row=st.conn.execute("SELECT * FROM outgoing WHERE event_key='owner-intent-card:40'").fetchone()
+        assert row["target_chat_id"]==456
+        assert st.conn.execute("SELECT COUNT(*) FROM outgoing WHERE event_key='owner-response:40'").fetchone()[0]==0
+        st.sent(row["id"],92)
+        def click(n,actor,chat,mid):
+            a.process({"update_id":n,"callback_query":{"data":"oc2:run:40","from":{"id":actor},"message":{"chat":{"type":"private","id":chat},"message_id":mid}}})
+        click(41,789,789,92)
+        click(42,456,456,999)
+        assert st.conn.execute("SELECT status FROM owner_intents WHERE id=40").fetchone()[0]=="ready"
+        click(43,456,456,92)
+        assert st.conn.execute("SELECT status FROM owner_intents WHERE id=40").fetchone()[0]=="dispatched"
+        assert "локальная диагностика" in st.conn.execute("SELECT text FROM outgoing WHERE event_key='owner-response:43'").fetchone()[0]
+        click(44,456,456,92)
+        assert not st.conn.execute("SELECT 1 FROM outgoing WHERE event_key='owner-response:44'").fetchone()
+
+def test_model_cannot_propose_unregistered_or_emergency_command():
+    from ops_agent.owner_intents import candidate
+    assert candidate({"command":"/shell","args":"id","uncertainty":""}) is None
+    assert candidate({"command":"/dev_resume","args":"","uncertainty":""}) is None
+    assert candidate({"command":"/health","args":"/dev_resume","uncertainty":""}) is None
+    assert candidate({"command":"/jc_schedule","args":"tomorrow test","uncertainty":""}) is None
+    assert candidate({"command":"/jc_rating_month","args":"2026-12","uncertainty":"not sure"}) is None

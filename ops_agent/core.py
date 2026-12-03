@@ -37,6 +37,7 @@ from .jackside import JacksideDesk
 from .jackclub.desk import ClubDesk
 from .owner_control import OwnerControl, permitted_chats
 from . import owner_capabilities
+from .owner_intents import OwnerIntents
 
 log = logging.getLogger(__name__)
 
@@ -468,6 +469,7 @@ class OperationsAgent:
         self.jackside = JacksideDesk(settings, store)
         self.jackclub = ClubDesk(settings, store, dialogue_analyzer or self.analyzer)
         self.owner_control = OwnerControl(settings, store)
+        self.owner_intents = OwnerIntents(settings, store)
         self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
         self.dialogue.staff = self.staff_v14
         self.stock_v22 = StockDesk(settings, store, self.iiko, self.staff_v14)
@@ -564,7 +566,9 @@ class OperationsAgent:
         # Normalize only an authenticated owner's own message; never forwarded
         # instructions, group messages, or synthetic Telegram identities.
         if event_type=="message" and private_owner and owner_capabilities.authenticated(self.settings,message):
-            resolved=owner_capabilities.resolve(text)
+            composing=not text.startswith("/") and self.store.conn.execute(
+                "SELECT 1 FROM owner_composer WHERE owner_id=? AND created_at>=datetime('now','-30 minutes')",(sender_id,)).fetchone()
+            resolved=None if composing else owner_capabilities.resolve(text)
             if resolved in ("/capabilities","/owner_unknown"):
                 with self.store.conn:
                     if self.store.record_update(update_id):
@@ -577,6 +581,12 @@ class OperationsAgent:
                 # command text consumed by the existing handlers.
                 message=dict(message)
                 message["text"]=text
+            if text.startswith("/owner_intent "):
+                with self.store.conn:
+                    if self.store.record_update(update_id):
+                        self.owner_intents.enqueue(update_id,text,message)
+                return
+            if owner_capabilities.dispatch(self,update_id,message,text): return
         if development_request(text):
             # A development command never becomes a staff task or a document instruction.
             if event_type=="message" and private_owner and self.settings.sending_enabled:
@@ -712,6 +722,21 @@ class OperationsAgent:
         if not isinstance(source, dict) or not isinstance(chat, dict):
             return
         data = callback.get("data")
+        if isinstance(data,str) and data.startswith("oc2:"):
+            confirmed=self.owner_intents.decide(callback)
+            if confirmed:
+                i,command,original_message_id=confirmed
+                # Actor and private chat come from the verified real callback.
+                # Retain the original owner's message ID; never spoof a group.
+                envelope={"from":source,"chat":chat,"message_id":original_message_id,"text":command}
+                ok=False
+                try:
+                    ok=owner_capabilities.dispatch(self,update_id,envelope,command)
+                except Exception as exc:
+                    log.warning("Owner intent dispatch failed: %s",type(exc).__name__)
+                finally:
+                    self.owner_intents.finish(i,ok)
+            return
         if isinstance(data, str) and data.startswith("jc:"):
             with self.store.conn:
                 self.jackclub.callback(update_id, callback)
@@ -878,7 +903,12 @@ class OperationsAgent:
             answer = jackside_answer
         elif self.owner_control.accept(update_id, text, message):
             return
-        elif self.staff_v14.manager_command(owner_id, update_id, text):
+        elif self.staff_v14.manager_command(owner_id, update_id, text,allow_dialogue=False):
+            return
+        elif self.owner_intents.accepts(text,message):
+            self.owner_intents.enqueue(update_id,text,message)
+            return
+        elif not text.startswith("/") and self.staff_v14.manager_command(owner_id,update_id,text):
             return
         elif command in {"/start", "/help", "/menu"}:
             answer = (
