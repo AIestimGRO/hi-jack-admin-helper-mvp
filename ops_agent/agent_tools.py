@@ -244,7 +244,7 @@ class DomainTools:
             rows=self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC").fetchall()
             row=next((r for r in rows if json.loads(r[2]).get("tid")==tid),None)
             if not row: raise ToolBlocked(answer)
-            return result({"job_id":row[0],"tournament_id":tid,"state":row[1],"workflow":"rating","note":answer},state="waiting_domain" if row[1]!="verified" else "done")
+            return result({"job_id":row[0],"tournament_id":tid,"state":row[1],"workflow":"rating","note":answer,"min_revision":json.loads(row[2])["revision"]},state="waiting_domain" if row[1]!="verified" else "done")
     def rating_recheck(self,a,s):
         desk=self.domain().jackclub
         from .jackclub.rating_worker import enqueue,enabled
@@ -255,10 +255,10 @@ class DomainTools:
             if not row: raise ToolBlocked("Нет исходного расчёта")
             if row[1] in ("approved_pending","published","calculating","rechecking"): raise ToolBlocked("Сначала сверка текущей операции")
             if not enqueue(desk,row[0],json.loads(row[2]),self.s.owner_user_id,"recheck"): raise ToolBlocked("Уже есть активная операция")
-            return result({"job_id":row[0],"tournament_id":a["tournament_id"],"state":"rechecking","workflow":"rating"},state="waiting_domain")
+            return result({"job_id":row[0],"tournament_id":a["tournament_id"],"state":"rechecking","workflow":"rating","min_revision":json.loads(row[2])["revision"]+1},state="waiting_domain")
     def send_chat(self,a,s):
         c=self.chat(a["chat"])
-        if c in self.s.comments_chat_ids or c in self.s.channel_ids: raise ToolBlocked("Публичная отправка запрещена")
+        if c in self.s.comments_chat_ids or c in self.s.channel_chat_ids: raise ToolBlocked("Публичная отправка запрещена")
         if re.search(r"(?<!\d)(?:\+?7|8)[\s().-]*(?:\d[\s().-]*){10}(?!\d)",a["text"]): raise ToolBlocked("Возможные персональные данные в сообщении")
         anchor=a.get("reply_to");anchor_hash=None
         with self.db:

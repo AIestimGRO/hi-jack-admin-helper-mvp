@@ -51,6 +51,8 @@ def schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_delivery(
         step_id INTEGER PRIMARY KEY,outgoing_id INTEGER UNIQUE NOT NULL,
         anchor_hash TEXT,status TEXT NOT NULL,claimed REAL,message_id INTEGER)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_step_approvals(
+        step_id INTEGER PRIMARY KEY, actor INTEGER NOT NULL, digest TEXT NOT NULL, created REAL NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS agent_mission_queue ON agent_missions(status,updated)")
     db.execute("CREATE INDEX IF NOT EXISTS agent_steps_mission ON agent_steps(mission_id,id)")
 
@@ -124,6 +126,7 @@ class MissionDesk:
         if m["status"]=="wait_approval" and action=="run":
             step=self.db.execute("SELECT * FROM agent_steps WHERE id=? AND mission_id=? AND state='proposed'",(m["active_step"],m["id"])).fetchone()
             if not step or self.approval_text(m,step)!=self.delivered(m)["text"]: return False
+            self.db.execute("INSERT INTO agent_step_approvals VALUES(?,?,?,?)",(step["id"],m["actor"],hash_value({"tool":step["tool"],"args":step["args"],"mission":m["id"]}),time.time()))
             self.db.execute("UPDATE agent_steps SET state='approved',updated=? WHERE id=?",(time.time(),step["id"]))
             self.set(m["id"],"execute",prompt_id=None,prompt_hash=None)
             return True
@@ -261,7 +264,11 @@ class MissionDesk:
                 if any(x["state"] in ("proposed","approved","running","waiting_domain","waiting_delivery","waiting_developer","uncertain") for x in ev): raise ToolBlocked("Есть незавершённое действие")
                 receipts=[x for x in ev if REGISTRY[x["tool"]].effect=="write" and x["state"]=="done"]
                 suffix="\n\nПроверенные операции: "+", ".join(f"#{x['id']} {x['tool']}" for x in receipts) if receipts else "\n\nОтвет по имеющимся данным; записи не выполнялись."
-                self.terminal(m["id"],"verified" if receipts else "answered",(message or "Готово.")+suffix);return
+                failed=[x for x in ev if x["state"]=="failed"]
+                if failed: suffix+="\nНе завершены шаги: "+", ".join(f"#{x['id']} {x['tool']}" for x in failed)
+                if any(x["tool"]=="schedule_preview" and x["state"]=="done" for x in ev):
+                    suffix+="\nПодготовка расписания не создаёт турнир в рабочем Mini App."
+                self.terminal(m["id"],"blocked" if failed else "verified" if receipts else "answered",(message or "Готово.")+suffix);return
             if len(ev)>=MAX_STEPS: raise ToolBlocked("Лимит шагов")
             name=data.get("tool");tool=REGISTRY.get(name)
             if not tool: raise ToolBlocked("Неизвестный инструмент")
@@ -281,6 +288,12 @@ class MissionDesk:
         with self.db:
             row=self.db.execute("SELECT * FROM agent_steps WHERE id=? AND mission_id=? AND state='approved'",(m["active_step"],m["id"])).fetchone()
             if not row: raise ToolBlocked("Нет утверждённого шага")
+            tool=REGISTRY.get(row["tool"])
+            if not tool: raise ToolBlocked("Инструмент удалён")
+            if tool.effect=="write":
+                approved=self.db.execute("SELECT actor,digest,created FROM agent_step_approvals WHERE step_id=?",(row["id"],)).fetchone()
+                if not approved or approved[0]!=m["actor"] or time.time()-approved[2]>APPROVAL_TTL or approved[1]!=hash_value({"tool":row["tool"],"args":row["args"],"mission":m["id"]}):
+                    raise ToolBlocked("Подтверждённые параметры изменились или истекли")
             self.db.execute("UPDATE agent_steps SET state='running',updated=? WHERE id=?",(time.time(),row["id"]))
             self.set(m["id"],"executing")
         try:
@@ -321,7 +334,7 @@ class MissionDesk:
                     r=self.db.execute("SELECT state,payload FROM jc_jobs WHERE id=? AND kind='rating'",(d["job_id"],)).fetchone()
                     if not r: state="uncertain"
                     elif json.loads(r[1]).get("tid")!=d["tournament_id"]: state="uncertain"
-                    elif r[0]=="verified": state="done";d.update(state="verified",revision=json.loads(r[1])["revision"])
+                    elif r[0]=="verified" and json.loads(r[1])["revision"]>=d["min_revision"]: state="done";d.update(state="verified",revision=json.loads(r[1])["revision"])
                     elif r[0] in ("rejected","blocked","recheck_failed","approved_read_only","superseded"): state="failed";d["state"]=r[0]
                     elif r[0]=="published": state="uncertain";d["state"]=r[0]
                 else:

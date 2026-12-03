@@ -16,8 +16,14 @@ def claim(settings,store,row):
         r=db.execute("""SELECT d.*,s.args,s.tool,s.state AS step_state,m.actor,m.status AS mission_state,m.active_step
             FROM agent_delivery d JOIN agent_steps s ON s.id=d.step_id
             JOIN agent_missions m ON m.id=s.mission_id WHERE d.outgoing_id=?""",(row["id"],)).fetchone()
-        if not r: return None
-        if r["status"]!="pending": return None
+        if not r:
+            db.execute("UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP WHERE id=? AND sent_at IS NULL",(row["id"],))
+            return None
+        if r["status"]!="pending":
+            if r["status"]=="sending":
+                db.execute("UPDATE agent_delivery SET status='uncertain' WHERE step_id=?",(r["step_id"],))
+            db.execute("UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP WHERE id=? AND sent_at IS NULL",(row["id"],))
+            return None
         # The worker may have committed the outbox a moment before its receipt.
         if r["mission_state"]=="executing" and r["step_state"]=="running": return None
         a=json.loads(r["args"])
@@ -26,7 +32,7 @@ def claim(settings,store,row):
             and r["tool"]=="send_chat" and r["step_state"]=="waiting_delivery"
             and r["mission_state"]=="waiting_delivery" and r["active_step"]==r["step_id"]
             and row["event_key"]==f"agent-send:{r['step_id']}" and c in permitted_chats(settings)
-            and c not in settings.comments_chat_ids and c not in settings.channel_ids
+            and c not in settings.comments_chat_ids and c not in settings.channel_chat_ids
             and str(c)==a.get("chat") and row["text"]==a.get("text") and row["reply_message_id"]==a.get("reply_to")
             and row["reply_markup_json"] is None)
         if ok and row["reply_message_id"] is not None:
