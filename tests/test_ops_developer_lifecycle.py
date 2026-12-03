@@ -129,7 +129,8 @@ def test_root_installer_rolls_back_on_failed_health():
         if args[0]=="merge":current[0]=MERGED
         if args[0]=="reset":current[0]=BASE_SHA
         return ""
-    with patch.object(m,"validate_remote"),patch.object(m,"validate_diff"),patch.object(m,"record_release"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"git",side_effect=git),patch.object(m,"system",side_effect=lambda *a:actions.append(a)),patch.object(m,"healthy",side_effect=[False,True]):
+    # The rollback unit test must never read the live VPS emergency-control state.
+    with patch.object(m,"control_state",return_value={"epoch":0,"action":"resume"}),patch.object(m,"validate_remote"),patch.object(m,"validate_diff"),patch.object(m,"record_release"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"git",side_effect=git),patch.object(m,"system",side_effect=lambda *a:actions.append(a)),patch.object(m,"healthy",side_effect=[False,True]):
         with pytest.raises(m.InstallError,match="Предыдущий код восстановлен"):
             m.install(install_job())
     assert current[0]==BASE_SHA
