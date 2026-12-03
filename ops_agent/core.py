@@ -863,6 +863,9 @@ class OperationsAgent:
                 "/history ID — история поручения\n"
                 "/remember КЛЮЧ текст, /knowledge — память клуба\n"
                 "/sources — шесть Telegram-источников\n"
+                "/health — состояние очередей и рабочих процессов\n"
+                "/jc_excel ID — повторно получить актуальный Excel\n"
+                "/jc_rating_month YYYY-MM — рейтинговый месяц (R4.9)\n"
                 "/signals — вопросы и жалобы игроков\n"
                 "/replydraft ID — приватный черновик ответа, без отправки игроку\n"
                 "/postdraft ЗАДАЧА — приватный черновик поста канала\n"
@@ -888,6 +891,9 @@ class OperationsAgent:
             answer += "\nR1.4: /team_setup ID_АРТЁМА ID_ИЛЬИ, /r14_tasks, /onshift, /newtask, /train, /repeat."
             if self.staff_v14.active():
                 markup["keyboard"].append([{"text": "/r14_tasks"}, {"text": "/onshift"}])
+        elif command=="/health":
+            from .foundation_health import render
+            answer=render(self.store.conn)
         elif command in {"/digest", "/status"}:
             answer = self.store.digest()
         elif command == "/sources":
