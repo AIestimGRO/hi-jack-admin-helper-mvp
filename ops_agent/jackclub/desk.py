@@ -409,8 +409,8 @@ class ClubDesk:
                         self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
                         self.queue(f"rating-file-changed:{i}:{rev}",target,"Excel изменён. Согласования аннулированы. /jc_recheck "+str(p["tid"]));return
                     self.reviews().decide(str(p["tid"]),p["artifact"],fh,actor,True);self.save(i,"approved_pending",p,actor)
-                from .rating_worker import enabled, enqueue
-                if enabled(): enqueue(self,i,p,actor,"publish")
+                from .rating_worker import enabled, enqueue, pending
+                if enabled() or pending(self.db,i): enqueue(self,i,p,actor,"publish")
                 else: self.publish_rating(i,p,actor)
             elif action=="reject" and state in ("tables","artem","owner") and ((state in ("tables","artem") and actor in self.reviewers) or (state=="owner" and actor==self.s.owner_user_id)):
                 if state!="tables": self.reviews().decide(str(p["tid"]),p["artifact"],self.archive().file_hash(p["artifact"]),actor,False,preliminary=state=="artem")
@@ -474,7 +474,7 @@ class ClubDesk:
         final_source=chat==self.express and sender in self.approvers and text.casefold().startswith(("джек, расписание:","/jc_source"))
         rating_words=re.fullmatch(r"(?:джек[, !:]+)?(?:(?:посчитай|рассчитай|покажи|проверь|что с)\s+)?рейтинг(?:ом)?\s+за\s+вчера[.!? ]*",text.strip(),re.I)
         rating_cmd=(private_owner or private_artem or (chat==self.staff and sender in self.reviewers)) and (bool(re.match(r"^/jc_rating(?:@\w+)?(?:\s|$)",text.strip(),re.I)) or bool(rating_words))
-        resend_cmd=private_artem and bool(re.fullmatch(r"/jc_excel [1-9]\d*",text.strip()))
+        resend_cmd=private_artem and sender in {self.artem,self.s.owner_user_id} and bool(re.fullmatch(r"/jc_excel [1-9]\d*",text.strip()))
         owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"],["/jc_repost"],["/jc_recheck"])
         if not any((schedule,final_source,rating_cmd,owner_cmd,resend_cmd)): return False
         if not self.store.record_update(update): return True
@@ -574,7 +574,8 @@ class ClubDesk:
         return True
     def resend_excel(self,tid,actor,update):
         """Reissue the current immutable artifact without touching calculation or approvals."""
-        if actor not in {self.artem,self.s.owner_user_id}: raise ValueError("Unauthorized reviewer")
+        if actor not in {self.artem,self.s.owner_user_id}:
+            self.queue(f"excel-status:{update}",actor,"Повторная отправка доступна только Артёму и владельцу.");return
         row=next((x for x in self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC") if json.loads(x[2]).get("tid")==tid),None)
         if not row:
             self.queue(f"excel-status:{update}",actor,"Расчёт не найден.");return
