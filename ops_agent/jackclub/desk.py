@@ -10,7 +10,7 @@ import os
 import re
 import time
 import traceback
-from datetime import date,datetime,timedelta
+from datetime import date,datetime,timedelta,timezone
 from decimal import Decimal
 from pathlib import Path
 from dataclasses import replace,asdict
@@ -50,17 +50,24 @@ def outgoing_allowed(settings,store,row):
     reviewers={artem,settings.owner_user_id,*approvers}
     target=int(row["target_chat_id"])
     if not str(row["event_key"]).startswith("jc:"): return False
+    reminder=re.fullmatch(r"jc:review-reminder:([1-9]\d*):(\d+):([1-9]\d*)",str(row["event_key"]))
+    if reminder:
+        if target!=artem: return False
+        rec=store.conn.execute("SELECT state,payload FROM jc_jobs WHERE id=? AND kind='rating'",(int(reminder.group(1)),)).fetchone()
+        if not rec or rec[0]!="artem" or json.loads(rec[1]).get("revision")!=int(reminder.group(2)): return False
+        newest=store.conn.execute("SELECT MAX(id) FROM outgoing WHERE event_key LIKE ?",(f"jc:review-reminder:{reminder.group(1)}:{reminder.group(2)}:%",)).fetchone()
+        return newest[0]==row["id"]
     if str(row["event_key"]).startswith("jc:doc:"):
         if target not in reviewers: return False
         doc=store.conn.execute("SELECT artifact,file_hash FROM jc_documents WHERE outgoing_id=? AND target=?",(row["id"],target)).fetchone()
-        match=re.fullmatch(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(:pre)?",str(row["event_key"]))
+        match=re.fullmatch(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(:pre|:watch)?",str(row["event_key"]))
         if not doc or not match: return False
         rec=store.conn.execute("SELECT state,payload FROM jc_jobs WHERE id=? AND kind='rating'",(int(match.group(1)),)).fetchone()
         if not rec: return False
         payload=json.loads(rec[1])
         return (payload.get("artifact")==doc[0] and payload.get("file_hash")==doc[1]
                 and payload.get("revision")==int(match.group(2)) and int(match.group(3))==target
-                and ((rec[0]=="artem" and ((target==artem and not match.group(4)) or (target in approvers and match.group(4))))
+                and ((rec[0]=="artem" and ((target==artem and not match.group(4)) or (target in approvers and match.group(4)==":pre") or (target==settings.owner_user_id and match.group(4)==":watch")))
                      or (rec[0]=="blocked" and not match.group(4))
                      or (rec[0]=="owner" and target==settings.owner_user_id and not match.group(4))))
     return target in {express,staff,*reviewers}
@@ -137,8 +144,8 @@ class ClubDesk:
     def queue(self,key,target,text,buttons=(),reply=None):
         markup={"inline_keyboard":[[{"text":label,"callback_data":data}] for label,data in buttons]} if buttons else None
         return self.store.queue("jc:"+key,target,text,reply_to=reply,markup=markup)
-    def doc(self,i,p,target,text,buttons,version,preliminary=False):
-        suffix=":pre" if preliminary else ""
+    def doc(self,i,p,target,text,buttons,version,preliminary=False,watch=False):
+        suffix=":watch" if watch else ":pre" if preliminary else ""
         oid=self.queue(f"doc:{i}:{version}:{target}{suffix}",target,text,buttons)
         self.db.execute("INSERT OR IGNORE INTO jc_documents VALUES(?,?,?,?)",(oid,target,p["artifact"],p["file_hash"]))
     def source_message(self,message):
@@ -242,6 +249,8 @@ class ClubDesk:
             self.reviews().submit(result,fh);self.save(i,"artem",p,actor)
             buttons=[("Подтвердить",f"jc:artem:{i}"),("Есть замечания",f"jc:reject:{i}")]
             self.doc(i,p,self.artem,text+" Проверь Excel.",buttons,p["revision"])
+            if writer:
+                self.doc(i,p,self.s.owner_user_id,text+" Копия для контроля. Ожидаю согласования Артёма.",[],p["revision"],watch=True)
             if not writer:
                 for reviewer in sorted(self.approvers-{self.artem}):
                     self.doc(i,p,reviewer,text+" Можно проверить вместо Артёма.",buttons,p["revision"],preliminary=True)
@@ -539,8 +548,29 @@ class ClubDesk:
             log.warning("JACK CLUB input failed: %s",type(exc).__name__)
             self.queue(f"input-error:{update}",chat,"Не удалось подготовить операцию. Проверь точный список, дату, параметры подключения и полномочия; ничего не записано.")
         return True
+    def remind_reviewers(self,now=None):
+        """Twenty-minute intervals from confirmed Telegram delivery, per immutable revision."""
+        now=now or datetime.now(timezone.utc)
+        with self.db:
+            for i,raw in self.db.execute("SELECT id,payload FROM jc_jobs WHERE kind='rating' AND state='artem'").fetchall():
+                p=json.loads(raw)
+                rev=p["revision"]
+                receipt=self.db.execute("SELECT sent_at FROM outgoing WHERE event_key=? AND sent_message_id IS NOT NULL",(f"jc:doc:{i}:{rev}:{self.artem}",)).fetchone()
+                if not receipt or not receipt[0]: continue
+                try:
+                    delivered=datetime.fromisoformat(receipt[0])
+                    if delivered.tzinfo is None: delivered=delivered.replace(tzinfo=timezone.utc)
+                    slot=int((now-delivered).total_seconds()//1200)
+                except (ValueError,TypeError): continue
+                if slot<1: continue
+                self.queue(f"review-reminder:{i}:{rev}:{slot}",self.artem,
+                    f"Артём, ожидаю согласования рейтинга {p['title']} #{p['tid']} (версия {rev}). Проверь Excel в личном чате и нажми «Подтвердить» или «Есть замечания».")
+
     def tick(self):
-        if not self.cfg or not self.s.sending_enabled or os.getenv("HJOPS_JACKCLUB_AUTO_RATING")!="true" or time.monotonic()<self.next_tick: return
+        if not self.cfg or not self.s.sending_enabled: return
+        try: self.remind_reviewers()
+        except Exception as exc: log.warning("JACK CLUB review reminder failed: %s",type(exc).__name__)
+        if os.getenv("HJOPS_JACKCLUB_AUTO_RATING")!="true" or time.monotonic()<self.next_tick: return
         self.next_tick=time.monotonic()+600
         try:
             read,_=clients();now=datetime.now(MSK)
