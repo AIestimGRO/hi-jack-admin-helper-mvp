@@ -22,6 +22,7 @@ from .ai import OpenAIAnalyzer, RuleAnalyzer
 from .core import OperationsAgent, Settings, Store
 from .staff_v14 import authorize_outgoing
 from .jackclub.desk import outgoing_allowed as jc_outgoing_allowed, document_attachment
+from .filedesk import attachment as file_attachment, leaders as file_leaders, MAX_FILE
 
 
 class TelegramError(RuntimeError):
@@ -127,12 +128,16 @@ class TelegramAPI:
 
 
     def send_review_document(self, path, chat_id, caption, markup):
+        return self.send_document(path.read_bytes(), 'JACK_CLUB_rating.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', chat_id, caption, markup)
+
+    def send_document(self, data, name, mime, chat_id, caption, markup=None):
         import uuid
+        if not isinstance(data,bytes) or not 0<len(data)<=MAX_FILE or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}\.[A-Za-z0-9]{2,5}',name) or not re.fullmatch(r'[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+',mime): raise ValueError('invalid document')
         boundary="hjclub"+uuid.uuid4().hex
         chunks=[]
         for key,value in {"chat_id":str(chat_id),"caption":caption[:900],"reply_markup":json.dumps(markup or {},ensure_ascii=False)}.items():
             chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n").encode())
-        chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"JACK_CLUB_rating.xlsx\"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n").encode()+path.read_bytes()+b"\r\n")
+        chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n").encode()+data+b"\r\n")
         chunks.append((f"--{boundary}--\r\n").encode())
         request=Request(self._base_url+"sendDocument",data=b"".join(chunks),headers={"Content-Type":"multipart/form-data; boundary="+boundary},method="POST")
         class NoRedirect(HTTPRedirectHandler):
@@ -206,6 +211,29 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
         (f.terminal=0 AND f.next_at<=?)) ORDER BY o.id LIMIT 20""", (now,)).fetchall()
     for row in rows:
         target = int(row["target_chat_id"])
+        if str(row["event_key"]).startswith("files:doc:"):
+            try:
+                x=file_attachment(settings,store,row)
+                sent=api.send_document(x["data"],x["name"],x["mime"],target,row["text"])
+                msg=sent.get("message_id") if isinstance(sent,dict) else None
+                if type(msg) is not int: raise TelegramError("Invalid document receipt")
+                store.sent(row["id"],msg)
+                count+=1
+                if x["roundtrip"]:
+                    import hashlib
+                    try:
+                        actual=api.download_file(sent["document"]["file_id"],MAX_FILE)
+                        status="OK — SHA256 совпал" if hashlib.sha256(actual).hexdigest()==x["sha"] else "FAIL — содержимое изменилось"
+                    except Exception as exc: status="FAIL — "+type(exc).__name__
+                    store.queue("owner-files-roundtrip:"+str(row["id"]),target,x["name"]+": "+status)
+                with store.conn:
+                    store.conn.execute("DELETE FROM file_outbox WHERE outgoing_id=?",(row["id"],))
+            except TelegramError as error:
+                record_delivery_failure(store,row,error)
+                if error.code==429: break
+            except (ValueError,OSError):
+                record_delivery_failure(store,row,TelegramError("File attachment unavailable",code=400,category="invalid_attachment"))
+            continue
         if str(row["event_key"]).startswith("jc:"):
             if not jc_outgoing_allowed(settings,store,row):
                 store.sent(row["id"])
@@ -304,8 +332,9 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
             and str(target) == os.getenv("HJOPS_IIKO_REPORT_CHAT_ID", "").strip()
             and str(row["event_key"]).startswith("iiko-report:")
         )
+        file_reply = (os.getenv("HJOPS_FILES_ENABLED")=="true" and target in file_leaders(settings) and str(row["event_key"]).startswith(("owner-files:","owner-files-roundtrip:")))
         if (target != settings.owner_user_id and target not in settings.operations_chat_ids
-                and not scoped_dialogue and not iiko_report):
+                and not scoped_dialogue and not iiko_report and not file_reply):
             # Only a source-threaded, opt-in dialogue may leave for strategy/staff/dealer.
             raise RuntimeError(f"Blocked outgoing message id={row['id']} outside allowlist")
         payload: dict = {"chat_id": target, "text": row["text"]}
@@ -469,6 +498,7 @@ def main() -> None:
                             strategy_analyzer=strategy_analyzer,
                             dialogue_analyzer=dialogue_analyzer)
     agent.media_v1.download = api.download_file
+    agent.files.download = api.download_file
     agent.jackclub.download = api.download_file
     if args.once:
         poll_once(api, settings, store, agent)

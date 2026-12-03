@@ -29,6 +29,7 @@ from .staff_v14 import StaffDesk
 from .stock_v22 import StockDesk
 from .memory_v2 import MemoryDesk
 from .media_v1 import MediaDesk
+from .filedesk import FileDesk
 from .shift_checklist import ShiftChecklist
 from .iiko_bridge import IikoDesk
 from .jackside import JacksideDesk
@@ -468,6 +469,7 @@ class OperationsAgent:
         self.memory_v2 = MemoryDesk(settings, store)
         self.dialogue.memory = self.memory_v2
         self.media_v1 = MediaDesk(settings, store, dialogue_analyzer or self.analyzer)
+        self.files = FileDesk(settings, store, dialogue_analyzer or self.analyzer)
         self.shift_checklist = ShiftChecklist(settings, store, self.staff_v14, self.stock_v22)
         leadership = load_private_profile(
             settings.leadership_profile_path, frozenset({"context"})
@@ -554,6 +556,8 @@ class OperationsAgent:
                 if self.stock_v22.handle(update_id, message, chat_id, sender_id, text):
                     return
                 if self.staff_v14.handle(update_id, message, role, chat_id, sender_id, text):
+                    return
+                if self.files.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return
                 if self.media_v1.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return
