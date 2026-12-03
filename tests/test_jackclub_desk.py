@@ -72,3 +72,24 @@ class DeskTests(unittest.TestCase):
         self.assertIn("задача #2",out)
         self.assertIn("Ожидаю",out)
         self.assertIn("/jc_repost 125",out)
+
+
+    def test_finish_rating_uses_archive_hash_and_sends_both_review_copies(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        from ops_agent.jackclub.desk import ClubDesk
+        desk=ClubDesk.__new__(ClubDesk)
+        desk.s=SimpleNamespace(owner_user_id=456)
+        desk.artem=123;desk.approvers={456}
+        desk.archive=Mock();desk.archive.return_value.file_hash.return_value="hash"
+        desk.reviews=Mock();desk.save=Mock();desk.doc=Mock()
+        p={"file_hash":"hash","artifact":"test-artifact","preview_mode":"live","preview":{"ok":True},
+           "open_rows":0,"title":"Synthetic","tid":125,"revision":3}
+        result=SimpleNamespace(issues=[],players=[],bank=5000,ready=True)
+        desk.finish_rating(1,p,456,result)
+        desk.reviews.return_value.submit.assert_called_once_with(result,"hash")
+        desk.save.assert_called_once_with(1,"artem",p,456)
+        self.assertEqual([call.args[2] for call in desk.doc.call_args_list],[123,456])
+        self.assertTrue(desk.doc.call_args_list[-1].kwargs["watch"])
+        desk.archive.return_value.file_hash.return_value="changed"
+        with self.assertRaises(ValueError): desk.finish_rating(1,p,456,result)
