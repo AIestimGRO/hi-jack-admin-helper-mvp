@@ -9,6 +9,7 @@ import hashlib
 import html
 import json
 import logging
+import os
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -57,9 +58,13 @@ def task_groups(settings):
     return settings.task_suggestion_chat_ids | settings.staff_chat_ids
 
 
+def compact():
+    return os.getenv('HJOPS_STAFF_COMPACT_ENABLED')=='true'
+
+
 def enabled(settings, db):
     return (settings.management_enabled and settings.multichat_enabled
-            and bool(settings.task_suggestion_chat_ids) and len(_ids(db)) == 2)
+            and bool(settings.task_suggestion_chat_ids) and {'artem','ilya'} <= set(_ids(db)))
 
 
 def managers(settings):
@@ -142,6 +147,13 @@ class StaffDesk:
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS r14_team(role TEXT PRIMARY KEY, user_id INTEGER UNIQUE NOT NULL);
         CREATE TABLE IF NOT EXISTS r14_private(user_id INTEGER PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS r14_team_names(user_id INTEGER PRIMARY KEY,name TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS r14_shift_mode(item_id INTEGER PRIMARY KEY,mode TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS r14_card_inputs(user_id INTEGER,chat_id INTEGER,item_id INTEGER,anchor INTEGER,action TEXT,
+          revision INTEGER,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,chat_id,item_id));
+        CREATE TABLE IF NOT EXISTS r14_attendance_query(user_id INTEGER,chat_id INTEGER,day TEXT,prompt_id INTEGER,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,chat_id));
+        CREATE TABLE IF NOT EXISTS r14_arrivals(day TEXT,user_id INTEGER,clock TEXT,confirmed_at TEXT,PRIMARY KEY(day,user_id));
         CREATE TABLE IF NOT EXISTS r14_attendance(
           day TEXT NOT NULL,user_id INTEGER NOT NULL,status TEXT NOT NULL,eta TEXT NOT NULL DEFAULT '',
           updated_at TEXT NOT NULL, PRIMARY KEY(day,user_id));
@@ -210,7 +222,11 @@ class StaffDesk:
         return next((r for r, u in self.team().items() if u == user_id), "")
 
     def name(self, user_id):
-        return NAMES.get(self.role(user_id), "Не назначен")
+        if not user_id: return "Не назначен"
+        role=self.role(user_id)
+        if role in NAMES: return NAMES[role]
+        row=self.db.execute("SELECT name FROM r14_team_names WHERE user_id=?",(user_id,)).fetchone()
+        return row[0] if role and row else "Не назначен"
 
     def mention(self, user_id):
         return f'<a href="tg://user?id={int(user_id)}">{esc(self.name(user_id))}</a>' if self.role(user_id) else "Ответственный"
@@ -231,7 +247,7 @@ class StaffDesk:
         if not (self.s.management_enabled and self.s.multichat_enabled and self.s.task_suggestion_chat_ids):
             return "Сначала нужен явно настроенный рабочий STAFF и режим управления."
         old = self.team()
-        if old and old != {"artem":a, "ilya":b}:
+        if old and (old.get("artem")!=a or old.get("ilya")!=b):
             return "Справочник уже настроен. Замена ID требует отдельной проверенной миграции."
         self.db.executemany("INSERT OR IGNORE INTO r14_team(role,user_id) VALUES(?,?)",
                             (("artem",a),("ilya",b)))
@@ -246,9 +262,58 @@ class StaffDesk:
         status = self.attendance(now)
         labels = {"present":"на месте","late":"в пути/опаздывает","left":"смену закончил"}
         return "Смена (фактические сообщения):\n" + "\n".join(
-            f"{NAMES[role]}: {labels.get(status.get(uid, ('',''))[0], 'не подтвердил присутствие')}"
+            f"{self.name(uid)}: {labels.get(status.get(uid, ('',''))[0], 'не подтвердил присутствие')}"
             + (f", {status[uid][1]}" if uid in status and status[uid][1] else "")
-            for role,uid in self.team().items())
+            + self.arrival_label(uid,now) for role,uid in self.team().items())
+
+    def arrival_label(self,user,now=None):
+        day=(now or datetime.now(timezone.utc)).astimezone(MSK).date().isoformat()
+        row=self.db.execute("SELECT clock FROM r14_arrivals WHERE day=? AND user_id=?",(day,user)).fetchone()
+        return f", прибытие {row[0]} МСК (со слов сотрудника)" if row else ""
+
+    def clarify_attendance(self,update,message,chat,sender,text,now=None):
+        if not compact() or not self.s.sending_enabled: return False
+        now=now or datetime.now(timezone.utc)
+        day=now.astimezone(MSK).date().isoformat()
+        q=self.db.execute("""SELECT q.*,o.sent_message_id FROM r14_attendance_query q JOIN outgoing o ON o.id=q.prompt_id
+            WHERE q.user_id=? AND q.chat_id=? AND q.day=? AND q.created_at>=datetime('now','-30 minutes')""",(sender,chat,day)).fetchone()
+        reply=(message.get("reply_to_message") or {}).get("message_id")
+        value=text.strip()
+        if q:
+            anchored=bool(q["sent_message_id"] and reply==q["sent_message_id"])
+            positive=re.fullmatch(r"(?:да[,! .]+)?(?:приш[её]л\s+)?(?:в\s+)?(\d{1,2})[:.](\d{2})[.! ]*",value,re.I)
+            explicit=bool(positive and re.match(r"^(?:да\b|приш[её]л\b)",value,re.I))
+            if anchored or explicit:
+                if positive:
+                    h,m=map(int,positive.groups())
+                    local=now.astimezone(MSK)
+                    if h>23 or m>59 or (h,m)>(local.hour,local.minute):
+                        if self.store.record_update(update):
+                            self.queue(f"attendance:invalid:{update}",chat,"Укажи фактическое время прибытия сегодня, например «Да, в 13:55».",reply=message["message_id"])
+                        return True
+                    if self.store.record_update(update):
+                        self.mark_attendance(sender,"На смене",now)
+                        self.db.execute("INSERT OR REPLACE INTO r14_arrivals VALUES(?,?,?,?)",(day,sender,f"{h:02}:{m:02}",now.isoformat()))
+                        self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=? AND chat_id=?",(sender,chat))
+                        if q["sent_message_id"]:
+                            self.queue(f"edit:attendance:{sender}:{update}",chat,f"{self.name(sender)}: явка подтверждена, {h:02}:{m:02} МСК (со слов сотрудника).",reply=q["sent_message_id"])
+                        self.sync(now)
+                    return True
+                if re.match(r"^нет\b",value,re.I):
+                    if self.store.record_update(update):
+                        self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=? AND chat_id=?",(sender,chat))
+                        if q["sent_message_id"]: self.queue(f"edit:attendance:{sender}:{update}",chat,"Явка не подтверждена.",reply=q["sent_message_id"])
+                    return True
+                if re.fullmatch(r"да[.! ]*",value,re.I):
+                    if self.store.record_update(update):
+                        self.queue(f"attendance:clock:{update}",chat,"Во сколько пришёл? Ответь «Да, в ЧЧ:ММ».",reply=message["message_id"])
+                    return True
+        if not re.fullmatch(r"(?:я\s+)?(?:уже\s+)?(?:тут|здесь)[.! ]*",value,re.I) or self.attendance(now).get(sender,("",""))[0]=="present":
+            return False
+        if self.store.record_update(update) and not q:
+            oid=self.queue(f"attendance:clarify:{update}",chat,f"{self.name(sender)}, ты уже в клубе, на смене? Во сколько пришёл? Ответь «Да, в ЧЧ:ММ» или «Нет».",reply=message["message_id"])
+            if oid: self.db.execute("INSERT OR REPLACE INTO r14_attendance_query(user_id,chat_id,day,prompt_id) VALUES(?,?,?,?)",(sender,chat,day,oid))
+        return True
 
     def mark_attendance(self, sender, text, now=None):
         if not self.role(sender):
@@ -288,7 +353,8 @@ class StaffDesk:
         bar = bool(re.search(r"бар|кальян|посуд|напит|холодильник|кол[ау]|лед|лёд",low))
         admin = bool(re.search(r"турнир|дилер|фишк|стек|рассад|накладн|рейтинг|админ",low))
         if bar != admin:
-            return self.team()["ilya" if bar else "artem"]
+            candidate=self.team().get("ilya" if bar else "artem")
+            return candidate if candidate in present else None
         return None
 
     def resolve(self, text):
@@ -297,7 +363,31 @@ class StaffDesk:
             return self.team().get("artem")
         if name in {"илья","илье","илью","ilya"}:
             return self.team().get("ilya")
+        if compact():
+            if name.isdecimal() and int(name) in self.team().values(): return int(name)
+            matches=[u for u in self.team().values() if self.name(u).casefold().replace("ё","е")==name]
+            if len(matches)==1:return matches[0]
         return None
+
+    def shift_mode(self,n):
+        row=self.db.execute("SELECT mode FROM r14_shift_mode WHERE item_id=?",(n,)).fetchone()
+        return row[0] if row else ""
+
+    def assign_shift(self,n,actor,mode):
+        if mode not in {"auto","claim"}: raise ValueError("Invalid shift mode")
+        self.assign(n,None,actor,False)
+        self.db.execute("INSERT OR REPLACE INTO r14_shift_mode VALUES(?,?)",(n,mode))
+        self.manager._history(n,"r14_shift_mode",actor,mode)
+
+    def roster_buttons(self,n,proposal=False):
+        buttons=[]
+        for role,u in self.team().items():
+            data=f"hj:task:{role if role in NAMES else 'u'+str(u)}:{n}" if proposal else f"r14:pick:{n}:{u:x}"
+            buttons.append(_button(self.name(u),data))
+        rows=[buttons[i:i+2] for i in range(0,len(buttons),2)]
+        rows.append([_button("Кто на смене",f"hj:task:shift:{n}" if proposal else f"r14:shift:{n}"),
+                     _button("Вся смена",f"hj:task:claimshift:{n}" if proposal else f"r14:claimshift:{n}")])
+        return rows
 
     def eligible(self, item):
         return bool(item and ((item["source_type"] in {"operations","staff"} and
@@ -308,6 +398,7 @@ class StaffDesk:
         return self.db.execute("SELECT * FROM r14_tasks WHERE item_id=?", (item_id,)).fetchone()
 
     def assign(self, item_id, user_id, actor, personal=True):
+        if personal: self.db.execute("DELETE FROM r14_shift_mode WHERE item_id=?",(item_id,))
         previous = self.meta(item_id)
         if previous and previous["user_id"] == user_id and bool(previous["personal"]) == bool(personal):
             return
@@ -341,7 +432,14 @@ class StaffDesk:
                 actor=audit[0] if audit and audit[0] in managers(self.s) else self.s.owner_user_id
                 self.assign(row["id"],explicit,actor,True)
             elif row["status"]=="approved" and meta["user_id"] is None and not meta["personal"]:
+                mode=self.shift_mode(row["id"]) if compact() else ""
+                if mode=="claim": continue
                 chosen = self.recommend(row["summary"],now)
+                if mode=="auto":
+                    present=[u for u,(state,_) in self.attendance(now).items() if state=="present" and u in self.team().values()]
+                    if present and not chosen:
+                        day=(now or datetime.now(timezone.utc)).astimezone(MSK).date().isoformat()
+                        chosen=next((x[0] for x in self.db.execute("SELECT user_id FROM r14_attendance WHERE day=? AND status='present' ORDER BY updated_at,user_id",(day,)) if x[0] in present),None)
                 if chosen:
                     self.assign(row["id"],chosen,self.s.owner_user_id,False)
             elif not meta["personal"] and meta["user_id"]:
@@ -379,11 +477,14 @@ class StaffDesk:
         if row["reported_at"]: return "Отчёт на проверке"
         if row["issue"]: return "Есть проблема"
         if row["request_due"]: return "Запрошен перенос"
+        if compact() and not row["user_id"] and self.shift_mode(row["id"]): return "Ожидает исполнителя смены"
         return "В работе" if row["accepted_at"] else "Назначено"
 
     def card(self,row,private=False):
         n = row["id"]
         label = self.mention(row["user_id"]) if row["user_id"] else (esc(row["assignee"]) + " (ID не подтверждён)" if row["assignee"] else "Не назначен")
+        if compact() and not row["user_id"] and self.shift_mode(n):
+            label="Кто на смене" if self.shift_mode(n)=="auto" else "Вся смена (взять в работу)"
         actor = ("владелец" if row["assigned_by"]==self.s.owner_user_id else
                  "руководитель" if row["assigned_by"] in managers(self.s) else "не указан")
         text = (f"<b>Задача #{n}</b> • {esc(self.status(row))}\n{esc(clean(row['summary'],350))}\n"
@@ -617,7 +718,17 @@ class StaffDesk:
             self.queue(f"personal:{update}",actor,self.board(rows,"Предложения на проверку (не поручения)"),
                 {"inline_keyboard":[[_button(f"Открыть #{r['id']}",f"r14:open:{r['id']}")] for r in rows[:16]]},raw=True)
             return True
-        if cmd=="/onshift": answer=self.shift_text()
+        if cmd=="/team_add" and actor==self.s.owner_user_id and compact():
+            args=tail.split(maxsplit=1)
+            if len(args)!=2 or not args[0].isdecimal() or not 0<int(args[0])<2**53 or int(args[0]) in managers(self.s) or int(args[0]) in self.team().values() or len(self.team())>=12:
+                answer="Формат: /team_add TELEGRAM_ID Имя. Только новый сотрудник, максимум 12."
+            elif not re.fullmatch(r"[А-Яа-яЁёA-Za-z][А-Яа-яЁёA-Za-z -]{1,39}",args[1].strip()) or self.resolve(args[1]):
+                answer="Укажи уникальное имя сотрудника."
+            else:
+                uid=int(args[0]);self.db.execute("INSERT INTO r14_team VALUES(?,?)",("u"+str(uid),uid))
+                self.db.execute("INSERT INTO r14_team_names VALUES(?,?)",(uid,args[1].strip()))
+                answer=f"Сотрудник {self.name(uid)} добавлен. Для личных задач нужно открыть бота и нажать /start."
+        elif cmd=="/onshift": answer=self.shift_text()
         elif cmd=="/newtask" or re.match(r"^(?:джек[, ]+)?поставь задачу\s",text,re.I):
             if cmd=="/newtask":
                 brief=tail
@@ -641,7 +752,9 @@ class StaffDesk:
             if cmd=="/assign":
                 user=self.resolve(parts[2]) if len(parts)==3 else None
                 current=self.task(n)
-                if user and item["status"] in {"pending","approved"} and not (current and current["reported_at"]):
+                if compact() and len(parts)==3 and parts[2].casefold() in {"смена","вся смена"} and item["status"] in {"pending","approved"} and not (current and current["reported_at"]):
+                    self.assign_shift(n,actor,"claim" if parts[2].casefold()=="вся смена" else "auto");answer="Назначение на смену сохранено."
+                elif user and item["status"] in {"pending","approved"} and not (current and current["reported_at"]):
                     self.assign(n,user,actor);answer=f"Задача #{n}: {self.name(user)}."
                 else: answer="Укажи открытый пункт и Артёма или Илью."
             elif cmd=="/due":
@@ -731,6 +844,7 @@ class StaffDesk:
         if not private and chat in self.s.task_suggestion_chat_ids and employee and text.strip():
             if self.db.execute("SELECT 1 FROM processed_updates WHERE update_id=?",(update,)).fetchone():
                 return True
+            if self.clarify_attendance(update,message,chat,sender,text): return True
             result=self.mark_attendance(sender,text)
             if result is not None:
                 if self.store.record_update(update):
