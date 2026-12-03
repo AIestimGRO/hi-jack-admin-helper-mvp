@@ -22,6 +22,7 @@ from .ai import OpenAIAnalyzer, RuleAnalyzer
 from .core import OperationsAgent, Settings, Store
 from .staff_v14 import authorize_outgoing
 from .jackclub.desk import outgoing_allowed as jc_outgoing_allowed, document_attachment
+from .owner_control import outgoing_allowed as cross_outgoing_allowed
 from .filedesk import attachment as file_attachment, leaders as file_leaders, MAX_FILE
 
 
@@ -320,6 +321,10 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
                     logging.info("R1.4 board is available but pin permission is missing")
             count += 1
             continue
+        owner_cross = str(row["event_key"]).startswith("owner-cross-send:")
+        if owner_cross and not cross_outgoing_allowed(settings,store,row):
+            store.sent(row["id"])
+            continue
         scoped_dialogue = (
             settings.multichat_enabled and settings.dialogue_enabled
             and target in settings.dialogue_chat_ids
@@ -334,7 +339,7 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
         )
         file_reply = (os.getenv("HJOPS_FILES_ENABLED")=="true" and target in file_leaders(settings) and str(row["event_key"]).startswith(("owner-files:","owner-files-roundtrip:")))
         if (target != settings.owner_user_id and target not in settings.operations_chat_ids
-                and not scoped_dialogue and not iiko_report and not file_reply):
+                and not scoped_dialogue and not iiko_report and not file_reply and not owner_cross):
             # Only a source-threaded, opt-in dialogue may leave for strategy/staff/dealer.
             raise RuntimeError(f"Blocked outgoing message id={row['id']} outside allowlist")
         payload: dict = {"chat_id": target, "text": row["text"]}
@@ -342,7 +347,7 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
             payload["reply_markup"] = json.loads(row["reply_markup_json"])
         if row["reply_message_id"] is not None:
             source_anchored = str(row["event_key"]).startswith(
-                ("dialogue:", "task-proposal:", "task-decision:")
+                ("dialogue:", "task-proposal:", "task-decision:", "owner-cross-send:")
             )
             payload["reply_parameters"] = {
                 "message_id": int(row["reply_message_id"]),
