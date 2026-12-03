@@ -3,7 +3,17 @@ set -euo pipefail
 umask 022
 cd /opt/hi-jack-ops-agent-test
 id hjdev >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin hjdev
-install -d -o root -g hjops -m 2770 /var/lib/hi-jack-ops-developer{,/requests,/results}
+install -d -o root -g hjops -m 2770 /var/lib/hi-jack-ops-developer{,/requests,/results,/lifecycle,/install_requests}
+install -d -o root -g hjops -m 2750 /var/lib/hi-jack-ops-developer/install_results
+install -d -o hjops -g hjops -m 0700 /var/lib/hi-jack-ops-agent-test/dev-backups
+install -d -o root -g root -m 0755 /usr/local/lib/hjops-deploy
+install -o root -g root -m 0644 deploy/jack-dev-installer.py /usr/local/lib/hjops-deploy/installer.py
+install -o root -g root -m 0644 deploy/systemd/hi-jack-ops-dev-installer.service /etc/systemd/system/
+install -o root -g root -m 0644 deploy/systemd/hi-jack-ops-dev-installer.timer /etc/systemd/system/
+# The original updater targets a superseded branch. Do not run both installers.
+if systemctl list-unit-files hi-jack-ops-updater.timer --no-legend | grep -q '^hi-jack-ops-updater.timer'; then
+    systemctl disable --now hi-jack-ops-updater.timer
+fi
 PID="$(systemctl show hi-jack-ops-agent-test.service -p MainPID --value)"
 python3 - "$PID" <<'PY'
 import os,sys
@@ -29,8 +39,9 @@ install -m 0644 deploy/systemd/hi-jack-ops-developer.timer /etc/systemd/system/
 install -d -m 0755 /etc/systemd/system/hi-jack-ops-agent-test.service.d
 printf '[Service]\nReadWritePaths=/var/lib/hi-jack-ops-developer\nEnvironment=HJOPS_DEVELOPER_ENABLED=true\n' > /etc/systemd/system/hi-jack-ops-agent-test.service.d/93-developer.conf
 systemctl daemon-reload
-systemctl enable --now hi-jack-ops-developer.timer
+systemctl enable --now hi-jack-ops-developer.timer hi-jack-ops-dev-installer.timer
 systemctl restart hi-jack-ops-agent-test.service
 systemctl is-active --quiet hi-jack-ops-agent-test.service
 systemctl is-active --quiet hi-jack-ops-developer.timer
+systemctl is-active --quiet hi-jack-ops-dev-installer.timer
 echo "=== JACK DEVELOPER READY ==="

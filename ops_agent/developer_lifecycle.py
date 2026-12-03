@@ -202,10 +202,13 @@ def watch(root,gh,repair,now=None):
             result=load(job_path(root,"results",job["id"]))
             if register(root,gh,job,result): return True
         except (OSError,ValueError,KeyError,DevError): continue
-    for p in sorted((root/"lifecycle").glob("*.json")):
+    states=[]
+    for p in (root/"lifecycle").glob("*.json"):
         try: state=load(p)
         except (OSError,ValueError): continue
-        if state.get("status") in TERMINAL or now-state.get("checked_at",0)<45: continue
+        if state.get("status") not in TERMINAL: states.append((state.get("checked_at",0),p,state))
+    for checked,p,state in sorted(states,key=lambda x:(x[0],x[1].name)):
+        if now-checked<45: continue
         state["checked_at"]=now
         atomic(p,state)
         try:
