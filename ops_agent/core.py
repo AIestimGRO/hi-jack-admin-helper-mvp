@@ -540,6 +540,11 @@ class OperationsAgent:
                         self.store.queue(f"owner-channel-id:{update_id}", sender_id,
                                          f"ID пересланного канала: {forward_chat['id']}")
                 return
+            if permitted_chats(self.settings) and any(message.get(k) for k in ("forward_origin","forward_from","forward_from_chat","is_automatic_forward")):
+                with self.store.conn:
+                    if self.store.record_update(update_id):
+                        self.owner_control.capture_forward(update_id,message)
+                return
         if (event_type == "message" and chat.get("type") in {"group", "supergroup"}
                 and sender_id == self.settings.owner_user_id
                 and text.strip().split("@", 1)[0].strip().lower() == "/chatid"):
