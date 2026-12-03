@@ -491,10 +491,14 @@ class StaffDesk:
                 f"Ответственный: {label}\nНазначил/согласовал: {actor}\n"
                 f"Срок: {esc(_show_date(row['due_at_utc']))}\n"
                 f"Приоритет: {'высокий' if row['priority']=='high' else 'обычный'}")
-        if private:
+        if private or compact():
             if row["report"]: text += "\nОтчёт: "+esc(row["report"][:1000])
             if row["issue"]: text += "\nПроблема: "+esc(row["issue"][:350])
             if row["request_due"]: text += "\nЗапрос срока: "+esc(row["request_due"][:200])
+        if compact() and not private:
+            pending=self.db.execute("SELECT action FROM r14_card_inputs WHERE item_id=? AND revision=? AND created_at>=datetime('now','-30 minutes') ORDER BY created_at DESC LIMIT 1",(n,row["revision"])).fetchone()
+            if pending:
+                text+="\n↳ Ответь на эту карточку: "+{"issue":"причина проблемы","due":"новый срок (ISO, с часовым поясом)","report":"текст или фотоотчёт"}[pending[0]]
         buttons=[]
         if row["status"]=="pending":
             buttons.append([_button("✅ Утвердить",f"r14:approve:{n}"),_button("❌ Отклонить",f"r14:reject:{n}")])
@@ -504,9 +508,14 @@ class StaffDesk:
             elif row["user_id"]:
                 buttons.extend([[_button("Принял в работу",f"r14:accept:{n}"),_button("Выполнено",f"r14:report:{n}")],
                     [_button("Перенести срок",f"r14:due:{n}"),_button("Есть проблема",f"r14:issue:{n}")]])
+        if compact() and row["status"]=="approved" and not row["user_id"] and self.shift_mode(n)=="claim":
+            buttons.append([_button("Взять в работу",f"r14:take:{n}")])
         if row["status"] in {"pending","approved"} and not row["reported_at"]:
-            buttons.append([_button("Артёму",f"r14:artem:{n}"),_button("Илье",f"r14:ilya:{n}")])
-        if private and row["status"]=="approved" and row["request_due"]:
+            if compact():
+                if row["user_id"]: buttons.append([_button("Переназначить",f"r14:choose:{n}")])
+                else: buttons.extend(self.roster_buttons(n))
+            else: buttons.append([_button("Артёму",f"r14:artem:{n}"),_button("Илье",f"r14:ilya:{n}")])
+        if (private or compact()) and row["status"]=="approved" and row["request_due"]:
             token=hashlib.sha256(row["request_due"].encode()).hexdigest()[:10]
             buttons.append([_button("Согласовать срок",f"r14:approve_due:{n}:{token}"),_button("Отклонить перенос",f"r14:reject_due:{n}:{token}")])
         return text,{"inline_keyboard":buttons}
@@ -516,6 +525,15 @@ class StaffDesk:
             f"#{r['id']} {esc(self.status(r))} · {esc(self.name(r['user_id']))} · "
             f"{esc(_show_date(r['due_at_utc']))}\n{esc(clean(r['summary'],100))}" for r in rows[:16])
             if rows else "Открытых задач нет.") + (f"\nВсего: {len(rows)}. /tasks" if len(rows)>16 else "")
+
+    def adopt_proposal(self,n,chat,base_id):
+        # The existing proposal becomes the one canonical group card.
+        self.db.execute("""INSERT OR IGNORE INTO r14_render(kind,chat_id,item_id,version,signature,base_id)
+            VALUES('card',?,?,0,'',?)""",(chat,n,base_id))
+        row=self.task(n)
+        if row:
+            text,markup=self.card(row)
+            self.render("card",chat,n,text,markup)
 
     def render(self,kind,chat,item,text,markup=None):
         signature=hashlib.sha256((text+json.dumps(markup,sort_keys=True,ensure_ascii=False)).encode()).hexdigest()
@@ -530,7 +548,10 @@ class StaffDesk:
             base_id=base["id"]
         elif base and base["sent_message_id"]:
             base_id=base["id"]
-            self.queue(f"edit:{kind}:{chat}:{item}:{version}",chat,text,markup,base["sent_message_id"],raw=True)
+            waiting=self.db.execute("SELECT id FROM outgoing WHERE event_key GLOB ? AND sent_at IS NULL ORDER BY id DESC LIMIT 1",(f"r14:edit:{kind}:{chat}:{item}:*",)).fetchone() if compact() else None
+            if waiting:
+                self.db.execute("UPDATE outgoing SET text=?,reply_markup_json=? WHERE id=?",(bounded_html(text),json.dumps(markup,ensure_ascii=False) if markup else None,waiting[0]))
+            else: self.queue(f"edit:{kind}:{chat}:{item}:{version}",chat,text,markup,base["sent_message_id"],raw=True)
         else:
             base_id=self.queue(f"{kind}:{chat}:{item}:{version}",chat,text,markup,raw=True)
         self.db.execute("""INSERT INTO r14_render(kind,chat_id,item_id,version,signature,base_id)
@@ -593,7 +614,7 @@ class StaffDesk:
         # If submitted inside the source chat, that report is already there.
         # Otherwise publish the report back only to the original group.
         if source in task_groups(self.s) and chat!=source:
-            self.queue(f"origin_report:{n}:{update}:{source}",source,card,markup,raw=True)
+            if not compact(): self.queue(f"origin_report:{n}:{update}:{source}",source,card,markup,raw=True)
             destinations.append(source)
         if target is not None and target!=sender:
             self.queue(f"review:{n}:{update}:{target}",target,card,markup if target in managers(self.s) else None,raw=True)
@@ -609,7 +630,7 @@ class StaffDesk:
         if chat!=sender and not self.visible(row,chat): return
         if action=="report":
             ok=self.report(row,sender,text,photo,update,chat)
-            if ok: self.queue(f"prompt:ack:{update}",chat,"Отчёт сохранён. Статус задачи обновится в исходном чате.")
+            if ok and not compact(): self.queue(f"prompt:ack:{update}",chat,"Отчёт сохранён. Статус задачи обновится в исходном чате.")
             return
         value=clean(text,500)
         if not value: return
@@ -622,17 +643,18 @@ class StaffDesk:
                 return
             self.db.execute("UPDATE r14_tasks SET request_due=? WHERE item_id=?",(parsed,row["id"]))
         else:
+            if compact() and row["issue"]==value: return
             self.db.execute("UPDATE r14_tasks SET issue=? WHERE item_id=?",(value,row["id"]))
         self.manager._history(row["id"],"r14_"+action,sender,value)
         updated=self.task(row["id"])
         card,markup=self.card(updated,True)
         source,_=self.origin(updated)
         target=self.author(updated)
-        if source in task_groups(self.s) and source!=chat:
+        if not compact() and source in task_groups(self.s) and source!=chat:
             self.queue(f"origin_report:{row['id']}:{update}:{source}",source,card,markup,raw=True)
         if target is not None and target!=sender:
             self.queue(f"review:{row['id']}:{update}:{target}",target,card,markup if target in managers(self.s) else None,raw=True)
-        self.queue(f"prompt:ack:{update}",chat,"Запрос сохранён в карточке задачи.")
+        if not compact(): self.queue(f"prompt:ack:{update}",chat,"Запрос сохранён в карточке задачи.")
 
     def newtask(self,actor,update,text):
         # A manager explicitly specifies a person or the shift, not a model guess.
@@ -835,6 +857,15 @@ class StaffDesk:
         pending=self.db.execute("""SELECT i.*,o.sent_message_id FROM r14_inputs i JOIN outgoing o ON o.id=i.prompt_id
             WHERE i.user_id=? AND i.chat_id=? AND i.created_at>=datetime('now','-30 minutes')""",(sender,chat)).fetchone()
         reply=message.get("reply_to_message") or {}
+        if compact() and not private and reply.get("message_id") and not text.startswith("/"):
+            entry=self.db.execute("""SELECT * FROM r14_card_inputs WHERE user_id=? AND chat_id=? AND anchor=? AND created_at>=datetime('now','-30 minutes')""",(sender,chat,reply["message_id"])).fetchone()
+            if entry:
+                if self.store.record_update(update):
+                    self.db.execute("DELETE FROM r14_card_inputs WHERE user_id=? AND chat_id=? AND item_id=?",(sender,chat,entry["item_id"]))
+                    row=self.task(entry["item_id"])
+                    if row and row["revision"]==entry["revision"]: self.request(row,sender,entry["action"],text,file_id,update,chat)
+                    self.refresh()
+                return True
         if pending and (private or (pending["sent_message_id"] and reply.get("message_id")==pending["sent_message_id"])) and not text.startswith("/"):
             if self.store.record_update(update):
                 self.db.execute("DELETE FROM r14_inputs WHERE user_id=? AND chat_id=?",(sender,chat))
@@ -893,7 +924,7 @@ class StaffDesk:
     def callback(self,update,callback):
         data=callback.get("data")
         if not isinstance(data,str) or not data.startswith("r14:"): return False
-        match=re.fullmatch(r"r14:([a-z_]+):([1-9][0-9]{0,8})(?::([0-9a-f]{1,12}))?",data)
+        match=re.fullmatch(r"r14:([a-z_]+):([1-9][0-9]{0,8})(?::([0-9a-f]{1,14}))?",data)
         src=callback.get("from") or {}
         chat=(callback.get("message") or {}).get("chat") or {}
         actor=src.get("id");cid=chat.get("id")
@@ -927,9 +958,23 @@ class StaffDesk:
         if action=="open" and private and (ismanager or row["user_id"]==actor):
             card,markup=self.card(row,True)
             self.queue(f"personal:card:{update}",actor,card,markup,raw=True)
-        elif action in {"artem","ilya","approve","reject","close","return","approve_due","reject_due"}:
+        elif compact() and action=="choose" and ismanager and row["status"] in {"pending","approved"} and not row["reported_at"]:
+            if actor==self.s.owner_user_id or ready(self.db,actor):
+                self.queue(f"personal:choose:{update}",actor,f"Выбери исполнителя задачи #{n}:",{"inline_keyboard":self.roster_buttons(n)})
+            return True
+        elif compact() and action=="take" and row["status"]=="approved" and not row["user_id"] and self.shift_mode(n)=="claim" and self.role(actor):
+            if self.attendance().get(actor,("",""))[0]=="present":
+                self.assign(n,actor,actor,True)
+                self.db.execute("UPDATE r14_tasks SET accepted_at=CURRENT_TIMESTAMP WHERE item_id=?",(n,))
+            return True
+        elif action in {"artem","ilya","approve","reject","close","return","approve_due","reject_due","pick","shift","claimshift"}:
             if not ismanager: return True
-            if action in NAMES and row["status"] in {"pending","approved"} and not row["reported_at"]:
+            if compact() and action in {"pick","shift","claimshift"} and row["status"] in {"pending","approved"} and not row["reported_at"]:
+                if action=="pick":
+                    uid=int(match.group(3),16) if match.group(3) else 0
+                    if uid in self.team().values(): self.assign(n,uid,actor)
+                else: self.assign_shift(n,actor,"auto" if action=="shift" else "claim")
+            elif action in NAMES and row["status"] in {"pending","approved"} and not row["reported_at"]:
                 self.assign(n,self.team()[action],actor)
             elif action in {"approve","reject"}:
                 self.store.review(n,"pending","approved" if action=="approve" else "rejected",actor)
@@ -951,6 +996,12 @@ class StaffDesk:
                 self.db.execute("UPDATE r14_tasks SET accepted_at=COALESCE(accepted_at,CURRENT_TIMESTAMP) WHERE item_id=?",(n,))
                 self.manager._history(n,"r14_accepted",actor,"")
             elif action in {"report","due","issue"}:
+                if compact() and not private:
+                    anchor=(callback.get("message") or {}).get("message_id")
+                    self.db.execute("""INSERT OR REPLACE INTO r14_card_inputs(user_id,chat_id,item_id,anchor,action,revision)
+                        VALUES(?,?,?,?,?,?)""",(actor,cid,n,anchor,action,row["revision"]))
+                    self.refresh()
+                    return True
                 prompt={"report":"Пришли текстовый отчёт или фото (можно с подписью).","due":"Пришли новый срок ISO с часовым поясом, например 2026-12-03T18:00+03:00.","issue":"Опиши, что мешает выполнить задачу."}[action]
                 oid=self.queue(f"prompt:{update}",cid,f"#{n}. {prompt} В группе ответь именно на это сообщение.",reply=(callback.get("message") or {}).get("message_id"))
                 if oid: self.db.execute("""INSERT INTO r14_inputs(user_id,chat_id,item_id,action,prompt_id)
@@ -1040,3 +1091,5 @@ class StaffDesk:
             self.remind(now)
             self.db.execute("DELETE FROM r14_dialogue WHERE created_at<datetime('now','-30 days')")
             self.db.execute("DELETE FROM r14_inputs WHERE created_at<datetime('now','-30 minutes')")
+            self.db.execute("DELETE FROM r14_card_inputs WHERE created_at<datetime('now','-30 minutes')")
+            self.db.execute("DELETE FROM r14_attendance_query WHERE created_at<datetime('now','-30 minutes')")
