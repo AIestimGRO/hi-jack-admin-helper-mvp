@@ -554,7 +554,7 @@ class ClubDesk:
                         z=date(a.year+(a.month==12),a.month%12+1,1)
                         data=read.get("/ratings/",{"from":a.isoformat(),"to":z.isoformat(),"basis":"rating_month","limit":40})
                         if data.get("basis")!="rating_month": raise ValueError("Mini App R4.9 required")
-                        out="Горячая серия "+query.strip()+" (по завершённым турнирам):\n"+"\n".join(f"{i+1}. {x['nickname']}: {x['points']}" for i,x in enumerate(data["items"]))
+                        out="Горячая серия "+query.strip()+" (по учтённым регистрациям):\n"+"\n".join(f"{i+1}. {x['nickname']}: {x['points']}" for i,x in enumerate(data["items"]))
                     elif cmd=="/jc_rating_period":
                         a,z=query.split()
                         date.fromisoformat(a);date.fromisoformat(z)
