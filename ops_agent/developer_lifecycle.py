@@ -3,7 +3,7 @@ All code is proposed in GitHub; never execute candidate code in this worker.
 """
 import base64,hashlib,json,logging,os,re,time,urllib.parse
 from pathlib import Path
-from .developer import atomic,load,job_path,SECRET
+from .developer import atomic,load,job_path,SECRET,active_epoch,control
 from .developer_worker import BASE,REPO,ALLOWED,SHA,DevError,validate_code
 
 WORKFLOW="hi-jack-ops-regression.yml"
@@ -83,14 +83,15 @@ def state_write(root,state,status,message,**updates):
     atomic(location(root,"lifecycle",state["id"]),state)
 
 def register(root,gh,job,result):
-    if result.get("status")!="done" or job.get("kind")!="publish": return False
+    if result.get("status")!="done" or job.get("kind")!="publish" or not active_epoch(root,job.get("epoch",0)): return False
     match=re.search(r"https://github\.com/AIestimGRO/hi-jack-admin-helper-mvp/pull/([1-9]\d*)",result.get("message",""))
     if not match: return False
     n=int(job["request"]);path=location(root,"lifecycle",n)
     if path.exists(): return False
     prior=load(job_path(root,"results",n))
     if prior.get("status")!="ready" or prior.get("id")!=n or not SHA.fullmatch(prior.get("base","")): raise DevError("Нет исходного проекта для PR.")
-    state={"id":n,"pr":int(match[1]),"branch":f"jack-dev/task-{n}-{prior['base'][:8]}","base":prior["base"],"files":prior["files"],"repairs":0,"checked_at":0}
+    if not active_epoch(root,prior.get("epoch",0)): return False
+    state={"id":n,"epoch":job.get("epoch",0),"pr":int(match[1]),"branch":f"jack-dev/task-{n}-{prior['base'][:8]}","base":prior["base"],"files":prior["files"],"repairs":0,"checked_at":0}
     pr=pr_info(gh,n,state);check_files(gh,pr,n,state["files"])
     commit=gh.call("/git/commits/"+pr["head"]["sha"])
     if [p["sha"] for p in commit.get("parents",[])]!=[state["base"]]: raise DevError("Неожиданная история первого коммита PR.")
@@ -99,6 +100,7 @@ def register(root,gh,job,result):
 
 def approve_install(root,gh,job):
     n=job["proposal"];state=load(location(root,"lifecycle",n))
+    if not active_epoch(root,state.get("epoch",0)) or job.get("epoch",0)!=state.get("epoch",0): raise DevError("Установка отменена аварийной остановкой.")
     if state.get("status")!="ready" or any(state.get(k)!=job.get(k) for k in ("head","base","run")):
         raise DevError("Версия изменилась. Дождись нового подтверждения.")
     pr=pr_info(gh,n,state)
@@ -134,7 +136,10 @@ def finish_merge(root,gh,state,pr):
     candidate=gh.call("/git/commits/"+state["head"])
     if [p["sha"] for p in commit.get("parents",[])]!=[state["base"],state["head"]] or commit["tree"]["sha"]!=candidate["tree"]["sha"]:
         raise DevError("Итоговое дерево слияния не совпадает с проверенным кандидатом.")
-    request={"id":state["id"],"pr":state["pr"],"base":state["base"],"head":state["head"],"merged":merged,"run":state["run"]}
+    if not active_epoch(root,state.get("epoch",0)):
+        state_write(root,state,"cancelled","Слияние могло состояться, но установка отменена. Сверь GitHub и рабочую версию.")
+        return False
+    request={"id":state["id"],"pr":state["pr"],"base":state["base"],"head":state["head"],"merged":merged,"run":state["run"],"epoch":state.get("epoch",0)}
     atomic(location(root,"install_requests",state["id"]),request)
     state_write(root,state,"installing",f"PR #{state['pr']} слит. Запрошена установка {merged[:12]}.",merged=merged)
     return True
@@ -142,6 +147,9 @@ def finish_merge(root,gh,state,pr):
 def inspect(root,gh,state,repair):
     n=state["id"];status=state["status"]
     if status in TERMINAL: return False
+    if not active_epoch(root,state.get("epoch",0)):
+        state_write(root,state,"cancelled","Разработка отменена аварийной остановкой. Старые согласования недействительны.")
+        return True
     if status=="installing":
         try: result=load(location(root,"install_results",n))
         except FileNotFoundError: return False
@@ -199,7 +207,7 @@ def inspect(root,gh,state,repair):
     return True
 
 def watch(root,gh,repair,now=None):
-    if not (root/"lifecycle").is_dir(): return False
+    if not (root/"lifecycle").is_dir() or control(root)["action"]!="resume": return False
     now=time.time() if now is None else now
     for p in sorted((root/"requests").glob("*.json")):
         try:

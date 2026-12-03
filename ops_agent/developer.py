@@ -17,17 +17,38 @@ def load(path):
         raw=f.read(MAX_JSON+1)
     if len(raw)>MAX_JSON: raise ValueError("oversized job")
     return json.loads(raw)
-def atomic(path,obj):
+def atomic(path,obj,mode=0o660):
     data=json.dumps(obj,ensure_ascii=False).encode()
     if len(data)>MAX_JSON: raise ValueError("oversized job")
     fd,tmp=tempfile.mkstemp(prefix=".jack-",dir=path.parent)
     try:
         with os.fdopen(fd,"wb") as f:
-            os.fchmod(f.fileno(),0o660);f.write(data);f.flush();os.fsync(f.fileno())
+            os.fchmod(f.fileno(),mode);f.write(data);f.flush();os.fsync(f.fileno())
         os.replace(tmp,path)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
+CONTROL_COMMANDS={"/dev_stop","/dev_rollback","/dev_resume"}
+COMMANDS={"/dev","/dev_models","/dev_model","/dev_status","/dev_publish"}|CONTROL_COMMANDS
+CONTROL_TEXT=re.compile(r"^(?:джек[, !:]+\s*)?(останови разработку|остановить разработку|откати обновление|откатить обновление|возобнови разработку|возобновить разработку)[.!]?$",re.I)
+def control_command(text):
+    m=CONTROL_TEXT.fullmatch(text.strip())
+    if not m: return ""
+    return "/dev_stop" if m[1].casefold().startswith("останов") else "/dev_rollback" if m[1].casefold().startswith("откат") else "/dev_resume"
+def control(root):
+    try:
+        x=load(Path(root)/"control"/"state.json")
+    except FileNotFoundError: return {"epoch":0,"action":"resume"}
+    except (OSError,ValueError): return {"epoch":-1,"action":"stop"}
+    if not isinstance(x,dict) or type(x.get("epoch")) is not int or x["epoch"]<0 or x.get("action") not in {"stop","rollback","resume"}:
+        return {"epoch":-1,"action":"stop"}
+    return x
+def active_epoch(root,epoch):
+    x=control(root)
+    return x["action"]=="resume" and x["epoch"]==epoch
+def control_ack(root):
+    try: return load(Path(root)/"install_results"/"control.json")
+    except (OSError,ValueError): return {}
 def authorized(settings,message):
     source=message.get("from") or {}
     chat=message.get("chat") or {}
@@ -39,7 +60,7 @@ def authorized(settings,message):
 def recognizes(text):
     parts=text.strip().split(maxsplit=1)
     cmd=parts[0].split("@",1)[0].casefold() if parts else ""
-    return cmd in {"/dev","/dev_models","/dev_model","/dev_status","/dev_publish"} or bool(NATURAL.search(text.strip()))
+    return cmd in COMMANDS or bool(control_command(text)) or bool(NATURAL.search(text.strip()))
 
 class DeveloperDesk:
     def __init__(self,settings,store,root=ROOT):
@@ -49,9 +70,14 @@ class DeveloperDesk:
     def command(self,text,update,*,message):
         if not authorized(self.s,message): return None
         cmd,_,tail=text.strip().partition(" ");cmd=cmd.split("@",1)[0].casefold();tail=tail.strip()
+        cmd=control_command(text) or cmd
         natural=bool(NATURAL.search(text.strip()))
-        if cmd not in {"/dev","/dev_models","/dev_model","/dev_status","/dev_publish"} and not natural: return None
+        if cmd not in COMMANDS and not natural: return None
         if not enabled(): return "Разработка из Telegram ещё не включена."
+        if cmd in CONTROL_COMMANDS: return self.emergency(cmd,tail,update)
+        current=control(self.root)
+        if current["action"]!="resume" and cmd not in {"/dev_status","/dev_model"}:
+            return "Разработка остановлена. /dev_status · /dev_resume"
         if cmd=="/dev_model":
             if not tail:
                 row=self.store.conn.execute("SELECT model,effort FROM dev_preferences WHERE id=1").fetchone()
@@ -68,7 +94,10 @@ class DeveloperDesk:
                 except FileNotFoundError: status="В очереди или выполняется"
                 except (ValueError,OSError): status="Результат недоступен"
                 lines.append(f"#{row[0]} · {status}")
-            return "\n".join(lines) or "Запросов разработки пока нет."
+            ack=control_ack(self.root)
+            status="Разработка: "+("разрешена" if current["action"]=="resume" else "остановлена")
+            if ack.get("epoch")==current["epoch"]: status+="\n"+str(ack.get("message",""))[:500]
+            return status+"\n"+("\n".join(lines) or "Запросов разработки пока нет.")
         if cmd=="/dev_models": kind="models";request=""
         elif cmd=="/dev_publish":
             if not tail.isdecimal() or len(tail)>18: return "Формат: /dev_publish ID подготовленного изменения."
@@ -77,7 +106,7 @@ class DeveloperDesk:
             if not row or row[0]!="proposal": return "Запрос разработки не найден."
             try:
                 result=load(job_path(self.root,"results",proposal))
-                if result.get("status")!="ready": return "Сначала нужен готовый проект изменений."
+                if result.get("status")!="ready" or not active_epoch(self.root,result.get("epoch",0)): return "Сначала нужен новый готовый проект текущего цикла разработки."
             except (OSError,ValueError): return "Проект изменений ещё не готов."
             kind="publish";request=str(proposal)
         else:
@@ -87,13 +116,36 @@ class DeveloperDesk:
         if self.store.conn.execute("SELECT 1 FROM dev_requests WHERE id=?",(update,)).fetchone(): return "Запрос уже зарегистрирован."
         active=0
         for row in self.store.conn.execute("SELECT id FROM dev_requests ORDER BY id DESC LIMIT 20"):
-            if not job_path(self.root,"results",row[0]).exists(): active+=1
+            if not job_path(self.root,"results",row[0]).exists():
+                try: queued=load(job_path(self.root,"requests",row[0]))
+                except (OSError,ValueError): continue
+                if queued.get("epoch",0)==current["epoch"]: active+=1
         if active>=3: return "Уже есть три запроса в очереди. /dev_status"
         pref=self.store.conn.execute("SELECT model,effort FROM dev_preferences WHERE id=1").fetchone()
-        try: atomic(job_path(self.root,"requests",update),{"id":update,"kind":kind,"request":request,"model":pref[0] if pref else "","effort":pref[1] if pref else ""})
+        try: atomic(job_path(self.root,"requests",update),{"id":update,"kind":kind,"request":request,"model":pref[0] if pref else "","effort":pref[1] if pref else "","epoch":current["epoch"]})
         except (OSError,ValueError): return "Очередь разработки недоступна. Проверь отдельную службу разработчика."
         self.store.conn.execute("INSERT INTO dev_requests(id,kind) VALUES(?,?)",(update,kind))
         return f"Принял запрос разработки #{update}. Работаю отдельно, не останавливая клубный бот. /dev_status"
+    def emergency(self,cmd,tail,update):
+        if tail: return "Используй команду без параметров: "+cmd
+        current=control(self.root);ack=control_ack(self.root)
+        if current["epoch"]<0: return "Аварийный флаг повреждён; требуется SSH."
+        if cmd=="/dev_resume":
+            if current["action"]=="resume": return "Разработка уже разрешена."
+            if ack.get("epoch")!=current["epoch"] or ack.get("action")!=current["action"] or ack.get("status")!="done":
+                return "Сначала дождись подтверждения остановки или отката. /dev_status"
+            if ack.get("resume_blocked"): return "После отката локальная версия отстаёт от GitHub. Нужна ручная сверка ветки; автоматическая разработка остаётся выключенной."
+            action="resume";epoch=current["epoch"]
+        else:
+            action="rollback" if cmd=="/dev_rollback" else "stop"
+            if current["action"]=="rollback" and (ack.get("epoch")!=current["epoch"] or ack.get("status")!="done"):
+                return "Откат уже запрошен. Разработка заблокирована."
+            epoch=current["epoch"]+1
+        try: atomic(self.root/"control"/"state.json",{"epoch":epoch,"action":action,"update":update},mode=0o640)
+        except (OSError,ValueError): return "Аварийный флаг не записан. Используй SSH."
+        if action=="resume": return "Возобновление запрошено. Старые поручения и кнопки не восстанавливаются."
+        if action=="rollback": return "Откат запрошен. Новые разработки и установки заблокированы; жду подтверждения отдельной службы."
+        return "Стоп запрошен. Новые разработки, публикации и установки заблокированы. Отдельная служба остановит активный процесс. /dev_status"
     def approve_install(self,update,callback):
         if not enabled() or not self.s.sending_enabled: return "Разработка выключена."
         source=callback.get("from") or {};message=callback.get("message") or {};chat=message.get("chat") or {}
@@ -107,6 +159,8 @@ class DeveloperDesk:
         except (OSError,ValueError): return "Нет проверенного релиза."
         if state.get("id")!=n or not self.store.conn.execute("SELECT 1 FROM dev_requests WHERE id=? AND kind='proposal'",(n,)).fetchone():
             return "Проект не принадлежит зарегистрированному запросу."
+        if not active_epoch(self.root,state.get("epoch",0)):
+            return "Разработка остановлена или карточка отменена аварийной остановкой."
         if state.get("status")!="ready" or state.get("head","")[:12]!=found[2] or state.get("base","")[:8]!=found[3]:
             return "Версия изменилась. Дождись новой кнопки."
         key=f"dev-life:{n}:ready:{state['head']}:{state['base']}:{state['run']}"
@@ -118,7 +172,7 @@ class DeveloperDesk:
         approval=f"{n}:{state['head']}:{state['base']}:{state['run']}"
         self.store.conn.execute("CREATE TABLE IF NOT EXISTS dev_install_approvals(revision TEXT PRIMARY KEY,update_id INTEGER NOT NULL)")
         if not self.store.conn.execute("INSERT OR IGNORE INTO dev_install_approvals VALUES(?,?)",(approval,update)).rowcount: return "Эта версия уже согласована."
-        try: atomic(job_path(self.root,"requests",update),{"id":update,"kind":"install","proposal":n,"head":state["head"],"base":state["base"],"run":state["run"]})
+        try: atomic(job_path(self.root,"requests",update),{"id":update,"kind":"install","proposal":n,"head":state["head"],"base":state["base"],"run":state["run"],"epoch":state.get("epoch",0)})
         except (OSError,ValueError):
             self.store.conn.execute("DELETE FROM dev_install_approvals WHERE revision=?",(approval,))
             return "Очередь установки недоступна."
@@ -138,6 +192,7 @@ class DeveloperDesk:
             key=f"dev-life:{n}:{status}:{head}:{base}:{run}"
             if self.store.conn.execute("SELECT 1 FROM outgoing WHERE event_key=?",(key,)).fetchone(): continue
             markup=None
+            if status=="ready" and not active_epoch(self.root,state.get("epoch",0)): continue
             if status=="ready" and type(run) is int:
                 markup={"inline_keyboard":[[{"text":"🚀 Установить обновление","callback_data":f"dev:install:{n}:{head[:12]}:{base[:8]}"}]]}
             self.store.queue(key,self.s.owner_user_id,state["message"][:3500]+"\nhttps://github.com/AIestimGRO/hi-jack-admin-helper-mvp/pull/"+str(state["pr"]),markup=markup)
@@ -147,11 +202,16 @@ class DeveloperDesk:
         if not enabled() or not self.s.sending_enabled: return
         from .filedesk import enqueue
         with self.store.conn:
+            ctl=control(self.root);ack=control_ack(self.root)
+            if ack.get("epoch")==ctl["epoch"] and ack.get("action")==ctl["action"] and ack.get("status")=="done":
+                self.store.queue(f"dev-control:{ctl['epoch']}:{ctl['action']}",self.s.owner_user_id,str(ack.get("message",""))[:1000])
             for row in self.store.conn.execute("SELECT id FROM dev_requests WHERE delivered=0 ORDER BY id LIMIT 20").fetchall():
                 n=row[0]
                 try: result=load(job_path(self.root,"results",n))
                 except (OSError,ValueError): continue
                 if result.get("id")!=n: continue
+                if result.get("epoch",0)!=ctl["epoch"]:
+                    self.store.conn.execute("UPDATE dev_requests SET delivered=1 WHERE id=?",(n,));continue
                 self.store.queue(f"dev-result:{n}",self.s.owner_user_id,str(result.get("message","Результат недоступен"))[:3700])
                 patch=result.get("patch")
                 if isinstance(patch,str) and patch and os.getenv("HJOPS_FILES_ENABLED")=="true":
