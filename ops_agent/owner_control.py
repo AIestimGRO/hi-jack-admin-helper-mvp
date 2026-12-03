@@ -12,6 +12,7 @@ from .multichat import observation_text
 
 log=logging.getLogger(__name__)
 ALIASES=(
+    ("comments",r"\b(?:friends\s*(?:&|and)\s*comments|comments|комментар(?:ии|иях|иев))\b"),
     ("staff",r"\b(?:all\s*staff|алл\s*стафф?)\b"),
     ("operations",r"\b(?:staff|стафф?)\b"),
     ("strategy",r"\b(?:express|экспресс|чат(?:е|а)?\s+руководства)\b"),
@@ -28,7 +29,9 @@ def permitted_chats(settings):
         return set()
     try: configured={int(x.strip()) for x in os.getenv("HJOPS_OWNER_CONTROL_CHAT_IDS","").split(",") if x.strip()}
     except ValueError: return set()
-    return configured & set(settings.operations_chat_ids|settings.strategy_chat_ids|settings.staff_chat_ids|settings.dealer_chat_ids)
+    groups=set(settings.operations_chat_ids|settings.strategy_chat_ids|settings.staff_chat_ids|settings.dealer_chat_ids)
+    if os.getenv("HJOPS_OWNER_CONTROL_COMMENTS_ENABLED")=="true": groups.update(settings.comments_chat_ids)
+    return configured & groups
 
 def fingerprint(body):
     return hashlib.sha256(body.encode()).hexdigest()
@@ -119,7 +122,7 @@ class OwnerControl:
         candidates={forced["chat"]} if forced else allowed
         if roles:
             ids={"operations":self.s.operations_chat_ids,"strategy":self.s.strategy_chat_ids,
-                 "staff":self.s.staff_chat_ids,"dealer":self.s.dealer_chat_ids}
+                 "staff":self.s.staff_chat_ids,"dealer":self.s.dealer_chat_ids,"comments":self.s.comments_chat_ids}
             candidates=allowed & set(ids[roles[0]])
         person=None
         if people:
@@ -146,6 +149,8 @@ class OwnerControl:
             anchor=self.db.execute(sql+" ORDER BY message_id DESC LIMIT 1",args).fetchone()
             if anchor is None:
                 self.notify(update,"clarify","Нет подходящего недавнего сообщения в сохранённой переписке. Ничего не отправлено.");return True
+        if target in self.s.comments_chat_ids and mode=="post":
+            self.notify(update,"clarify","В комментариях разрешён только ответ на конкретное сообщение. Уточни, на какое отвечать.");return True
         cutoff=self.db.execute("SELECT MAX(message_id) FROM observations WHERE chat_id=?",(target,)).fetchone()[0]
         if mode in ("read","draft") and cutoff is None:
             self.notify(update,"empty","Переписка этого чата пока не сохранена. Доступны только сообщения, полученные ботом.");return True
@@ -204,6 +209,7 @@ class OwnerControl:
             if prior and prior[2]=="draft" and row["mode"] in ("reply","post") and re.match(r"^(?:джек[, !:]+)?отправь\s+(?:этот ответ|черновик)",row["brief"],re.I):
                 answer=prior[1];result={"uncertainty":""}
             if result["uncertainty"] or not 1<=len(answer)<=1200 or observation_text(answer)!=answer: raise ValueError("uncertain")
+            if row["mode"] in ("reply","post") and re.search(r"(?<!\d)(?:\+?7|8)[\s().-]*(?:\d[\s().-]*){10}(?!\d)",answer): raise ValueError("possible personal data")
             with self.db:
                 fresh=self.db.execute("SELECT * FROM owner_cross_jobs WHERE id=?",(row["id"],)).fetchone()
                 if not fresh or fresh["status"]!="running" or fresh["lease"]!=now+90 or not self.valid(fresh): raise ValueError("stale")
@@ -225,7 +231,7 @@ def outgoing_allowed(settings,store,row):
     if row["target_chat_id"] not in permitted_chats(settings): return False
     j=store.conn.execute("SELECT * FROM owner_cross_jobs WHERE outgoing_id=? AND status='queued_send'",(row["id"],)).fetchone()
     if not j or row["event_key"]!=f"owner-cross-send:{j['id']}" or j["actor"]!=settings.owner_user_id or j["chat"]!=row["target_chat_id"] or j["anchor"]!=row["reply_message_id"] or j["result"]!=row["text"] or time.time()-j["created"]>600: return False
-    if j["anchor"] is None: return j["mode"]=="post"
+    if j["anchor"] is None: return j["mode"]=="post" and j["chat"] not in settings.comments_chat_ids
     a=store.conn.execute("SELECT body FROM observations WHERE chat_id=? AND message_id=?",(j["chat"],j["anchor"])).fetchone()
     return j["mode"]=="reply" and a is not None and fingerprint(a[0])==j["anchor_hash"]
 
