@@ -736,8 +736,9 @@ def test_owner_progress_only_substantial_scoped_and_deduplicated(setup,monkeypat
     drain(s,store,api)
     a.process(msg(36,ARTEM,STAFF,"Согласование на втором этапе",reply_to_message={"message_id":m}))
     assert len(out(store,"r14:owner-progress:"))==2
-    a.staff_v14.remember_origin(n,STAFF,STAS)
-    a.process(msg(37,ARTEM,STAFF,"Получил товар",reply_to_message={"message_id":m}))
+    other=create_task(setup,author=STAS)
+    other_mid=button(store,STAFF,f"r14:issue:{other}")
+    a.process(msg(37,ARTEM,STAFF,"Получил товар",reply_to_message={"message_id":other_mid}))
     assert len(out(store,"r14:owner-progress:"))==2
 
 def test_owner_progress_shift_assignment_and_existing_report_no_double_notice(setup,monkeypatch):
