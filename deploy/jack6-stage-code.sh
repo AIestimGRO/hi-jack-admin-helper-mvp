@@ -142,7 +142,7 @@ from contextlib import closing
 from ops_agent.foundation_health import snapshot
 p=Path(sys.argv[1]).resolve();since=int(sys.argv[2])
 with closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
-    checks={"hi-jack-ops-agent-test.service":"SELECT updated FROM foundation_health WHERE component='poller' AND phase='idle'",
+    checks={"hi-jack-ops-agent-test.service":"SELECT updated FROM foundation_health WHERE component='poller' AND phase IN ('idle','getUpdates')",
             "hjops-owner-worker.service":"SELECT updated FROM owner_cross_health WHERE id=1",
             "hjops-rating-worker.service":"SELECT updated FROM jc_rating_worker_health WHERE id=1"}
     for name in sys.argv[3:]:

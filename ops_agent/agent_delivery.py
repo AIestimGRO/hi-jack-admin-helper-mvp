@@ -68,5 +68,6 @@ def document(store,step_id):
     if r["tool"]!="artifact_send":return None
     a=json.loads(r["args"])
     x=store.conn.execute("SELECT * FROM agent_artifacts WHERE id=? AND mission_id=?",(a["artifact_id"],r["mission_id"])).fetchone()
-    if not x or hashlib.sha256(x["data"]).hexdigest()!=a["sha"]:raise ValueError("artifact integrity")
+    from .filedesk import OUTPUTS,MIMES,suffix,MAX_FILE
+    if not x or suffix(x["name"]) not in OUTPUTS or x["mime"]!=MIMES[suffix(x["name"])] or not 0<len(x["data"])<=MAX_FILE or hashlib.sha256(x["data"]).hexdigest()!=a["sha"]:raise ValueError("artifact integrity")
     return x

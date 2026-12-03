@@ -515,3 +515,31 @@ def test_artifact_tamper_and_invalid_plan(env,monkeypatch):
     v=render(e.tools,{"format":"txt","name":"report","plan":json.dumps(plan)},{"id":700,"actor":OWNER,"mission_id":701})["data"]
     with e.st.conn:e.st.conn.execute("UPDATE agent_artifacts SET data=? WHERE id=700",(b"tamper",))
     with pytest.raises(ToolBlocked):send(e.tools,{"artifact_id":700,"sha":v["sha"],"chat":"owner","caption":"test"},{"id":702,"actor":OWNER,"mission_id":701})
+
+
+def test_confirmed_voice_answer_updates_same_mission(env):
+    e=env
+    from ops_agent.agent_media import remember_anchor,callback
+    msg(e.a,330,"Сверь склад");route(e)
+    step(e,action(kind="ask",message="Какой склад?"));drain(e)
+    m=e.a.missions.row(330);mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO rmedia_optin VALUES(?,1)",(OWNER,))
+        e.st.conn.execute("INSERT INTO rmedia_log(update_id,chat_id,sender_id,message_id,kind,status,summary) VALUES(?,?,?,?,?,?,?)",(331,OWNER,OWNER,331,"voice","ok","Бар"))
+        assert remember_anchor(e.st.conn,OWNER,331,{"reply_to_message":{"message_id":mid}})
+        oid=e.st.queue("owner-media:331",OWNER,"🎙 Расшифровка (проверь точность):\nБар\n\nПодтверди",markup={"inline_keyboard":[[{"text":"Продолжить","callback_data":"agvoice:331"}]]})
+    drain(e);card=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(oid,)).fetchone()[0]
+    callback(e.a.missions,e.a.media_v1,332,{"data":"agvoice:331","from":{"id":OWNER},"message":{"chat":{"type":"private","id":OWNER},"message_id":card}})
+    assert status(e,330)=="plan" and e.a.missions.row(332) is None
+    assert json.loads(e.a.missions.row(330)["context"])[0]["owner_answer"]=="Бар"
+
+@pytest.mark.parametrize("ext",["docx","pdf","xlsx","pptx","csv","tsv","txt","md","json"])
+def test_all_existing_document_formats_render_and_read(env,monkeypatch,ext):
+    e=env;monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    from ops_agent.agent_documents import render
+    from ops_agent.filedesk import read_document
+    plan={"title":"Отчёт","sections":[{"heading":"Сводка","paragraphs":["Тест"]}],"tables":[{"name":"Таблица","rows":[["Игрок","Очки"],["Тест",125]]}]}
+    v=render(e.tools,{"format":ext,"name":"report","plan":json.dumps(plan,ensure_ascii=False)},{"id":900,"actor":OWNER,"mission_id":901})
+    data=e.st.conn.execute("SELECT data,name FROM agent_artifacts WHERE id=900").fetchone()
+    assert "125" in read_document(data["name"],data["data"])[0]
+    assert v["data"]["readback"]=="nonempty"

@@ -225,7 +225,9 @@ class MediaDesk:
             if kind=="voice" and private_owner and agent_enabled() and authenticated(self.s,message):
                 from .agent_tools import safe_text
                 if not answer.startswith("/") and safe_text(answer,2400):
-                    respond(prefix+answer+"\n\nПодтверди расшифровку, чтобы запустить агентное поручение. Любые изменения будут согласованы отдельно.",
+                    from .agent_media import remember_anchor
+                    anchored=remember_anchor(self.db,chat,update,message)
+                    respond(prefix+answer+("\n\nПодтверди расшифровку для продолжения поручения." if anchored else "\n\nПодтверди расшифровку, чтобы запустить агентное поручение.")+" Любые изменения будут согласованы отдельно.",
                             {"inline_keyboard":[[{"text":"Запустить поручение","callback_data":f"agvoice:{update}"}]]})
                 else:
                     respond(prefix+answer+"\n\nРасшифровка не подходит для запуска. Пришли уточнённый текст.")
