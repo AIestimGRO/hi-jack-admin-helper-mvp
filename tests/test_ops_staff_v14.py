@@ -569,3 +569,100 @@ def test_live_group_origin_captured_from_sender_not_approver(setup):
     assert row is not None
     item=store.get_item(row[0])
     assert a.staff_v14.origin(item)==(STAFF,STAS)
+
+
+def compact_proposal(setup,update,summary,action):
+    s,store,agent,api=setup
+    finding=Finding(True,summary,"operations")
+    n=store.create_item(update_id=update,chat_id=STAFF,message_id=update,source_type="operations",text=summary,finding=finding)
+    agent.staff_v14.remember_origin(n,STAFF,OWNER)
+    agent.manager.capture(n,finding,summary)
+    assert agent.dialogue.suggest(item_id=n,role="operations",chat_id=STAFF,message_id=update,text=summary,finding=finding)
+    drain(s,store,api)
+    data=f"hj:task:{action}:{n}"
+    mid=button(store,STAFF,data)
+    agent.process(callback(update+1,OWNER,STAFF,mid,data))
+    agent.staff_v14.tick(today())
+    drain(s,store,api)
+    return n,mid
+
+def test_compact_proposal_and_two_independent_problem_replies(setup,monkeypatch):
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED","true")
+    s,store,a,api=setup
+    n,m=compact_proposal(setup,20,"Проверить ящик пива","artem")
+    q,k=compact_proposal(setup,30,"Проверить холодильник","artem")
+    assert n!=q and m!=k
+    assert not out(store,"task-decision:")
+    assert not out(store,"r14:card:")
+    assert button(store,STAFF,f"r14:issue:{n}")==m
+    before=len([x for x in api.calls if x[0]=="sendMessage" and x[1]["chat_id"]==STAFF])
+    a.process(callback(40,ARTEM,STAFF,m,f"r14:issue:{n}"))
+    a.process(callback(41,ARTEM,STAFF,k,f"r14:issue:{q}"))
+    drain(s,store,api)
+    assert store.conn.execute("SELECT COUNT(*) FROM r14_card_inputs").fetchone()[0]==2
+    a.process(msg(42,ARTEM,STAFF,"Ящик уже принят",reply_to_message={"message_id":m}))
+    a.process(msg(43,ARTEM,STAFF,"Не охлаждает",reply_to_message={"message_id":k}))
+    a.staff_v14.tick(today())
+    drain(s,store,api)
+    assert a.staff_v14.task(n)["issue"]=="Ящик уже принят"
+    assert a.staff_v14.task(q)["issue"]=="Не охлаждает"
+    assert not out(store,"r14:prompt:")
+    assert len([x for x in api.calls if x[0]=="sendMessage" and x[1]["chat_id"]==STAFF])==before
+    assert any(x[0]=="editMessageText" and x[1]["message_id"]==m and "Ящик уже принят" in x[1]["text"] for x in api.calls)
+
+def test_compact_shift_waits_for_confirmed_arrival_and_records_time(setup,monkeypatch):
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED","true")
+    s,store,a,api=setup
+    n,m=compact_proposal(setup,20,"Проверить поставку","shift")
+    assert a.staff_v14.task(n)["user_id"] is None
+    a.process(msg(30,ARTEM,STAFF,"Я тут"))
+    a.process(msg(31,ARTEM,STAFF,"Я тут"))
+    assert not a.staff_v14.attendance()
+    assert len(out(store,"r14:attendance:clarify:"))==1
+    drain(s,store,api)
+    prompt=out(store,"r14:attendance:clarify:")[0]["sent_message_id"]
+    arrival=(datetime.now(MSK)-timedelta(minutes=1)).strftime("%H:%M")
+    if arrival>datetime.now(MSK).strftime("%H:%M"): arrival="00:00"
+    a.process(msg(32,ILYA,STAFF,"Да, в "+arrival,reply_to_message={"message_id":prompt}))
+    assert a.staff_v14.task(n)["user_id"] is None
+    a.process(msg(33,ARTEM,STAFF,"Да, в "+arrival,reply_to_message={"message_id":prompt}))
+    assert a.staff_v14.attendance()[ARTEM][0]=="present"
+    assert a.staff_v14.task(n)["user_id"]==ARTEM
+    assert store.conn.execute("SELECT clock FROM r14_arrivals WHERE user_id=?",(ARTEM,)).fetchone()[0]==arrival
+    a.staff_v14.mark_attendance(ILYA,"На месте")
+    a.staff_v14.sync()
+    assert a.staff_v14.task(n)["user_id"]==ARTEM
+    drain(s,store,api)
+    assert any(x[0]=="editMessageText" and x[1]["message_id"]==prompt for x in api.calls)
+
+def test_compact_roster_and_first_claim_wins(setup,monkeypatch):
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED","true")
+    s,store,a,api=setup
+    a.process(msg(5,OWNER,OWNER,"/team_add 203 Роман"))
+    assert a.staff_v14.team()["u203"]==203
+    assert a.staff_v14.active()
+    n,m=compact_proposal(setup,20,"Проверить воду","u203")
+    assert a.staff_v14.task(n)["user_id"]==203
+    q,k=compact_proposal(setup,30,"Проверить посуду","claimshift")
+    a.process(callback(40,ARTEM,STAFF,k,f"r14:take:{q}"))
+    assert a.staff_v14.task(q)["user_id"] is None
+    a.staff_v14.mark_attendance(ARTEM,"На смене")
+    a.staff_v14.mark_attendance(203,"На смене")
+    a.process(callback(41,203,STAFF,k,f"r14:take:{q}"))
+    a.process(callback(42,ARTEM,STAFF,k,f"r14:take:{q}"))
+    assert a.staff_v14.task(q)["user_id"]==203
+    assert a.staff_v14.task(q)["accepted_at"]
+
+def test_compact_assignment_and_deadline_digest_not_message_per_task(setup,monkeypatch):
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED","true")
+    s,store,a,api=setup
+    n,_=compact_proposal(setup,20,"Проверить воду","artem")
+    q,_=compact_proposal(setup,30,"Проверить холодильник","artem")
+    now=datetime.now(timezone.utc)
+    due=(now+timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+    store.conn.execute("UPDATE task_details SET due_at_utc=? WHERE item_id IN (?,?)",(due,n,q))
+    a.staff_v14.tick(now);a.staff_v14.tick(now)
+    rows=out(store,"r14:group:compact-digest:")
+    assert len(rows)==1
+    assert f"#{n}" in rows[0]["text"] and f"#{q}" in rows[0]["text"]
+    assert not out(store,"r14:group:reminder:assigned:")
