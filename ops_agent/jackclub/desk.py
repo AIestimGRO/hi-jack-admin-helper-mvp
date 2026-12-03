@@ -129,6 +129,8 @@ class ClubDesk:
         CREATE TABLE IF NOT EXISTS jc_documents(outgoing_id INTEGER PRIMARY KEY,target INTEGER NOT NULL,artifact TEXT NOT NULL,file_hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS jc_audit(id INTEGER PRIMARY KEY,job_id INTEGER NOT NULL,actor INTEGER NOT NULL,action TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         """)
+        from .rating_worker import ensure_schema
+        ensure_schema(self.db)
     def archive(self): return Archive(os.environ["HJOPS_JACKCLUB_ARCHIVE_DIR"])
     def reviews(self): return ReviewStore(self.archive().root/"reviews.sqlite",self.artem,self.s.owner_user_id,self.approvers)
     def create(self,kind,state,payload,actor):
@@ -194,7 +196,7 @@ class ClubDesk:
         for old in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating' ORDER BY id DESC").fetchall():
             previous=json.loads(old[1])
             if previous.get("tid")!=tid or old[2]=="superseded": continue
-            if old[2] in ("published","verified","approved_pending","approved_read_only"): return old[0]
+            if old[2] in ("published","verified","approved_pending","approved_read_only","calculating"): return old[0]
             if datetime.fromisoformat(previous["start"])==start and datetime.fromisoformat(previous["end"])==end:
                 return old[0]
             self.db.execute("UPDATE jc_jobs SET state='superseded' WHERE id=?",(old[0],))
@@ -207,6 +209,15 @@ class ClubDesk:
             f"Артём или руководство, {p['title']} #{p['tid']}. Интервал: {p['start']} — {p['end']}.\nПодтверди, что все игровые счета закрыты, интервал верен, и сколько столов было одновременно.\nПредлагаемые правила: килы {m['knockout_mode']}, баунти ×{m['bounty_multiplier']}, рейтинг ×{m['rating_multiplier']}.\nЕсли правила или время не совпадают, не подтверждай — сообщи руководителю.",
             [("До 2 столов, данные верны",f"jc:t2:{i}"),("Более 2, данные верны",f"jc:t3:{i}"),("Есть вопросы",f"jc:reject:{i}")])
     def prepare_rating(self,i,p,actor,tables):
+        from .rating_worker import enabled, enqueue
+        if enabled():
+            enqueue(self,i,p,actor,"prepare",tables=tables)
+            return
+        self.prepare_rating_now(i,p,actor,tables)
+    def prepare_rating_now(self,i,p,actor,tables):
+        p,result=self.compute_rating(i,p,actor,tables)
+        self.finish_rating(i,p,actor,result)
+    def compute_rating(self,i,p,actor,tables):
         read,stage=clients();start=datetime.fromisoformat(p["start"]);end=datetime.fromisoformat(p["end"])
         report,events=source(read,p["tid"],start,end);cards=roster(read)
         t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
@@ -244,8 +255,13 @@ class ClubDesk:
             except Exception: log.warning("JACK CLUB nickname summary unavailable")
         a=self.archive();key,fh=a.save(result,report,events,cards,p["preview"],source_issues,p.get("corrections",[]));p["artifact"]=key;p["file_hash"]=fh
         p["source_events_hash"]=digest([asdict(e) for e in events])
+        return p,result
+    def finish_rating(self,i,p,actor,result):
+        live=p["preview_mode"]=="live"
+        writer=p["preview_mode"]!="read_only"
+        open_rows=p["open_rows"]
         n=len(result.issues)
-        text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, вопросов {n}, открытых позиций {len(open_rows)}. Версия {p['revision']}."
+        text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, вопросов {n}, открытых позиций {open_rows}. Версия {p['revision']}."
         if result.ready and not open_rows and (not live or p["preview"]):
             self.reviews().submit(result,fh);self.save(i,"artem",p,actor)
             buttons=[("Подтвердить",f"jc:artem:{i}"),("Есть замечания",f"jc:reject:{i}")]
@@ -285,6 +301,7 @@ class ClubDesk:
         events,source_issues=apply_corrections(events,p.get("corrections",[]),result.start,result.end)
         current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues)
         if raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
+            if p.get("write_wire"): raise ValueError("Source changed after possible write; verify receipt")
             self.reviews().invalidate(p["tid"],actor)
             self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.staff,"iiko или список игроков изменился после согласования. Нужен новый расчёт и два подтверждения.",[("Пересчитать",f"jc:refresh:{i}")]);return
         if not writer:
@@ -392,7 +409,9 @@ class ClubDesk:
                         self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
                         self.queue(f"rating-file-changed:{i}:{rev}",target,"Excel изменён. Согласования аннулированы. /jc_recheck "+str(p["tid"]));return
                     self.reviews().decide(str(p["tid"]),p["artifact"],fh,actor,True);self.save(i,"approved_pending",p,actor)
-                self.publish_rating(i,p,actor)
+                from .rating_worker import enabled, enqueue
+                if enabled(): enqueue(self,i,p,actor,"publish")
+                else: self.publish_rating(i,p,actor)
             elif action=="reject" and state in ("tables","artem","owner") and ((state in ("tables","artem") and actor in self.reviewers) or (state=="owner" and actor==self.s.owner_user_id)):
                 if state!="tables": self.reviews().decide(str(p["tid"]),p["artifact"],self.archive().file_hash(p["artifact"]),actor,False,preliminary=state=="artem")
                 self.save(i,"rejected",p,actor);self.queue(f"rating-reject:{i}:{p['revision']}",self.staff,"Рейтинг требует исправления. Артём, после исправлений запусти повторную проверку.",[("Пересчитать",f"jc:refresh:{i}")])
@@ -405,7 +424,8 @@ class ClubDesk:
             self.queue(f"error:{update}",target,f"Не удалось выполнить операцию по задаче #{i}: {type(exc).__name__}. Повтори действие, если кнопка ещё актуальна. Если запрос уже был отправлен, запись могла состояться; повтор использует тот же ключ операции.")
     def rating_status(self,i):
         kind,state,p=self.get(i)
-        labels={"tables":"Ожидаю подтверждения количества столов и закрытия счетов в STAFF. Если карточка удалена — /jc_repost "+str(p["tid"]),
+        labels={"calculating":"Расчёт в отдельном рабочем процессе. После завершения отправлю Excel.",
+                 "tables":"Ожидаю подтверждения количества столов и закрытия счетов в STAFF. Если карточка удалена — /jc_repost "+str(p["tid"]),
                 "artem":"Excel подготовлен, ожидаю предварительного согласования.",
                 "owner":"Предварительное согласование получено, ожидаю окончательного утверждения владельцем.",
                 "blocked":"Расчёт подготовлен, есть вопросы к исходным данным. Проверь Excel в личном чате.",
@@ -477,7 +497,7 @@ class ClubDesk:
                 if cmd=="/jc_recheck":
                     tid=int(query)
                     row=next((x for x in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC") if json.loads(x[1]).get("tid")==tid),None)
-                    if not row or row[2] in ("approved_pending","published"): raise ValueError("Unresolved write; inspect before recalculating")
+                    if not row or row[2] in ("approved_pending","published","calculating"): raise ValueError("Unresolved write; inspect before recalculating")
                     i,p=row[0],json.loads(row[1])
                     read,_=clients();t=read.get(f"/tournaments/{tid}/")["item"]
                     if t["status"]!="INACTIVE": raise ValueError("Tournament not finished")
@@ -497,7 +517,7 @@ class ClubDesk:
                         i=int(i)
                         if mode not in ("ko","bounty") or bm not in ("1","2") or rm not in ("1","1.2") or len(reason)<3: raise ValueError()
                         kind,state,p=self.get(i)
-                        if kind!="rating" or state in ("published","superseded","approved_pending"): raise ValueError()
+                        if kind!="rating" or state in ("published","superseded","approved_pending","calculating"): raise ValueError()
                         p["mechanics"]={"knockout_mode":mode,"bounty_multiplier":int(bm),"rating_multiplier":rm};p["mechanics_evidence"]="owner:"+reason[:300]
                     else:
                         i,raw=query.split(maxsplit=1);i=int(i)
