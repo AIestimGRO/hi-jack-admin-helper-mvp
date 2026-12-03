@@ -60,7 +60,7 @@ def outgoing_allowed(settings,store,row):
     if str(row["event_key"]).startswith("jc:doc:"):
         if target not in reviewers: return False
         doc=store.conn.execute("SELECT artifact,file_hash FROM jc_documents WHERE outgoing_id=? AND target=?",(row["id"],target)).fetchone()
-        match=re.fullmatch(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(:pre|:watch)?",str(row["event_key"]))
+        match=re.fullmatch(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(:pre|:watch)?(?::r[1-9]\d*)?",str(row["event_key"]))
         if not doc or not match: return False
         rec=store.conn.execute("SELECT state,payload FROM jc_jobs WHERE id=? AND kind='rating'",(int(match.group(1)),)).fetchone()
         if not rec: return False
@@ -144,8 +144,9 @@ class ClubDesk:
     def queue(self,key,target,text,buttons=(),reply=None):
         markup={"inline_keyboard":[[{"text":label,"callback_data":data}] for label,data in buttons]} if buttons else None
         return self.store.queue("jc:"+key,target,text,reply_to=reply,markup=markup)
-    def doc(self,i,p,target,text,buttons,version,preliminary=False,watch=False):
+    def doc(self,i,p,target,text,buttons,version,preliminary=False,watch=False,resend=None):
         suffix=":watch" if watch else ":pre" if preliminary else ""
+        if resend is not None: suffix+=f":r{resend}"
         oid=self.queue(f"doc:{i}:{version}:{target}{suffix}",target,text,buttons)
         self.db.execute("INSERT OR IGNORE INTO jc_documents VALUES(?,?,?,?)",(oid,target,p["artifact"],p["file_hash"]))
     def source_message(self,message):
@@ -340,9 +341,10 @@ class ClubDesk:
         except ValueError: return
         if kind=="rating":
             rev=p["revision"]
+            anchor_key=re.sub(r":r[1-9]\d*$","",anchor[1]) if anchor[1].startswith("jc:doc:") else anchor[1]
             expected={"tables":f"jc:tables:{i}:{rev}","artem":f"jc:doc:{i}:{rev}:{self.artem}","owner":f"jc:doc:{i}:{rev}:{self.s.owner_user_id}","approved_pending":f"jc:doc:{i}:{rev}:{self.s.owner_user_id}"}.get(state)
-            if expected and anchor[1]!=expected and not (state=="artem" and actor in self.approvers and anchor[1]==f"jc:doc:{i}:{rev}:{actor}:pre"): return
-            if state=="blocked" and anchor[1] not in {f"jc:doc:{i}:{rev}:{reviewer}" for reviewer in self.reviewers}|{f"jc:rating-stale:{i}:{rev}"}: return
+            if expected and anchor_key!=expected and not (state=="artem" and actor in self.approvers and anchor_key==f"jc:doc:{i}:{rev}:{actor}:pre"): return
+            if state=="blocked" and anchor_key not in {f"jc:doc:{i}:{rev}:{reviewer}" for reviewer in self.reviewers}|{f"jc:rating-stale:{i}:{rev}"}: return
             if state=="rejected" and anchor[1]!=f"jc:rating-reject:{i}:{rev}": return
         allowed=(kind=="schedule" and target==self.express and chat.get("type") in ("group","supergroup") and actor in self.approvers) or (kind=="rating" and ((target==self.staff and actor in self.reviewers and action in ("t2","t3","reject","refresh")) or (target==actor and chat.get("type")=="private" and actor in self.reviewers)))
         if not allowed or not self.store.record_update(update): return
@@ -452,11 +454,13 @@ class ClubDesk:
         final_source=chat==self.express and sender in self.approvers and text.casefold().startswith(("джек, расписание:","/jc_source"))
         rating_words=re.fullmatch(r"(?:джек[, !:]+)?(?:(?:посчитай|рассчитай|покажи|проверь|что с)\s+)?рейтинг(?:ом)?\s+за\s+вчера[.!? ]*",text.strip(),re.I)
         rating_cmd=(private_owner or private_artem or (chat==self.staff and sender in self.reviewers)) and (bool(re.match(r"^/jc_rating(?:@\w+)?(?:\s|$)",text.strip(),re.I)) or bool(rating_words))
+        resend_cmd=private_artem and bool(re.fullmatch(r"/jc_excel [1-9]\d*",text.strip()))
         owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"],["/jc_repost"],["/jc_recheck"])
-        if not any((schedule,final_source,rating_cmd,owner_cmd)): return False
+        if not any((schedule,final_source,rating_cmd,owner_cmd,resend_cmd)): return False
         if not self.store.record_update(update): return True
         try:
-            if schedule: self.begin_schedule(message,sender)
+            if resend_cmd: self.resend_excel(int(text.split()[1]),sender,update)
+            elif schedule: self.begin_schedule(message,sender)
             elif final_source:
                 row=self.db.execute("SELECT id FROM jc_jobs WHERE kind='schedule' AND state IN ('source','needs_information','approval') ORDER BY id DESC LIMIT 1").fetchone()
                 if not row: raise ValueError("No permitted schedule")
@@ -545,9 +549,29 @@ class ClubDesk:
                             out="\n".join(f"#{x['id']} {x['nickname']}: {x['points']} очков, {x['knockouts']} килов" for x in items[:10]) or "Игрок не найден."
                 self.queue(f"owner:{update}",self.s.owner_user_id,out)
         except Exception as exc:
-            log.warning("JACK CLUB input failed: %s",type(exc).__name__)
-            self.queue(f"input-error:{update}",chat,"Не удалось подготовить операцию. Проверь точный список, дату, параметры подключения и полномочия; ничего не записано.")
+            log.warning("JACK CLUB input failed: %s update=%s",type(exc).__name__,update)
+            self.queue(f"input-error:{update}",chat,f"Операция #{update} не завершена ({type(exc).__name__}). Проверь /jc_jobs. При неизвестном результате записи не запускай повторный расчёт до сверки.")
         return True
+    def resend_excel(self,tid,actor,update):
+        """Reissue the current immutable artifact without touching calculation or approvals."""
+        if actor not in {self.artem,self.s.owner_user_id}: raise ValueError("Unauthorized reviewer")
+        row=next((x for x in self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC") if json.loads(x[2]).get("tid")==tid),None)
+        if not row:
+            self.queue(f"excel-status:{update}",actor,"Расчёт не найден.");return
+        i,state,raw=row;p=json.loads(raw)
+        if state not in {"artem","owner","blocked"} or not p.get("artifact"):
+            self.queue(f"excel-status:{update}",actor,"Нет актуального Excel для согласования: "+state+".");return
+        if self.archive().file_hash(p["artifact"])!=p["file_hash"]: raise ValueError("Changed review attachment")
+        if state=="owner" and actor!=self.s.owner_user_id:
+            self.queue(f"excel-status:{update}",actor,"Предварительное согласование уже завершено.");return
+        watch=state=="artem" and actor==self.s.owner_user_id
+        if watch: buttons=[]
+        elif state=="artem": buttons=[("Подтвердить",f"jc:artem:{i}"),("Есть замечания",f"jc:reject:{i}")]
+        elif state=="owner": buttons=[("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")]
+        else: buttons=[("Повторить после исправлений",f"jc:refresh:{i}")]
+        self.doc(i,p,actor,f"{p['title']} #{tid}. Повторная отправка Excel версии {p['revision']}. Согласования не сброшены.",buttons,p["revision"],watch=watch,resend=update)
+        self.audit(i,actor,"excel_resend")
+
     def remind_reviewers(self,now=None):
         """Twenty-minute intervals from confirmed Telegram delivery, per immutable revision."""
         now=now or datetime.now(timezone.utc)
@@ -555,7 +579,8 @@ class ClubDesk:
             for i,raw in self.db.execute("SELECT id,payload FROM jc_jobs WHERE kind='rating' AND state='artem'").fetchall():
                 p=json.loads(raw)
                 rev=p["revision"]
-                receipt=self.db.execute("SELECT sent_at FROM outgoing WHERE event_key=? AND sent_message_id IS NOT NULL",(f"jc:doc:{i}:{rev}:{self.artem}",)).fetchone()
+                base=f"jc:doc:{i}:{rev}:{self.artem}"
+                receipt=self.db.execute("SELECT MIN(sent_at) FROM outgoing WHERE (event_key=? OR event_key LIKE ?) AND sent_message_id IS NOT NULL",(base,base+":r%")).fetchone()
                 if not receipt or not receipt[0]: continue
                 try:
                     delivered=datetime.fromisoformat(receipt[0])
