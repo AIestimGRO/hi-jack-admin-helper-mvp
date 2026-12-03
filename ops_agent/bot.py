@@ -293,7 +293,7 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
             elif key.startswith("r14:edit:"):
                 anchor = store.conn.execute(
                     "SELECT 1 FROM outgoing WHERE target_chat_id=? AND sent_message_id=? "
-                    "AND (event_key LIKE 'r14:card:%' OR event_key LIKE 'r14:board:%')",
+                    "AND (event_key LIKE 'r14:card:%' OR event_key LIKE 'r14:board:%' OR event_key LIKE 'task-proposal:%' OR event_key LIKE 'r14:attendance:clarify:%')",
                     (target,row["reply_message_id"])).fetchone()
                 if not anchor:
                     store.sent(row["id"])

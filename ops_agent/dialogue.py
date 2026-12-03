@@ -183,10 +183,14 @@ class DialogueDesk:
              {"text": "✅ Илье", "callback_data": f"hj:task:ilya:{item_id}"}],
             [{"text": "❌ Не задача", "callback_data": f"hj:task:dismiss:{item_id}"}],
         ]}
+        staff=getattr(self,"staff",None)
+        from .staff_v14 import compact
+        if compact() and staff and staff.active():
+            buttons={"inline_keyboard":staff.roster_buttons(item_id,proposal=True)+[[{"text":"❌ Не задача","callback_data":f"hj:task:dismiss:{item_id}"}]]}
         outgoing_id = self.store.queue(
             f"task-proposal:{item_id}", chat_id,
-            f"📌 Похоже на поручение: {finding.summary[:230]}\n"
-            "Зафиксировать как задачу для Артёма или Ильи?",
+            f"📌 Похоже на поручение: {finding.summary[:230]}\n" +
+            ("Выбери исполнителя или смену." if compact() and staff and staff.active() else "Зафиксировать как задачу для Артёма или Ильи?"),
             reply_to=message_id, markup=buttons,
         )
         self.store.conn.execute(
@@ -199,7 +203,7 @@ class DialogueDesk:
         data = callback.get("data")
         if not isinstance(data, str):
             return False
-        match = re.fullmatch(r"hj:task:(artem|ilya|dismiss):([1-9][0-9]{0,8})", data)
+        match = re.fullmatch(r"hj:task:(artem|ilya|dismiss|shift|claimshift|u[1-9][0-9]{0,15}):([1-9][0-9]{0,8})", data)
         if match is None:
             return False
         source = callback.get("from") or {}
@@ -219,7 +223,7 @@ class DialogueDesk:
             return True  # known callback, but not authorized
         item_id = int(match.group(2))
         row = self.store.conn.execute(
-            "SELECT w.source_chat_id,w.source_type,w.status,o.sent_message_id "
+            "SELECT w.source_chat_id,w.source_type,w.status,o.sent_message_id,p.outgoing_id "
             "FROM task_proposals p JOIN work_items w ON w.id=p.item_id "
             "JOIN outgoing o ON o.id=p.outgoing_id WHERE p.item_id=?", (item_id,),
         ).fetchone()
@@ -232,6 +236,23 @@ class DialogueDesk:
             return True
         action = match.group(1)
         actor = source["id"]
+        from .staff_v14 import compact
+        staff=getattr(self,"staff",None)
+        if compact() and staff and staff.active():
+            if action=="dismiss":
+                if self.store.review(item_id,"pending","rejected",actor):
+                    if staff.task(item_id) is None: staff.assign(item_id,None,actor,False)
+                    staff.adopt_proposal(item_id,chat["id"],row["outgoing_id"])
+                return True
+            uid=staff.team().get(action) if action in {"artem","ilya"} else int(action[1:]) if action.startswith("u") else None
+            if action not in {"shift","claimshift"} and uid not in staff.team().values():return True
+            if self.store.review(item_id,"pending","approved",actor):
+                if action in {"shift","claimshift"}: staff.assign_shift(item_id,actor,"auto" if action=="shift" else "claim")
+                else: staff.assign(item_id,uid,actor)
+                staff.sync()
+                staff.adopt_proposal(item_id,chat["id"],row["outgoing_id"])
+            return True
+        if action not in {"artem","ilya","dismiss"}: return True
         if action == "dismiss":
             if self.store.review(item_id, "pending", "rejected", actor):
                 self.store.queue(f"task-decision:{item_id}", chat["id"],

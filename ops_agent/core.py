@@ -468,6 +468,7 @@ class OperationsAgent:
         self.jackclub = ClubDesk(settings, store, dialogue_analyzer or self.analyzer)
         self.owner_control = OwnerControl(settings, store)
         self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
+        self.dialogue.staff = self.staff_v14
         self.stock_v22 = StockDesk(settings, store, self.iiko, self.staff_v14)
         self.memory_v2 = MemoryDesk(settings, store)
         self.dialogue.memory = self.memory_v2
@@ -668,7 +669,8 @@ class OperationsAgent:
                     item_id=item_id, role=source_type, chat_id=chat_id,
                     message_id=message_id, text=text, finding=finding,
                 )
-                if self._may_auto_question(chat_id):
+                from .staff_v14 import compact
+                if self._may_auto_question(chat_id) and not (compact() and proposed_task and self.staff_v14.active()):
                     question = _safe_question(finding.clarification_question)
                     if question:
                         self.store.queue_auto_question(item_id, question, reply_to=message_id)
