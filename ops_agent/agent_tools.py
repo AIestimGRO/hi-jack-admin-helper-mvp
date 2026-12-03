@@ -82,6 +82,9 @@ TOOLS=(
  Tool("rating_start","Запустить штатный процесс расчёта завершённого турнира. Требуется подтверждение исходных данных в STAFF и независимые согласования Excel","write",{"tournament_id":I()},"rating_start"),
  Tool("rating_recheck","Запустить штатную перепроверку правил существующего расчёта. Старые согласования сбрасываются только в штатном процессе","write",{"tournament_id":I()},"rating_recheck"),
  Tool("send_chat","Отправить точный согласованный текст в разрешённый внутренний чат. Для ответа укажи ID исходного сообщения. Не отправляет в публичный канал или комментарии","write",{"chat":T(24),"text":T(1200),"reply_to":I(2**53-1,True)},"send_chat"),
+ Tool("skill_list","Найти ранее утверждённые составные навыки владельца, их версии и входные параметры","read",{},"skill_list"),
+ Tool("skill_create","Создать повторно используемый навык из 1–4 разрешённых чтений. definition: JSON списка объектов tool,args. Для переменного аргумента задай объект input,example; пример должен соответствовать типу поля. Не допускает запись, рекурсию, shell или расширение прав. Подтверждение обязательно","write",{"name":T(40),"description":T(300),"definition":T(2200)},"skill_create"),
+ Tool("skill_run","Исполнить сохранённую версию навыка по ID и JSON объекту inputs; только чтение, результаты отдельных шагов","read",{"skill_id":I(2**53-1),"inputs":T(1000)},"skill_run"),
  Tool("development_proposal","Сформировать ТЗ на недостающий инструмент и зарегистрировать предложение в существующем изолированном контуре разработки (если включён). Не публикует и не устанавливает код","write",{"specification":T(3000)},"development_proposal"),
 )
 REGISTRY={t.name:t for t in TOOLS}
@@ -353,16 +356,17 @@ class DomainTools:
             oid=self.store.queue(f"agent-send:{s['id']}",c,a["text"],reply_to=anchor)
             self.db.execute("INSERT OR IGNORE INTO agent_delivery(step_id,outgoing_id,anchor_hash,status) VALUES(?,?,?,'pending')",(s["id"],oid,anchor_hash))
             return result({"outgoing_id":oid,"chat":str(c),"delivery":"pending"},state="waiting_delivery")
+    def skill_list(self,a,s):
+        from .agent_skills import listing
+        return listing(self.db,s["actor"])
+    def skill_create(self,a,s):
+        from .agent_skills import create
+        return create(self.db,a,s)
+    def skill_run(self,a,s):
+        from .agent_skills import run
+        return run(self,a,s)
     def development_proposal(self,a,s):
-        from .developer import enabled
-        if not enabled(): raise ToolBlocked("Контур разработки не включён; ТЗ можно сохранить в отчёте")
-        desk=self.domain().developer
         uid=2**61+s["id"]
-        # An independently approved tool action, not an arbitrary command or a
-        # forged group identity. Existing desk still checks emergency epoch.
-        msg={"chat":{"type":"private","id":self.s.owner_user_id},"from":{"id":self.s.owner_user_id},"text":"/dev "+a["specification"]}
         with self.db:
-            answer=desk.command(msg["text"],uid,message=msg)
-            row=self.db.execute("SELECT id,kind FROM dev_requests WHERE id=?",(uid,)).fetchone()
-            if not row: raise ToolBlocked(answer or "Разработчик недоступен")
-            return result({"request_id":uid,"status":"submitted","note":answer,"deployment":"not_authorized"},state="waiting_developer")
+            self.db.execute("INSERT OR IGNORE INTO agent_dev_bridge(step_id,request_id,specification,status,updated) VALUES(?,?,?,'pending',?)",(s["id"],uid,a["specification"],time.time()))
+        return result({"request_id":uid,"status":"submitted_to_gateway","deployment":"not_authorized"},state="waiting_developer")

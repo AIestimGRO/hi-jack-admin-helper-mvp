@@ -440,6 +440,8 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
     if getattr(agent, "media_v1", None) is not None:
         agent.media_v1.tick()
     if getattr(agent,"developer",None) is not None:
+        from .agent_dev_bridge import tick as agent_dev_tick
+        agent_dev_tick(agent)
         agent.developer.tick()
     agent.manager.tick()
     agent.multichat.daily_tick(analyzer=agent.analyzer)
