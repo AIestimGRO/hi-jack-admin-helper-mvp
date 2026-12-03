@@ -45,21 +45,24 @@ def config(settings):
 def outgoing_allowed(settings,store,row):
     cfg=config(settings)
     if not cfg or not settings.sending_enabled: return False
-    express,staff,artem,_=cfg
+    express,staff,artem,approvers=cfg
+    reviewers={artem,settings.owner_user_id,*approvers}
     target=int(row["target_chat_id"])
     if not str(row["event_key"]).startswith("jc:"): return False
     if str(row["event_key"]).startswith("jc:doc:"):
-        if target not in {settings.owner_user_id,artem}: return False
+        if target not in reviewers: return False
         doc=store.conn.execute("SELECT artifact,file_hash FROM jc_documents WHERE outgoing_id=? AND target=?",(row["id"],target)).fetchone()
-        match=re.fullmatch(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)",str(row["event_key"]))
+        match=re.fullmatch(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(:pre)?",str(row["event_key"]))
         if not doc or not match: return False
         rec=store.conn.execute("SELECT state,payload FROM jc_jobs WHERE id=? AND kind='rating'",(int(match.group(1)),)).fetchone()
         if not rec: return False
         payload=json.loads(rec[1])
         return (payload.get("artifact")==doc[0] and payload.get("file_hash")==doc[1]
-                and payload.get("revision")==int(match.group(2)) and
-                ((target==artem and rec[0] in ("artem","blocked")) or (target==settings.owner_user_id and rec[0]=="owner")))
-    return target in {express,staff,artem,settings.owner_user_id}
+                and payload.get("revision")==int(match.group(2)) and int(match.group(3))==target
+                and ((rec[0]=="artem" and ((target==artem and not match.group(4)) or (target in approvers and match.group(4))))
+                     or (rec[0]=="blocked" and not match.group(4))
+                     or (rec[0]=="owner" and target==settings.owner_user_id and not match.group(4))))
+    return target in {express,staff,*reviewers}
 
 def document_attachment(settings,store,row):
     if not outgoing_allowed(settings,store,row): raise ValueError("unauthorized attachment")
@@ -112,13 +115,14 @@ class ClubDesk:
         self.cfg=config(settings);self.download=None;self.next_tick=0
         if not self.cfg: return
         self.express,self.staff,self.artem,self.approvers=self.cfg
+        self.reviewers={self.artem,self.s.owner_user_id,*self.approvers}
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS jc_jobs(id INTEGER PRIMARY KEY,kind TEXT NOT NULL,state TEXT NOT NULL,payload TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS jc_documents(outgoing_id INTEGER PRIMARY KEY,target INTEGER NOT NULL,artifact TEXT NOT NULL,file_hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS jc_audit(id INTEGER PRIMARY KEY,job_id INTEGER NOT NULL,actor INTEGER NOT NULL,action TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         """)
     def archive(self): return Archive(os.environ["HJOPS_JACKCLUB_ARCHIVE_DIR"])
-    def reviews(self): return ReviewStore(self.archive().root/"reviews.sqlite",self.artem,self.s.owner_user_id)
+    def reviews(self): return ReviewStore(self.archive().root/"reviews.sqlite",self.artem,self.s.owner_user_id,self.approvers)
     def create(self,kind,state,payload,actor):
         i=self.db.execute("INSERT INTO jc_jobs(kind,state,payload) VALUES(?,?,?)",(kind,state,json.dumps(payload,ensure_ascii=False))).lastrowid
         self.audit(i,actor,"created:"+state);return i
@@ -132,8 +136,9 @@ class ClubDesk:
     def queue(self,key,target,text,buttons=(),reply=None):
         markup={"inline_keyboard":[[{"text":label,"callback_data":data}] for label,data in buttons]} if buttons else None
         return self.store.queue("jc:"+key,target,text,reply_to=reply,markup=markup)
-    def doc(self,i,p,target,text,buttons,version):
-        oid=self.queue(f"doc:{i}:{version}:{target}",target,text,buttons)
+    def doc(self,i,p,target,text,buttons,version,preliminary=False):
+        suffix=":pre" if preliminary else ""
+        oid=self.queue(f"doc:{i}:{version}:{target}{suffix}",target,text,buttons)
         self.db.execute("INSERT OR IGNORE INTO jc_documents VALUES(?,?,?,?)",(oid,target,p["artifact"],p["file_hash"]))
     def source_message(self,message):
         src=message.get("reply_to_message") or message
@@ -177,16 +182,20 @@ class ClubDesk:
         if t["status"]!="INACTIVE": raise ValueError("Tournament not finished")
         description=t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))
         p={"tid":tid,"title":t["title"],"description":description.strip(),"start":start.isoformat(),"end":end.isoformat(),"source_rule_hash":digest({"title":t["title"],"description":description.strip()}),"mechanics":mechanics(t["title"],description),"revision":0}
-        for old in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating'").fetchall():
-            if json.loads(old[1]).get("tid")==tid and old[2] not in ("published","verified","superseded"):
-                self.db.execute("UPDATE jc_jobs SET state='superseded' WHERE id=?",(old[0],))
+        for old in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating' ORDER BY id DESC").fetchall():
+            previous=json.loads(old[1])
+            if previous.get("tid")!=tid or old[2]=="superseded": continue
+            if old[2] in ("published","verified","approved_pending","approved_read_only"): return old[0]
+            if datetime.fromisoformat(previous["start"])==start and datetime.fromisoformat(previous["end"])==end:
+                return old[0]
+            self.db.execute("UPDATE jc_jobs SET state='superseded' WHERE id=?",(old[0],))
         i=self.create("rating","tables",p,actor)
         self.ask_tables(i,p)
         return i
     def ask_tables(self,i,p):
         m=p["mechanics"]
         self.queue(f"tables:{i}:{p['revision']}",self.staff,
-            f"Артём, {p['title']} #{p['tid']}. Интервал: {p['start']} — {p['end']}.\nПодтверди, что все игровые счета закрыты, интервал верен, и сколько столов было одновременно.\nПредлагаемые правила: килы {m['knockout_mode']}, баунти ×{m['bounty_multiplier']}, рейтинг ×{m['rating_multiplier']}.\nЕсли правила или время не совпадают, не подтверждай — сообщи руководителю.",
+            f"Артём или руководство, {p['title']} #{p['tid']}. Интервал: {p['start']} — {p['end']}.\nПодтверди, что все игровые счета закрыты, интервал верен, и сколько столов было одновременно.\nПредлагаемые правила: килы {m['knockout_mode']}, баунти ×{m['bounty_multiplier']}, рейтинг ×{m['rating_multiplier']}.\nЕсли правила или время не совпадают, не подтверждай — сообщи руководителю.",
             [("До 2 столов, данные верны",f"jc:t2:{i}"),("Более 2, данные верны",f"jc:t3:{i}"),("Есть вопросы",f"jc:reject:{i}")])
     def prepare_rating(self,i,p,actor,tables):
         read,stage=clients();start=datetime.fromisoformat(p["start"]);end=datetime.fromisoformat(p["end"])
@@ -217,14 +226,20 @@ class ClubDesk:
         text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, вопросов {n}, открытых позиций {len(open_rows)}. Версия {p['revision']}."
         if result.ready and not open_rows:
             self.reviews().submit(result,fh);self.save(i,"artem",p,actor)
-            self.doc(i,p,self.artem,text+" Проверь Excel.",[("Подтвердить",f"jc:artem:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"])
+            buttons=[("Подтвердить",f"jc:artem:{i}"),("Есть замечания",f"jc:reject:{i}")]
+            self.doc(i,p,self.artem,text+" Проверь Excel.",buttons,p["revision"])
+            if not stage:
+                for reviewer in sorted(self.approvers-{self.artem}):
+                    self.doc(i,p,reviewer,text+" Можно проверить вместо Артёма.",buttons,p["revision"],preliminary=True)
         else:
             self.save(i,"blocked",p,actor)
             self.doc(i,p,self.artem,text+" Исправь данные в iiko или уточни у руководителя. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
+            for reviewer in sorted(self.approvers-{self.artem}):
+                self.doc(i,p,reviewer,text+" Есть вопросы к исходным данным. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             self.queue(f"rating-blocked:{i}:{p['revision']}",self.staff,f"Артём, расчёт #{p['tid']} требует проверки. Excel отправлен тебе лично.")
     def publish_rating(self,i,p,actor):
         a=self.archive();result,snapshot=a.load(p["artifact"]);fh=a.file_hash(p["artifact"])
-        payload=self.reviews().payload(result,fh)
+        preliminary_actor=self.reviews().approved_by(result,fh)
         read,stage=clients()
         t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
         if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]: raise ValueError("Tournament rules changed")
@@ -237,6 +252,8 @@ class ClubDesk:
             self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.staff,"iiko или список игроков изменился после согласования. Нужен новый расчёт и два подтверждения.",[("Пересчитать",f"jc:refresh:{i}")]);return
         if not stage or not p.get("preview"):
             self.save(i,"approved_read_only",p,actor);self.queue(f"rating-readonly:{i}:{p['revision']}",self.s.owner_user_id,"Рейтинг согласован. Запись отключена или тестовый предварительный импорт недоступен. Рабочий Mini App не изменён.");return
+        if preliminary_actor!=self.artem: raise ValueError("staging requires distinct reviewers")
+        payload=self.reviews().payload(result,fh)
         wire={"rows":list(payload["rows"]),"idempotency_key":payload["idempotency_key"],"preview_hash":p["preview"]["preview_hash"],"reviewers":[self.artem,self.s.owner_user_id]}
         reply=stage.post(f"/stage/tournaments/{p['tid']}/rating/apply/",wire)
         if reply.get("staging") is not True or reply.get("revision")!=payload["idempotency_key"]: raise ValueError("unexpected write receipt")
@@ -263,10 +280,10 @@ class ClubDesk:
         if kind=="rating":
             rev=p["revision"]
             expected={"tables":f"jc:tables:{i}:{rev}","artem":f"jc:doc:{i}:{rev}:{self.artem}","owner":f"jc:doc:{i}:{rev}:{self.s.owner_user_id}","approved_pending":f"jc:doc:{i}:{rev}:{self.s.owner_user_id}"}.get(state)
-            if expected and anchor[1]!=expected: return
-            if state=="blocked" and anchor[1] not in {f"jc:doc:{i}:{rev}:{self.artem}",f"jc:rating-stale:{i}:{rev}"}: return
+            if expected and anchor[1]!=expected and not (state=="artem" and actor in self.approvers and anchor[1]==f"jc:doc:{i}:{rev}:{actor}:pre"): return
+            if state=="blocked" and anchor[1] not in {f"jc:doc:{i}:{rev}:{reviewer}" for reviewer in self.reviewers}|{f"jc:rating-stale:{i}:{rev}"}: return
             if state=="rejected" and anchor[1]!=f"jc:rating-reject:{i}:{rev}": return
-        allowed=(kind=="schedule" and target==self.express and chat.get("type") in ("group","supergroup") and actor in self.approvers) or (kind=="rating" and ((target==self.staff and actor==self.artem and action in ("t2","t3","reject","refresh")) or (target==actor and chat.get("type")=="private" and actor in (self.artem,self.s.owner_user_id))))
+        allowed=(kind=="schedule" and target==self.express and chat.get("type") in ("group","supergroup") and actor in self.approvers) or (kind=="rating" and ((target==self.staff and actor in self.reviewers and action in ("t2","t3","reject","refresh")) or (target==actor and chat.get("type")=="private" and actor in self.reviewers)))
         if not allowed or not self.store.record_update(update): return
         try:
             if kind=="schedule":
@@ -292,32 +309,33 @@ class ClubDesk:
                     self.save(i,"verified" if ok else "published",p,actor)
                     self.queue(f"schedule-receipt:{i}",self.express,f"ТЕСТОВЫЙ контур: создано {len(ids)} турниров. "+("Сверка прошла." if ok else "Нужно проверить параметры."))
                 elif action=="reject" and state=="approval": self.save(i,"rejected",p,actor)
-            elif action in ("t2","t3") and state=="tables" and actor==self.artem:
+            elif action in ("t2","t3") and state=="tables" and actor in self.reviewers:
                 self.prepare_rating(i,p,actor,2 if action=="t2" else 3)
-            elif action=="refresh" and state in ("blocked","rejected") and actor==self.artem:
+            elif action=="refresh" and state in ("blocked","rejected") and actor in self.reviewers:
                 p["revision"]+=1;self.save(i,"tables",p,actor);self.ask_tables(i,p)
-            elif action=="artem" and state=="artem" and actor==self.artem and target==actor:
+            elif action=="artem" and state=="artem" and actor in self.reviewers and target==actor:
                 result,_=self.archive().load(p["artifact"]);fh=self.archive().file_hash(p["artifact"])
                 if fh!=p["file_hash"]: raise ValueError()
-                self.reviews().decide(str(p["tid"]),p["artifact"],fh,actor,True)
-                self.save(i,"owner",p,actor);self.doc(i,p,self.s.owner_user_id,p["title"]+": Артём подтвердил. Проверь окончательный Excel.",[("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"])
+                self.reviews().decide(str(p["tid"]),p["artifact"],fh,actor,True,preliminary=True)
+                who="Артём" if actor==self.artem else "Руководитель"
+                self.save(i,"owner",p,actor);self.doc(i,p,self.s.owner_user_id,p["title"]+": "+who+" подтвердил предварительный расчёт. Проверь окончательный Excel.",[("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"])
             elif action=="owner" and state in ("owner","approved_pending") and actor==self.s.owner_user_id and target==actor:
                 if state=="owner":
                     self.reviews().decide(str(p["tid"]),p["artifact"],self.archive().file_hash(p["artifact"]),actor,True);self.save(i,"approved_pending",p,actor)
                 self.publish_rating(i,p,actor)
-            elif action=="reject" and state in ("tables","artem","owner") and ((state in ("tables","artem") and actor==self.artem) or (state=="owner" and actor==self.s.owner_user_id)):
-                if state!="tables": self.reviews().decide(str(p["tid"]),p["artifact"],self.archive().file_hash(p["artifact"]),actor,False)
+            elif action=="reject" and state in ("tables","artem","owner") and ((state in ("tables","artem") and actor in self.reviewers) or (state=="owner" and actor==self.s.owner_user_id)):
+                if state!="tables": self.reviews().decide(str(p["tid"]),p["artifact"],self.archive().file_hash(p["artifact"]),actor,False,preliminary=state=="artem")
                 self.save(i,"rejected",p,actor);self.queue(f"rating-reject:{i}:{p['revision']}",self.staff,"Рейтинг требует исправления. Артём, после исправлений запусти повторную проверку.",[("Пересчитать",f"jc:refresh:{i}")])
         except Exception as exc:
             log.warning("JACK CLUB workflow failed: %s",type(exc).__name__)
             self.queue(f"error:{update}",target,"Операция не подтверждена системой. Проверь исходные данные/подключение и повтори. Рабочая запись отключена.")
     def handle(self,update,message,role,chat,sender,text,private_owner):
         if not self.cfg or not self.s.sending_enabled or message.get("sender_chat"): return False
-        private_artem=chat==sender==self.artem and (message.get("chat") or {}).get("type")=="private"
+        private_artem=chat==sender and sender in self.reviewers and (message.get("chat") or {}).get("type")=="private"
         schedule=(chat==self.express and sender in self.approvers and (APPROVED.search(text) or text.startswith("/jc_schedule")))
         final_source=chat==self.express and sender in self.approvers and text.casefold().startswith(("джек, расписание:","/jc_source"))
-        rating_cmd=(private_owner or private_artem or (chat==self.staff and sender==self.artem)) and text.startswith("/jc_rating ")
-        owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"])
+        rating_cmd=(private_owner or private_artem or (chat==self.staff and sender in self.reviewers)) and text.startswith("/jc_rating ")
+        owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"],["/jc_repost"])
         if not any((schedule,final_source,rating_cmd,owner_cmd)): return False
         if not self.store.record_update(update): return True
         try:
@@ -359,6 +377,13 @@ class ClubDesk:
                         p.setdefault("corrections",[]).append(patch)
                     p["revision"]+=1;self.save(i,"tables",p,sender);self.ask_tables(i,p)
                     out="Правило/исправление сохранено отдельной версией. Нужен новый расчёт и два согласования."
+                elif cmd=="/jc_repost":
+                    tid=int(query)
+                    row=next((x for x in self.db.execute("SELECT id,payload FROM jc_jobs WHERE kind='rating' AND state='tables' ORDER BY id DESC") if json.loads(x[1]).get("tid")==tid),None)
+                    if not row: raise ValueError("No waiting table confirmation")
+                    i,p=row[0],json.loads(row[1]);p["revision"]+=1
+                    self.save(i,"tables",p,sender);self.ask_tables(i,p)
+                    out=f"Карточка турнира #{tid} повторно отправлена в STAFF. Старые кнопки недействительны."
                 elif cmd=="/jc_jobs":
                     items=self.db.execute("SELECT id,kind,state FROM jc_jobs ORDER BY id DESC LIMIT 20").fetchall()
                     out="\n".join(f"#{x[0]} {x[1]} — {x[2]}" for x in items) or "Нет задач JACK CLUB."

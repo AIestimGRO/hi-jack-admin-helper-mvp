@@ -16,3 +16,44 @@ class DeskTests(unittest.TestCase):
         from unittest.mock import patch
         with patch.dict("os.environ",{"HJOPS_JACKCLUB_ENABLED":"false"}):
             self.assertIsNone(config(None))
+
+    def test_supervisor_and_stale_table_buttons(self):
+        import sqlite3,json
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from ops_agent.jackclub.desk import ClubDesk
+        db=sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE outgoing(target_chat_id INTEGER,sent_message_id INTEGER,reply_markup_json TEXT,event_key TEXT)")
+        markup=json.dumps({"inline_keyboard":[[{"callback_data":"jc:t2:1"}]]})
+        db.execute("INSERT INTO outgoing VALUES(?,?,?,?)",(-100,9,markup,"jc:tables:1:0"))
+        desk=ClubDesk.__new__(ClubDesk)
+        desk.cfg=True;desk.s=SimpleNamespace(sending_enabled=True,owner_user_id=456)
+        desk.staff=-100;desk.artem=123;desk.approvers={456,789};desk.reviewers={123,456,789};desk.db=db;desk.store=Mock()
+        desk.store.record_update.return_value=True
+        desk.get=Mock(return_value=("rating","tables",{"revision":0}))
+        desk.prepare_rating=Mock()
+        def click(actor):
+            desk.callback(actor,{"data":"jc:t2:1","from":{"id":actor},"message":{"chat":{"id":-100,"type":"supergroup"},"message_id":9}})
+        click(999)
+        desk.prepare_rating.assert_not_called()
+        for actor in (456,789):
+            click(actor)
+            desk.prepare_rating.assert_called_once_with(1,{"revision":0},actor,2)
+            desk.prepare_rating.reset_mock()
+        desk.get.return_value=("rating","tables",{"revision":1})
+        click(789)
+        desk.prepare_rating.assert_not_called()
+
+    def test_duplicate_rating_returns_existing(self):
+        import sqlite3,json
+        from unittest.mock import Mock,patch
+        from ops_agent.jackclub.desk import ClubDesk
+        db=sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE jc_jobs(id INTEGER,kind TEXT,state TEXT,payload TEXT)")
+        start=datetime(2026,12,2,16,tzinfo=MSK);end=datetime(2026,12,3,4,tzinfo=MSK)
+        db.execute("INSERT INTO jc_jobs VALUES(1,'rating','tables',?)",(json.dumps({"tid":125,"start":start.isoformat(),"end":end.isoformat()}),))
+        desk=ClubDesk.__new__(ClubDesk);desk.db=db;desk.create=Mock();desk.ask_tables=Mock()
+        read=Mock();read.get.return_value={"item":{"status":"INACTIVE","title":"Test"}}
+        with patch("ops_agent.jackclub.desk.clients",return_value=(read,None)):
+            self.assertEqual(desk.begin_rating(125,start,end,456),1)
+        desk.create.assert_not_called();desk.ask_tables.assert_not_called()

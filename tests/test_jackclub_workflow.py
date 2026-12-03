@@ -38,3 +38,18 @@ class ReviewTests(unittest.TestCase):
     def test_client_rejects_bad_host(self):
         with self.assertRaises(ValueError): MiniAppClient('http://club/api/ops/v1','a'*48,'club')
         with self.assertRaises(ValueError): MiniAppClient('https://other/api/ops/v1','a'*48,'club')
+
+    def test_supervisor_preliminary_read_only(self):
+        for reviewer in (456,789):
+            with tempfile.TemporaryDirectory() as d:
+                r=calc([ev('Энтри'),ev('Финишгейм',60)],rules(tables_confirmed_by=reviewer))
+                db=ReviewStore(Path(d)/'review.sqlite',123,456,{789})
+                h='a'*64;fp=r.fingerprint()
+                self.assertEqual(db.submit(r,h),'awaiting_artem')
+                with self.assertRaises(ValueError): db.decide('1',fp,h,456,True)
+                with self.assertRaises(ValueError): db.decide('1',fp,h,999,True,preliminary=True)
+                self.assertEqual(db.decide('1',fp,h,reviewer,True,preliminary=True),'awaiting_owner')
+                with self.assertRaises(ValueError): db.decide('1',fp,h,789,True)
+                self.assertEqual(db.decide('1',fp,h,456,True),'approved')
+                self.assertEqual(db.approved_by(r,h),reviewer)
+                with self.assertRaises(ValueError): db.payload(r,h)
