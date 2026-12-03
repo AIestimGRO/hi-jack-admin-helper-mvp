@@ -19,7 +19,7 @@ def ensure_schema(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS jc_rating_work(
       id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL, revision INTEGER NOT NULL,
-      kind TEXT NOT NULL CHECK(kind IN ('prepare','publish')),
+      kind TEXT NOT NULL CHECK(kind IN ('prepare','publish','recheck')),
       actor INTEGER NOT NULL, tables_count INTEGER, snapshot TEXT NOT NULL,
       status TEXT NOT NULL CHECK(status IN ('pending','running','done','failed','uncertain')),
       created REAL NOT NULL, updated REAL NOT NULL, error TEXT);
@@ -43,13 +43,16 @@ def enqueue(desk,i,p,actor,kind,*,tables=None):
         if state!="tables" or actor not in desk.reviewers or tables not in (2,3): raise ValueError("Invalid calculation request")
     elif kind=="publish":
         if state!="approved_pending" or actor!=desk.s.owner_user_id: raise ValueError("Invalid publication request")
+    elif kind=="recheck":
+        if state in ("approved_pending","published","calculating","rechecking","superseded") or actor!=desk.s.owner_user_id: raise ValueError("Invalid recheck request")
     else: raise ValueError("Unknown operation")
     now=time.time()
     wid=desk.db.execute("""INSERT INTO jc_rating_work(job_id,revision,kind,actor,tables_count,snapshot,status,created,updated)
       VALUES(?,?,?,?,?,?,'pending',?,?)""",(i,p["revision"],kind,actor,tables,json.dumps(p,ensure_ascii=False),now,now)).lastrowid
     if kind=="prepare": desk.save(i,"calculating",p,actor)
+    elif kind=="recheck": desk.save(i,"rechecking",p,actor)
     target=desk.staff if kind=="prepare" else desk.s.owner_user_id
-    desk.queue(f"work-accepted:{wid}",target,f"{p['title']} #{p['tid']}: "+("расчёт" if kind=="prepare" else "импорт и сверка")+" поставлен в очередь. Можно продолжать общение с Джеком.")
+    desk.queue(f"work-accepted:{wid}",target,f"{p['title']} #{p['tid']}: "+({"prepare":"расчёт","publish":"импорт и сверка","recheck":"проверка правил"}[kind])+" поставлен в очередь. Можно продолжать общение с Джеком.")
     return True
 
 def heartbeat(db,state):
@@ -79,6 +82,8 @@ def fail(desk,row,error):
             p["revision"]+=1
             desk.save(row["job_id"],"tables",p,row["actor"])
             desk.ask_tables(row["job_id"],p)
+        if kind=="recheck" and same and state=="rechecking":
+            desk.save(row["job_id"],"recheck_failed",p,row["actor"])
         desk.queue(f"work-failure:{row['id']}",desk.s.owner_user_id,
           f"Операция #{row['job_id']} ({kind}) прервана: {error}. "+
           ("Импорт мог состояться; сначала проверь состояние. Повторное утверждение использует тот же ключ." if status=="uncertain" else "Проверь /jc_jobs. Для расчёта выдана новая карточка, если версия ещё актуальна."))
@@ -104,6 +109,15 @@ def run_one(desk,publisher):
                 _,fresh_state,fresh=desk.get(i)
                 if fresh_state!="calculating" or fresh!=json.loads(row["snapshot"]): raise ValueError("changed calculation")
                 desk.finish_rating(i,result_p,actor,result)
+                desk.db.execute("UPDATE jc_rating_work SET status='done',updated=? WHERE id=?",(time.time(),row["id"]))
+                heartbeat(desk.db,"idle")
+        elif row["kind"]=="recheck":
+            if state!="rechecking" or actor!=desk.s.owner_user_id: raise ValueError("stale recheck")
+            updated=desk.load_recheck(p)
+            with desk.db:
+                _,fresh_state,fresh=desk.get(i)
+                if fresh_state!="rechecking" or fresh!=json.loads(row["snapshot"]): raise ValueError("changed recheck")
+                desk.finish_recheck(i,updated,actor)
                 desk.db.execute("UPDATE jc_rating_work SET status='done',updated=? WHERE id=?",(time.time(),row["id"]))
                 heartbeat(desk.db,"idle")
         else:
