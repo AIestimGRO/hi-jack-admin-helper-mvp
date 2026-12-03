@@ -48,3 +48,25 @@ def test_worker_uses_selected_model_and_does_not_publish(tmp_path):
     assert out["status"]=="ready"
     assert all(c.kwargs["model"]=="strong-model" and c.kwargs["reasoning"]=={"effort":"high"} for c in responses.create.call_args_list)
     gh.publish.assert_not_called()
+
+def test_only_explicit_owner_private_text_can_request_code(tmp_path,monkeypatch):
+    monkeypatch.setenv("HJOPS_DEVELOPER_ENABLED","true")
+    s=Settings(owner_user_id=101,operations_chat_ids=frozenset({-1001}),database_path=tmp_path/"ops.sqlite",sending_enabled=True)
+    st=Store(s.database_path);agent=OperationsAgent(s,st)
+    agent.developer.root=root(tmp_path)
+    text="Джек, нужно доработать код: сократить заголовок отчёта."
+    def event(n,sender,chat,typ,**extra):
+        return {"update_id":n,"message":{"message_id":n,"from":{"id":sender},"chat":{"id":chat,"type":typ},"text":text,**extra}}
+    agent.process(event(11,101,-1001,"group"))
+    agent.process(event(12,999,999,"private"))
+    agent.process(event(13,101,101,"private",forward_origin={"type":"hidden_user"}))
+    agent.process(event(14,101,101,"private",via_bot={"id":888}))
+    e=event(15,101,101,"private");e["message"]["caption"]=e["message"].pop("text");e["message"]["document"]={"file_id":"fixture"};agent.process(e)
+    e=event(16,101,101,"private");e["edited_message"]=e.pop("message");agent.process(e)
+    assert not list((agent.developer.root/"requests").iterdir())
+    e=event(17,101,101,"private");e["message"]["text"]="Джек, исправь отчёт, слишком много информации";agent.process(e)
+    assert not list((agent.developer.root/"requests").iterdir())
+    agent.process(event(18,101,101,"private"))
+    q=load(job_path(agent.developer.root,"requests",18))
+    assert q["request"]=="сократить заголовок отчёта."
+    assert len(list((agent.developer.root/"requests").iterdir()))==1

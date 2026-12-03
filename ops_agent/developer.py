@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT=Path("/var/lib/hi-jack-ops-developer")
 MAX_JSON=2*1024*1024
 MODEL=re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:-]{0,119}")
-NATURAL=re.compile(r"^(?:джек[, !:]+\s*)?(?:разработай|доработай|перепиши|исправь)\s+(?:свой\s+)?(?:код|функци[юи]|модуль|программ[уые]|функционал)\b",re.I)
+NATURAL=re.compile(r"^(?:джек[, !:]+\s*)?(?:нужно\s+|необходимо\s+|надо\s+)?(?:доработать|переписать|изменить|исправить|доработай|перепиши|измени|исправь)\s+(?:свой\s+|собственный\s+)?(?:код|исходный\s+код)\b\s*[:—–-]?\s*",re.I)
 SECRET=re.compile(r"(?i)(?:\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|\b\d{5,16}:[A-Za-z0-9_-]{25,}|\b(?:token|password|api[_-]?key|secret)\s*[:=]\s*\S+)")
 def enabled(): return os.getenv("HJOPS_DEVELOPER_ENABLED")=="true"
 def job_path(root,folder,n):
@@ -28,6 +28,14 @@ def atomic(path,obj):
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
+def authorized(settings,message):
+    source=message.get("from") or {}
+    chat=message.get("chat") or {}
+    return (type(source.get("id")) is int and source["id"]==settings.owner_user_id
+            and chat.get("type")=="private" and chat.get("id")==settings.owner_user_id
+            and not source.get("is_bot") and isinstance(message.get("text"),str)
+            and not any(message.get(k) for k in ("sender_chat","forward_origin","forward_date","forward_from","forward_from_chat","is_automatic_forward","via_bot","document","photo","voice","video")))
+
 def recognizes(text):
     parts=text.strip().split(maxsplit=1)
     cmd=parts[0].split("@",1)[0].casefold() if parts else ""
@@ -38,7 +46,8 @@ class DeveloperDesk:
         self.s,self.store,self.root=settings,store,Path(root)
         store.conn.execute("CREATE TABLE IF NOT EXISTS dev_preferences(id INTEGER PRIMARY KEY CHECK(id=1),model TEXT NOT NULL,effort TEXT NOT NULL)")
         store.conn.execute("CREATE TABLE IF NOT EXISTS dev_requests(id INTEGER PRIMARY KEY,kind TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0)")
-    def command(self,text,update):
+    def command(self,text,update,*,message):
+        if not authorized(self.s,message): return None
         cmd,_,tail=text.strip().partition(" ");cmd=cmd.split("@",1)[0].casefold();tail=tail.strip()
         natural=bool(NATURAL.search(text.strip()))
         if cmd not in {"/dev","/dev_models","/dev_model","/dev_status","/dev_publish"} and not natural: return None
@@ -72,7 +81,7 @@ class DeveloperDesk:
             except (OSError,ValueError): return "Проект изменений ещё не готов."
             kind="publish";request=str(proposal)
         else:
-            kind="proposal";request=text.strip() if natural else tail
+            kind="proposal";request=NATURAL.sub("",text.strip(),count=1).strip() if natural else tail
             if len(request)<10 or len(request)>6000: return "Опиши конкретное изменение: /dev описание (10–6000 символов)."
             if SECRET.search(request): return "Не отправляй ключи и пароли в задание на разработку. Убери секреты."
         if self.store.conn.execute("SELECT 1 FROM dev_requests WHERE id=?",(update,)).fetchone(): return "Запрос уже зарегистрирован."

@@ -546,6 +546,14 @@ class OperationsAgent:
                     self.store.queue(f"owner-chat-id:{update_id}", sender_id,
                                      f"ID чата: {chat_id}. Добавь его в список нужной роли на VPS.")
             return
+        if development_request(text):
+            # A development command never becomes a staff task or a document instruction.
+            if event_type=="message" and private_owner and self.settings.sending_enabled:
+                with self.store.conn:
+                    if self.store.record_update(update_id):
+                        answer=self.developer.command(text,update_id,message=message)
+                        if answer: self.store.queue(f"owner-response:{update_id}",sender_id,answer)
+            return
         if event_type == "message" and not message.get("sender_chat"):
             with self.store.conn:
                 if role in {"operations","strategy","staff","dealer"} and not self.store.conn.execute(
@@ -556,12 +564,6 @@ class OperationsAgent:
                 if self.shift_checklist.handle(update_id, message, chat_id, sender_id, text):
                     return
                 if self.stock_v22.handle(update_id, message, chat_id, sender_id, text):
-                    return
-                if private_owner and development_request(text):
-                    if self.store.record_update(update_id):
-                        answer = self.developer.command(text, update_id)
-                        if self.settings.sending_enabled and answer:
-                            self.store.queue(f"owner-response:{update_id}",sender_id,answer)
                     return
                 if self.iiko.preference(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return

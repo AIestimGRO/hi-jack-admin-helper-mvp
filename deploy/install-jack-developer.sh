@@ -13,7 +13,7 @@ if pid<=0: raise SystemExit("JACK is not running")
 values=dict(x.decode().split("=",1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
 key=values.get("HJOPS_AI_API_KEY") or values.get("OPENAI_API_KEY")
 if not key: raise SystemExit("No AI credential in current JACK process")
-config={"HJDEV_AI_API_KEY":key,"HJDEV_AI_BASE_URL":values.get("HJOPS_AI_BASE_URL",""),"HJDEV_AI_MODEL":values.get("HJOPS_MODEL","gpt-6.2-sol")}
+config={"HJDEV_AI_API_KEY":key,"HJDEV_AI_BASE_URL":values.get("HJOPS_AI_BASE_URL",""),"HJDEV_AI_MODEL":"gpt-6.2-astra","HJDEV_AI_EFFORT":"high"}
 path=Path("/etc/hi-jack-ops-developer.env")
 # Preserve explicit model/provider configuration on repeat installation.
 if not path.exists():
