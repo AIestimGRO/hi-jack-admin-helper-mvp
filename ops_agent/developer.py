@@ -162,7 +162,7 @@ class DeveloperDesk:
         source=callback.get("from") or {};message=callback.get("message") or {};chat=message.get("chat") or {}
         if source.get("id")!=self.s.owner_user_id or source.get("is_bot") or chat.get("id")!=self.s.owner_user_id or chat.get("type")!="private":
             return "Нет полномочий."
-        found=re.fullmatch(r"dev:install:([1-9]\d{0,17}):([0-9a-f]{12}):([0-9a-f]{8})",callback.get("data",""))
+        found=re.fullmatch(r"dev:install:([1-9]\d{0,18}):([0-9a-f]{12}):([0-9a-f]{8})",callback.get("data",""))
         if not found: return "Кнопка устарела."
         n=int(found[1])
         from .developer_lifecycle import location

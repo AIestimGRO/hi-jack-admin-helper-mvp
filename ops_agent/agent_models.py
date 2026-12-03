@@ -20,6 +20,9 @@ class Profile:
 def enabled():
     return os.getenv("HJOPS_AGENT_ENABLED")=="true"
 
+def writes_enabled():
+    return enabled() and os.getenv("HJOPS_AGENT_WRITE_ENABLED")=="true"
+
 def catalog():
     """Only configured exact model IDs and explicit supported effort combinations."""
     if os.getenv("HJOPS_API_BUDGET_ENABLED")!="true":

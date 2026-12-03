@@ -4,7 +4,9 @@ After=network-online.target hi-jack-ops-agent-test.service
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=90
 User=hjops
 Group=hjops
 WorkingDirectory=/opt/hi-jack-ops-agent-test
@@ -18,6 +20,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/hi-jack-ops-agent-test
+InaccessiblePaths=-/var/lib/hi-jack-ops-developer -/etc/hi-jack-ops-agent-test.env -/etc/hi-jack-ops-developer.env -/etc/hi-jack-ops-developer-github.env
 TimeoutStopSec=150
 
 [Install]

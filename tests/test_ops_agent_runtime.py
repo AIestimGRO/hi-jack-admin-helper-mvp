@@ -38,7 +38,7 @@ class Telegram:
 def env(tmp_path,monkeypatch):
     cfg={tier:{"model":"test-"+tier,"effort":"high" if tier=="deep" else "","max_output":1024}
          for tier in ("fast","standard","deep","engineering")}
-    values={"HJOPS_AGENT_ENABLED":"true","HJOPS_OWNER_CONTROL_ENABLED":"true","HJOPS_OWNER_CONTROL_CHAT_IDS":"-100,-200",
+    values={"HJOPS_AGENT_ENABLED":"true","HJOPS_AGENT_WRITE_ENABLED":"true","HJOPS_OWNER_CONTROL_ENABLED":"true","HJOPS_OWNER_CONTROL_CHAT_IDS":"-100,-200",
         "HJOPS_API_BUDGET_ENABLED":"true","HJOPS_API_DAILY_USD":"100","HJOPS_API_MONTHLY_USD":"1000",
         "HJOPS_AGENT_MISSION_USD":"5","HJOPS_AGENT_MODELS_JSON":json.dumps(cfg),
         "HJOPS_API_RATES_JSON":json.dumps({v["model"]:{"input_per_million":1,"output_per_million":2} for v in cfg.values()}),
@@ -416,3 +416,29 @@ def test_developer_bridge_is_separate_and_requires_exact_approval(env,tmp_path,m
     tick(e.a);e.a.missions.reconcile()
     assert status(e,210)=="blocked"
     assert last_step(e,210)["state"]=="done"
+
+
+def test_agent_read_only_flag_rejects_mutation(env,monkeypatch):
+    e=env
+    monkeypatch.setenv("HJOPS_AGENT_WRITE_ENABLED","false")
+    msg(e.a,230,"Поставь задачу Артёму");route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    assert status(e,230)=="blocked"
+    assert not e.st.conn.execute("SELECT 1 FROM work_items").fetchone()
+    msg(e.a,231,"Покажи задачи");route(e)
+    step(e,action("tasks"));step(e)
+    assert last_step(e,231)["state"]=="done"
+
+def test_followup_to_finished_mission_starts_new_context_without_approvals(env):
+    e=env
+    msg(e.a,240,"Проверь задачи");route(e)
+    step(e,action("tasks"));step(e)
+    step(e,action(kind="finish",message="Задачи проверены",evidence=[last_step(e,240)["id"]]))
+    drain(e)
+    mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE event_key='agent:240:final'").fetchone()[0]
+    msg(e.a,241,"А теперь сравни с состоянием служб",reply_to_message={"message_id":mid})
+    m=e.a.missions.row(241)
+    assert m["status"]=="route" and m["active_step"] is None
+    ctx=json.loads(m["context"])
+    assert ctx[0]["previous_mission"]==240
+    assert "Задачи проверены" in ctx[0]["previous_answer"]

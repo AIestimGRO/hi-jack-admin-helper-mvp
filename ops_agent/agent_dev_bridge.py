@@ -22,7 +22,7 @@ def tick(agent):
                 step=db.execute("SELECT * FROM agent_steps WHERE id=?",(row["step_id"],)).fetchone()
                 approval=db.execute("SELECT * FROM agent_step_approvals WHERE step_id=?",(row["step_id"],)).fetchone()
                 m=desk.row(row["mission_id"])
-                if (not enabled() or not approval or approval["actor"]!=row["actor"]
+                if (not enabled() or not agent_models.writes_enabled() or not approval or approval["actor"]!=row["actor"]
                     or time.time()-approval["created"]>900 or approval["digest"]!=desk.approval_digest(m,step)
                     or json.loads(row["args"])["specification"]!=row["specification"]):
                     with db:db.execute("UPDATE agent_dev_bridge SET status='failed' WHERE step_id=?",(row["step_id"],))
