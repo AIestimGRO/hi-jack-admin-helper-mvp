@@ -1,20 +1,26 @@
-# Production foundation candidate — R4.8.1 + OWNER CONTROL
+# JACK 5.0 — production foundation candidate
 
-Do not deploy this branch as a full production upgrade yet. The code at e6ce4990b7a56528716a8d171b8597054ffe9552 passed the combined regression (run 47106099772). This does not certify the full architecture standard or the live Telegram delivery path.
+Deployment status: development branches only. Do not equate green CI with production certification. Verify the actual VPS SHAs and parallel changes before integrating.
 
-## Current implementation
-- Review reminder: every 20 minutes from confirmed Excel delivery (Telegram message ID), tied to job/revision, no catch-up burst, blocked after review state changes. Poller scheduling can still delay delivery while existing rating I/O blocks; this is not yet a strict SLA.
-- Owner copy on rating-writer path without approval buttons; ordinary preliminary read-only mode retains the existing review policy.
-- OWNER CONTROL: durable SQLite jobs, independent model worker, short job-claim transaction, bounded model call, 90-second lease, 10-minute expiry, owner-only authenticated text entry, explicit internal chat allowlist, source fingerprint recheck, separate draft and send modes, receipt reconciliation. Feature off by default. Existing Telegram delivery is still shared; ambiguous Telegram delivery is not exactly-once.
-- Supported first slice: named STAFF, ALL STAFF, EXPRESS, DEALER; recent replies to configured Artem/Ilya identities or explicitly last message; fresh context read/draft or explicit new message. Multiple matches require clarification. No arbitrary Telegram history, channel/comments publication, arbitrary forwarded-message resolution, or multi-turn target persistence yet.
+## Implemented
+- Rating review reminders at 20-minute intervals from confirmed Telegram Excel delivery, deduplicated per job/revision; old reminders suppressed after approval/rejection/revision. Small polling delay acceptable; no 60-minute escalation imposed.
+- Owner copy without final approval buttons while Artem reviews. /jc_excel ID reissues the exact current immutable Excel and current-state buttons in private DM; does not recalculate or reset approval. Timer uses first successful delivery, including a resend.
+- Rating worker for prepare, publish and recheck, independent of Telegram polling. Durable SQLite queue, one process lock, publish priority, one active work item per rating job, separate computation and final commit, persisted publication checkpoints, interrupted calculations issue a fresh table card, interrupted publications require explicit retry/verification. Never automatically repeat an uncertain write. Recheck failures have a dedicated blocked state. Existing commands not moved to workers remain synchronous.
+- OWNER CONTROL: owner-only authenticated text entry, allowlisted group targets, durable independent worker, read/draft versus explicit send, exact reply anchor, recent contextual follow-ups, uniquely matched forwarded user text, stale source check, output limits, delivery reconciliation. Explicit comments replies only with separate opt-in; channel posting remains off. Ambiguous Telegram delivery is not exactly-once. Forwarded or edited/deleted messages may not be resolvable; never invent their source. General semantic search and free-form intent routing are not complete.
+- R4.9 Mini App separate branch: nullable rating month, admin edit, Moscow default, monthly ranking uses override or actual date; legacy date-range API unchanged; explicit rating_month basis exposed and agent /jc_rating_month verifies server basis. No historical start dates rewritten.
+- /health and local read-only health CLI show queue counts, errors, poller phase and component heartbeat ages. Optional systemd watchdog notifications emitted by poller and workers. A supervisor must be configured; no watchdog service is installed by this branch.
 
-## Staging activation only
-Use a copy of the active database and a dedicated test bot/group. Verify current deployed SHA and all parallel changes first. Both worker and poller need the same staged HJOPS_DATABASE_PATH and owner/internal role settings.
-Set HJOPS_OWNER_CONTROL_ENABLED=true and HJOPS_OWNER_CONTROL_CHAT_IDS to a comma-separated subset of approved internal chat IDs. Set HJOPS_AI_ENABLED=true and existing dialogue/model settings. Worker must have AI credential and DB access but no Telegram token, iiko/JACKSIDE write credentials, or deployment privileges. Poller remains the only Telegram sender.
-Start exactly one worker under a dedicated supervisor, with the same tested Python environment:
-    python -m ops_agent.owner_control
-A production systemd unit is not installed by this branch. Before enabling, verify worker health marker, real Telegram receipt, no public disclosure, edited/deleted target handling, restart recovery, expiry and kill switch. To disable, set HJOPS_OWNER_CONTROL_ENABLED=false on poller and worker and stop worker; stale queued sends fail authorization.
+## Staging activation
+Use isolated copy of the active DB/archive and a test bot/group. Verify installed Python/requirements, owner/chat IDs, settings, actual base commits and backup restore. Worker and poller must share DB/archive. Start exactly one process for each module under supervisor; keep Telegram credentials in poller only.
+- HJOPS_RATING_WORKER_ENABLED=true on poller and rating worker. Rating worker needs existing authorized Mini App read/preview/apply credentials, same archive directory, and role settings. Command: python -m ops_agent.jackclub.rating_worker
+- HJOPS_OWNER_CONTROL_ENABLED=true and HJOPS_OWNER_CONTROL_CHAT_IDS=<explicit comma-separated allowed IDs> on poller and owner worker. HJOPS_AI_ENABLED=true and dialogue/model settings; only owner worker needs AI key and no Telegram/integration write credentials. Command: python -m ops_agent.owner_control
+- HJOPS_OWNER_CONTROL_COMMENTS_ENABLED=true only for explicitly approved comments chat; default off. No autonomous public posting.
+- For systemd use Type=notify, NotifyAccess=main, Restart=on-failure, appropriate watchdog deadline based on measured operation duration; workers and poller emit READY/WATCHDOG. Initial suggested watchdog for poller/rating 15 min, owner worker 2 min; validate staging before enabling. Do not restart a potentially ambiguous write without checking its persisted checkpoint.
+- Local read-only diagnostics: python -m ops_agent.foundation_health --db <path> --max-poller-age 900
+- Do not disable rating worker with active pending/running jobs; drain or explicitly reconcile first. Owner-control flag can be disabled to prevent further sends; stop worker and inspect queued jobs. Disable comments independently.
 
-## Outstanding release blockers
-Full audit; independent long-running rating/other integration workers (current serial poller remains), safe resend and delivery failure alerts, global queue/priority/backpressure, watchdog, per-service circuit breakers, full security/LLM adversarial tests, load/soak/DR, memory and business-intelligence extensions. Do not equate this slice or green unit CI with completion of those mechanisms.
-No production deployment or database migration was performed by this branch. R4.9 is in the separate Mini App branch feature/jackclub-rating-month-r49.
+## Release tests
+CI must cover reminders and resend authorization, duplicate worker requests, interrupted prepare and uncertain import, forwarding and ambiguous target, context followup, permissions and stale reply, rating month/Moscow boundary, unchanged cumulative totals. Staging must test actual Telegram delivery, real buttons, competing commands during a long calculation, crash after publication request and receipt, backup recovery, restart watchdog, and partner contract compatibility. Pin final tested commit SHA.
+
+## Remaining architecture work
+Full module-by-module audit and risk registry; independent scheduling and processing of other long iiko/JACKSIDE/AI calls; uniform event bus, circuit breakers, full cross-service deadline/backpressure/priority/DLQ design; retention and seven memory classes, context/evals, budget accounting, business analytics, independent external alerts and full Control Center; load/soak/chaos/adversarial and DR tests. These are not claimed complete.
