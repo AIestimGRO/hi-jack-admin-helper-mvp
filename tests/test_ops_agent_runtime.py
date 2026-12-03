@@ -256,3 +256,73 @@ def test_real_schedule_preview_never_claims_production_write(env):
     assert v["data"]["draft"]["source_id"]==42
     assert v["data"]["production_write_available"] is False
     assert not e.st.conn.execute("SELECT 1 FROM jc_jobs").fetchone()
+
+
+@pytest.mark.parametrize("timeout",[False,True])
+def test_production_schedule_receipt_no_replay(env,timeout):
+    from datetime import datetime,timedelta
+    from ops_agent.jackclub.engine import MSK
+    from ops_agent.agent_runtime import hash_value
+    e=env;now=datetime.now(MSK);day=(now+timedelta(days=10)).date()
+    source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":[],"icon":"x","buy_in":1000,"currency":"RUB","registerable":True}
+    fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
+    fields.update(max_participants=40,rating_month=None)
+    calls=[];receipt={}
+    def post(path,payload):
+        calls.append(path)
+        if path.endswith("preview/"):
+            draft={"source_id":42,"source_hash":"a"*64,"started_at":payload["started_at"],"fields":fields,"lifecycle_policy":"legacy-two-minute","partner_policy":"required"}
+            receipt.update(draft=draft,preview_hash=hash_value(draft))
+            return {"production":True,"draft":draft,"preview_hash":receipt["preview_hash"],"dispatcher_ready":True}
+        if path.endswith("publish/"):
+            receipt["key"]=payload["idempotency_key"]
+            if timeout:raise TimeoutError("response lost")
+            return {"production":True,"created_id":55,"preview_hash":receipt["preview_hash"]}
+        assert payload["idempotency_key"]==receipt["key"]
+        actual={"id":55,"started_at":receipt["draft"]["started_at"],**fields}
+        return {"production":True,"created_id":55,"preview_hash":receipt["preview_hash"],"original":actual,"current":actual,"dispatch":[{"kind":"start","state":"accepted"},{"kind":"partner","state":"accepted"}]}
+    writer=Mock();writer.post.side_effect=post
+    with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[source]),patch("ops_agent.jackclub.transport.schedule_writer",return_value=writer):
+        msg(e.a,110,"Создай HONOR & MORE, 40 участников");route(e)
+        step(e,action("schedule_preview",{"day":day.isoformat(),"title":source["title"],"max_participants":40}));step(e)
+        p=last_step(e,110);assert p["state"]=="done"
+        step(e,action("tournament_create",{"preview_step":p["id"]}));drain(e)
+        m=e.a.missions.row(110)
+        card=e.st.conn.execute("SELECT text FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
+        assert '"max_participants":40' in card
+        assert calls.count("/schedule/publish/")==0
+        click(e,111,110,"run");step(e)
+        assert status(e,110)=="waiting_schedule"
+        s=last_step(e,110)
+        # Reconstruct a crash after the persisted publish checkpoint.
+        with e.st.conn:
+            e.st.conn.execute("UPDATE agent_missions SET status='executing' WHERE id=110")
+            e.st.conn.execute("UPDATE agent_steps SET state='running' WHERE id=?",(s["id"],))
+            e.st.conn.execute("UPDATE agent_schedule_writes SET updated=0 WHERE step_id=?",(s["id"],))
+        e.a.missions.recover();assert status(e,110)=="waiting_schedule"
+        e.a.missions.reconcile_schedule(e.tools)
+        assert status(e,110)=="plan"
+        assert json.loads(last_step(e,110)["result"])["data"]["tournament_id"]==55
+        assert calls.count("/schedule/publish/")==1
+        step(e,action(kind="finish",message="Турнир создан, параметры сверены.",evidence=[p["id"],s["id"]]))
+        assert status(e,110)=="verified"
+
+def test_schedule_preview_digest_changes_if_request_changes(env):
+    e=env
+    from ops_agent.agent_runtime import hash_value
+    msg(e.a,120,"Подготовь турнир");route(e)
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO agent_schedule_previews VALUES(?,?,?,?,?,?)",(555,120,'{"source_id":42}','{"fields":{}}',"a"*64,time.time()))
+    m=e.a.missions.row(120);s={"tool":"tournament_create","args":'{"preview_step":555}'}
+    h=e.a.missions.approval_digest(m,s)
+    with e.st.conn:e.st.conn.execute("UPDATE agent_schedule_previews SET request=? WHERE step_id=555",('{"source_id":43}',))
+    assert h!=e.a.missions.approval_digest(m,s)
+
+def test_ambiguous_yes_does_not_create_new_mission(env):
+    e=env
+    for i in (130,131):
+        msg(e.a,i,"Проверь сложный вопрос");route(e,"deep");drain(e)
+    msg(e.a,132,"Да")
+    assert e.a.missions.row(132) is None
+    assert status(e,130)==status(e,131)=="wait_model"
+    assert not e.st.conn.execute("SELECT 1 FROM agent_steps").fetchone()
