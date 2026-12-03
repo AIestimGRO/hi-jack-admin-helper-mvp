@@ -153,17 +153,33 @@ class Manager:
             )
             self._history(item_id, "completion_claim", sender_id, answer)
 
-    def board(self, *, proposals=False) -> str:
+    def board(self, *, proposals=False, digest_at: datetime | None = None) -> str:
         status = "pending" if proposals else "approved"
+        daily_digest = digest_at is not None and not proposals
+        cutoff = (
+            digest_at.astimezone(timezone.utc).isoformat(sep=" ")[:-6]
+            if digest_at is not None and daily_digest else None
+        )
+        params = {"status": status, "cutoff": cutoff}
         rows = self.store.conn.execute(
             "SELECT w.id,w.status,w.priority,w.summary,d.assignee,d.due_at_utc,d.reported_at "
             "FROM work_items w LEFT JOIN task_details d ON d.item_id=w.id "
-            "WHERE w.status=? "
-            "ORDER BY (w.priority='high') DESC,"
-            "(d.due_at_utc IS NULL),d.due_at_utc,w.id DESC LIMIT 10", (status,)
+            "WHERE w.status=:status "
+            "ORDER BY COALESCE(d.due_at_utc < :cutoff, 0) DESC,(w.priority='high') DESC,"
+            "(d.due_at_utc IS NULL),d.due_at_utc,w.id DESC LIMIT 10", params,
         ).fetchall()
-        total=self.store.conn.execute("SELECT COUNT(*) FROM work_items WHERE status=?",(status,)).fetchone()[0]
-        lines = ["Предложения на проверку (не поручения)" if proposals else "Hi, Jack Ops — задачи в работе"]
+        total, overdue = self.store.conn.execute(
+            "SELECT COUNT(*),COUNT(CASE WHEN d.due_at_utc < :cutoff THEN 1 END) "
+            "FROM work_items w LEFT JOIN task_details d ON d.item_id=w.id "
+            "WHERE w.status=:status", params,
+        ).fetchone()
+        if daily_digest:
+            heading = f"Hi, Jack Ops — открытые утверждённые задачи: {total}"
+            if overdue:
+                heading += f" · просрочено: {overdue}"
+        else:
+            heading = "Предложения на проверку (не поручения)" if proposals else "Hi, Jack Ops — задачи в работе"
+        lines = [heading]
         for row in rows:
             reported = " · отчёт на проверке" if row["reported_at"] else ""
             lines.append(
@@ -172,7 +188,7 @@ class Manager:
             )
         if not rows: lines.append("Нет предложений." if proposals else "Открытых утверждённых задач нет.")
         if total>len(rows): lines.append(f"Показано {len(rows)} из {total}.")
-        if not proposals:
+        if not proposals and not daily_digest:
             pending=self.store.conn.execute("SELECT COUNT(*) FROM work_items WHERE status='pending'").fetchone()[0]
             if pending: lines.append(f"Предложения на проверку: {pending} — /task_proposals")
         return "\n".join(lines)[:3800]
@@ -312,7 +328,7 @@ class Manager:
         planned: list[tuple[str, int, str, int | None]] = []
         if local.hour >= 11:
             planned.append((f"daily-digest:{today}", self.settings.owner_user_id,
-                            self.board(), None))
+                            self.board(digest_at=now), None))
         if 13 <= local.hour < 15 and (local.hour > 13 or local.minute >= 30):
             for chat_id in self.settings.routine_chat_ids:
                 planned.append((
