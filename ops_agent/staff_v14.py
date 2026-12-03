@@ -123,6 +123,12 @@ def authorize_outgoing(settings, store, row):
             if report[1]=="origin_report":
                 return target==source and target in task_groups(settings)
             return (target==source and target in task_groups(settings)) or target==author_dm(settings,db,item)
+        if key.startswith("r14:owner-progress:"):
+            match=re.fullmatch(r"r14:owner-progress:(\d+):[a-z_]+:[0-9a-f]{24}",key)
+            item=store.get_item(int(match[1])) if match else None
+            if not compact() or not item or target!=settings.owner_user_id:return False
+            source,author=task_origin(settings,db,item)
+            return source in task_groups(settings) and author==target
         if key.startswith(("r14:review:","r14:proof:","r14:origin_report:")):
             return False
         card=re.fullmatch(r"r14:(edit:)?card:(-?\d+):(\d+):\d+",key)
@@ -407,6 +413,37 @@ class StaffDesk:
     def meta(self, item_id):
         return self.db.execute("SELECT * FROM r14_tasks WHERE item_id=?", (item_id,)).fetchone()
 
+    def owner_progress(self,row,kind,detail,identity):
+        if not compact() or not row or not self.s.sending_enabled:return
+        source,author=self.origin(row)
+        if source not in task_groups(self.s) or author!=self.s.owner_user_id:return
+        n=row["id"]
+        token=hashlib.sha256(str(identity).encode()).hexdigest()[:24]
+        text=(f"🔔 Задача #{n} — {kind}\n{clean(row['summary'],300)}\n"
+              f"Исполнитель: {self.name(row['user_id'])}\n{clean(detail,500)}")
+        event={"Исполнитель определён":"assigned","Исполнитель изменён":"reassigned",
+               "Промежуточный результат":"milestone","Проблема решена":"resolved",
+               "Задача закрыта":"closed","Возвращена на доработку":"returned",
+               "Срок изменён":"due_changed","Перенос отклонён":"due_rejected"}
+        code=event[kind]
+        self.queue(f"owner-progress:{n}:{code}:{token}",author,text,
+                   _markup([_button(f"Открыть #{n}",f"r14:open:{n}")]))
+ 
+    def note(self,row,sender,text,update,explicit=False):
+        value=clean(text,500)
+        if not value:return
+        n=row["id"]
+        self.db.execute("INSERT OR REPLACE INTO r14_task_comments VALUES(?,?,?,?,?)",(n,row["revision"],value,sender,update))
+        self.manager._history(n,"r14_progress" if explicit else "r14_comment",sender,value)
+        # Only affirmative, clearly phrased milestones in exact task replies.
+        # Ambiguous free text stays in history; no inferred completion.
+        milestone=bool(re.search(r"\b(?:заказал[аи]?|отправил[аи]?|доставил[аи]?|доставлен[аоы]?|получил[аи]?|получен[аоы]?|согласовал[аи]?|согласован[аоы]?|подтвердил[аи]?|подтвержд[её]н[аоы]?|принят[аоы]?|заменил[аи]?|замен[её]н[аоы]?|вернул[аи]?|возвращ[её]н[аоы]?|устранил[аи]?|устран[её]н[аоы]?|готово|выполнен[аоы]?)\b",value,re.I))
+        uncertain=bool(re.search(r"\?|\b(?:не|нет|если|возможно|наверное|планирую|завтра|попробую|нужно|надо|пока|будет|будут)\b",value,re.I))
+        if explicit or (milestone and not uncertain):
+            canonical=" ".join(value.casefold().split())
+            self.owner_progress(row,"Промежуточный результат","Сообщение сотрудника: "+value,
+                                f"{row['revision']}:{sender}:{canonical}")
+
     def assign(self, item_id, user_id, actor, personal=True):
         if personal: self.db.execute("DELETE FROM r14_shift_mode WHERE item_id=?",(item_id,))
         previous = self.meta(item_id)
@@ -420,6 +457,11 @@ class StaffDesk:
             ON CONFLICT(item_id) DO UPDATE SET assignee=excluded.assignee,updated_at=CURRENT_TIMESTAMP""",
             (item_id,self.name(user_id) if user_id else ""))
         self.manager._history(item_id,"r14_assignment",actor,self.name(user_id))
+        row=self.task(item_id)
+        if row and row["status"]=="approved" and user_id and previous and previous["user_id"]!=user_id:
+            if not personal or actor!=self.s.owner_user_id:
+                self.owner_progress(row,"Исполнитель определён" if not previous["user_id"] else "Исполнитель изменён",
+                                    "Назначение по смене." if not personal else "Изменение ответственным руководителем.",row["revision"])
 
     def sync(self, now=None):
         for row in self.db.execute("""SELECT w.*,d.assignee FROM work_items w
@@ -511,7 +553,7 @@ class StaffDesk:
         if compact() and not private:
             pending=self.db.execute("SELECT action FROM r14_card_inputs WHERE item_id=? AND revision=? AND created_at>=datetime('now','-30 minutes') ORDER BY created_at DESC LIMIT 1",(n,row["revision"])).fetchone()
             if pending:
-                text+="\n↳ Ответь на эту карточку: "+{"issue":"причина проблемы","due":"новый срок (ISO, с часовым поясом)","report":"текст или фотоотчёт"}[pending[0]]
+                text+="\n↳ Ответь на эту карточку: "+{"issue":"причина проблемы","due":"новый срок (ISO, с часовым поясом)","report":"текст или фотоотчёт","progress":"существенный промежуточный результат"}[pending[0]]
         buttons=[]
         if row["status"]=="pending":
             buttons.append([_button("✅ Утвердить",f"r14:approve:{n}"),_button("❌ Отклонить",f"r14:reject:{n}")])
@@ -525,6 +567,8 @@ class StaffDesk:
             buttons.append([_button("Взять в работу",f"r14:take:{n}")])
         if row["status"] in {"pending","approved"} and not row["reported_at"]:
             if compact():
+                if row["status"]=="approved" and row["user_id"]:
+                    buttons.append([_button("Сообщить прогресс",f"r14:progress:{n}")])
                 if row["issue"] and row["user_id"]:
                     buttons.append([_button("Проблема решена",f"r14:resolved:{n}")])
                 if row["user_id"]: buttons.append([_button("Переназначить",f"r14:choose:{n}")])
@@ -651,6 +695,9 @@ class StaffDesk:
             return
         value=clean(text,500)
         if not value: return
+        if action=="progress" and compact():
+            self.note(row,sender,value,update,explicit=True)
+            return
         if action=="due":
             parsed=as_utc(value)
             if not parsed:
@@ -899,8 +946,7 @@ class StaffDesk:
             if len(found)==1 and not (pending and pending["sent_message_id"]==mid):
                 if self.store.record_update(update):
                     row=found[0];value=clean(text,500)
-                    self.db.execute("INSERT OR REPLACE INTO r14_task_comments VALUES(?,?,?,?,?)",(row["id"],row["revision"],value,sender,update))
-                    self.manager._history(row["id"],"r14_comment",sender,value)
+                    self.note(row,sender,value,update)
                     self.refresh()
                 return True
         if pending and (private or (pending["sent_message_id"] and reply.get("message_id")==pending["sent_message_id"])) and not text.startswith("/"):
@@ -1006,6 +1052,7 @@ class StaffDesk:
                 self.assign(n,actor,row["assigned_by"],True)
                 self.db.execute("UPDATE r14_tasks SET accepted_at=CURRENT_TIMESTAMP WHERE item_id=?",(n,))
                 self.manager._history(n,"r14_claim",actor,"Принял задачу смены")
+                self.owner_progress(self.task(n),"Исполнитель определён","Сотрудник взял задачу смены в работу.",self.task(n)["revision"])
             return True
         elif action in {"artem","ilya","approve","reject","close","return","approve_due","reject_due","pick","shift","claimshift"}:
             if not ismanager: return True
@@ -1023,36 +1070,42 @@ class StaffDesk:
             elif action in {"approve","reject"}:
                 self.store.review(n,"pending","approved" if action=="approve" else "rejected",actor)
             elif action=="close" and row["reported_at"]:
-                self.store.review(n,"approved","done",actor)
+                if self.store.review(n,"approved","done",actor) and actor!=self.s.owner_user_id:
+                    self.owner_progress(self.task(n),"Задача закрыта","Отчёт принят руководителем.",update)
             elif action=="return" and row["status"]=="approved" and row["reported_at"]:
                 self.db.execute("UPDATE task_details SET reported_at=NULL,report='',reported_by=NULL WHERE item_id=?",(n,))
                 self.db.execute("UPDATE r14_tasks SET revision=revision+1,accepted_at=NULL WHERE item_id=?",(n,))
                 self.db.execute("DELETE FROM r14_proofs WHERE item_id=?",(n,))
                 self.manager._history(n,"r14_return",actor,"")
+                if actor!=self.s.owner_user_id:self.owner_progress(self.task(n),"Возвращена на доработку","Руководитель не принял отчёт.",update)
             elif action in {"approve_due","reject_due"} and row["status"]=="approved" and row["request_due"]:
                 if action=="approve_due":
                     self.db.execute("UPDATE task_details SET due_at_utc=? WHERE item_id=?",(row["request_due"],n))
                 self.db.execute("UPDATE r14_tasks SET request_due='' WHERE item_id=?",(n,))
                 self.manager._history(n,"r14_"+action,actor,row["request_due"])
+                if actor!=self.s.owner_user_id:
+                    self.owner_progress(self.task(n),"Срок изменён" if action=="approve_due" else "Перенос отклонён",
+                                        _show_date(row["request_due"]),update)
             return True
         elif (compact() and action=="resolved" and row["status"]=="approved" and row["issue"]
                 and not row["reported_at"] and (ismanager or row["user_id"]==actor)):
             self.db.execute("UPDATE r14_tasks SET issue='' WHERE item_id=?",(n,))
             self.manager._history(n,"r14_issue_resolved",actor,row["issue"])
+            if actor!=self.s.owner_user_id:self.owner_progress(self.task(n),"Проблема решена","Отмечено сотрудником или руководителем: "+row["issue"],update)
             self.refresh()
         elif row["user_id"]==actor and row["status"]=="approved" and not row["reported_at"]:
             if action=="accept":
                 self.db.execute("UPDATE r14_tasks SET accepted_at=COALESCE(accepted_at,CURRENT_TIMESTAMP) WHERE item_id=?",(n,))
                 if not compact() or not row["accepted_at"]:
                     self.manager._history(n,"r14_accepted",actor,"")
-            elif action in {"report","due","issue"}:
+            elif action in {"report","due","issue"} or (compact() and action=="progress"):
                 if compact() and not private:
                     anchor=(callback.get("message") or {}).get("message_id")
                     self.db.execute("""INSERT OR REPLACE INTO r14_card_inputs(user_id,chat_id,item_id,anchor,action,revision)
                         VALUES(?,?,?,?,?,?)""",(actor,cid,n,anchor,action,row["revision"]))
                     self.refresh()
                     return True
-                prompt={"report":"Пришли текстовый отчёт или фото (можно с подписью).","due":"Пришли новый срок ISO с часовым поясом, например 2026-12-03T18:00+03:00.","issue":"Опиши, что мешает выполнить задачу."}[action]
+                prompt={"report":"Пришли текстовый отчёт или фото (можно с подписью).","due":"Пришли новый срок ISO с часовым поясом, например 2026-12-03T18:00+03:00.","issue":"Опиши, что мешает выполнить задачу.","progress":"Сообщи существенный промежуточный результат."}[action]
                 oid=self.queue(f"prompt:{update}",cid,f"#{n}. {prompt} В группе ответь именно на это сообщение.",reply=(callback.get("message") or {}).get("message_id"))
                 if oid: self.db.execute("""INSERT INTO r14_inputs(user_id,chat_id,item_id,action,prompt_id)
                     VALUES(?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET item_id=excluded.item_id,
