@@ -235,7 +235,8 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
             if row["reply_message_id"] is not None:
                 payload["reply_parameters"]={"message_id":row["reply_message_id"],"allow_sending_without_reply":False}
             try:
-                sent=api.call("sendMessage",payload)
+                doc=agent_delivery.document(store,step)
+                sent=api.send_document(doc["data"],doc["name"],doc["mime"],target,row["text"]) if doc is not None else api.call("sendMessage",payload)
                 mid=sent.get("message_id") if isinstance(sent,dict) else None
                 agent_delivery.finish(store,row,step,mid)
                 if type(mid) is int and mid>0: count+=1

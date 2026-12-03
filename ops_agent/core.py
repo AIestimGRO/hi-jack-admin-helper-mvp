@@ -572,6 +572,8 @@ class OperationsAgent:
             composing=not text.startswith("/") and self.store.conn.execute(
                 "SELECT 1 FROM owner_composer WHERE owner_id=? AND created_at>=datetime('now','-30 minutes')",(sender_id,)).fetchone()
             if agent_enabled() and not composing and not development_request(text):
+                from .agent_documents import capture
+                if capture(self,update_id,message,text): return
                 from .agent_media import text_apply
                 if text_apply(self.missions,self.media_v1,update_id,text,message): return
                 if text.strip() in ("/missions","Покажи мои миссии","покажи мои миссии"):

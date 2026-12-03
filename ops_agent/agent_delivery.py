@@ -6,6 +6,7 @@ retryable. Scope, anchor and exact approved body are rechecked at delivery.
 import json
 import time
 import hashlib
+import os
 from .agent_models import writes_enabled
 from .owner_control import permitted_chats,fingerprint
 
@@ -30,17 +31,21 @@ def claim(settings,store,row):
         a=json.loads(r["args"])
         c=row["target_chat_id"]
         ok=(writes_enabled() and settings.sending_enabled and r["actor"]==settings.owner_user_id
-            and r["tool"]=="send_chat" and r["step_state"]=="waiting_delivery"
+            and r["tool"] in ("send_chat","artifact_send") and r["step_state"]=="waiting_delivery"
             and r["mission_state"]=="waiting_delivery" and r["active_step"]==r["step_id"]
-            and row["event_key"]==f"agent-send:{r['step_id']}" and c in permitted_chats(settings)
+            and row["event_key"]==f"agent-send:{r['step_id']}" and (c in permitted_chats(settings) or (r["tool"]=="artifact_send" and c==settings.owner_user_id))
             and c not in settings.comments_chat_ids and c not in settings.channel_chat_ids
-            and str(c)==a.get("chat") and row["text"]==a.get("text") and row["reply_message_id"]==a.get("reply_to")
+            and (str(c)==a.get("chat") or (r["tool"]=="artifact_send" and a.get("chat")=="owner" and c==settings.owner_user_id))
+            and row["text"]==a.get("caption" if r["tool"]=="artifact_send" else "text") and row["reply_message_id"]==a.get("reply_to")
             and row["reply_markup_json"] is None)
         if ok:
             p=db.execute("SELECT actor,digest,created FROM agent_step_approvals WHERE step_id=?",(r["step_id"],)).fetchone()
             payload={"tool":r["tool"],"args":r["args"],"mission":r["mission_id"]}
             digest=hashlib.sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
             ok=bool(p and p["actor"]==r["actor"] and p["digest"]==digest and time.time()-p["created"]<=900)
+        if ok and r["tool"]=="artifact_send":
+            x=db.execute("SELECT * FROM agent_artifacts WHERE id=? AND mission_id=? AND actor=?",(a.get("artifact_id"),r["mission_id"],r["actor"])).fetchone()
+            ok=bool(os.getenv("HJOPS_FILES_ENABLED")=="true" and x and time.time()-x["created"]<=86400 and x["sha"]==a.get("sha")==r["anchor_hash"] and hashlib.sha256(x["data"]).hexdigest()==x["sha"])
         if ok and row["reply_message_id"] is not None:
             anchor=db.execute("SELECT body FROM observations WHERE chat_id=? AND message_id=? AND first_seen>=datetime('now','-7 days')",(c,row["reply_message_id"])).fetchone()
             ok=anchor is not None and fingerprint(anchor[0])==r["anchor_hash"]
@@ -57,3 +62,11 @@ def finish(store,row,step_id,message_id=None,*,definite_failure=False):
         changed=store.conn.execute("UPDATE agent_delivery SET status=?,message_id=? WHERE step_id=? AND status='sending'",(status,message_id if status=="delivered" else None,step_id)).rowcount
         if changed:
             store.conn.execute("UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP,sent_message_id=? WHERE id=?",(message_id if status=="delivered" else None,row["id"]))
+
+def document(store,step_id):
+    r=store.conn.execute("SELECT tool,args,mission_id FROM agent_steps WHERE id=?",(step_id,)).fetchone()
+    if r["tool"]!="artifact_send":return None
+    a=json.loads(r["args"])
+    x=store.conn.execute("SELECT * FROM agent_artifacts WHERE id=? AND mission_id=?",(a["artifact_id"],r["mission_id"])).fetchone()
+    if not x or hashlib.sha256(x["data"]).hexdigest()!=a["sha"]:raise ValueError("artifact integrity")
+    return x

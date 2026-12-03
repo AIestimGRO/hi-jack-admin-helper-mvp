@@ -26,6 +26,10 @@ class Field:
     optional:bool=False
     def validate(self,value):
         if self.kind=="text": return safe_text(value,self.limit)
+        if self.kind=="document_plan":
+            from .agent_documents import parse_plan
+            try: parse_plan(value);return True
+            except ToolBlocked:return False
         if self.kind=="int": return type(value) is int and 0<value<=self.limit
         if self.kind=="nonnegative": return type(value) is int and 0<=value<=self.limit
         if self.kind=="bool": return type(value) is bool
@@ -82,6 +86,11 @@ TOOLS=(
  Tool("rating_start","Запустить штатный процесс расчёта завершённого турнира. Требуется подтверждение исходных данных в STAFF и независимые согласования Excel","write",{"tournament_id":I()},"rating_start"),
  Tool("rating_recheck","Запустить штатную перепроверку правил существующего расчёта. Старые согласования сбрасываются только в штатном процессе","write",{"tournament_id":I()},"rating_recheck"),
  Tool("send_chat","Отправить точный согласованный текст в разрешённый внутренний чат. Для ответа укажи ID исходного сообщения. Не отправляет в публичный канал или комментарии","write",{"chat":T(24),"text":T(1200),"reply_to":I(2**53-1,True)},"send_chat"),
+ Tool("attachment_list","Последние временные вложения владельца (ID, имя, тип, хеш). Используй только относящиеся к цели","read",{},"attachment_list"),
+ Tool("attachment_read","Чтение текста/таблиц документа по ID и фрагменту (начиная с 1); указывает ограничения и доступные сканы","read",{"source_id":I(2**53-1),"chunk":I(20,True)},"attachment_read"),
+ Tool("attachment_visual","Анализ фото, выборочных кадров видео или скана PDF по ID и вопросу; не распознаёт личность и не анализирует звук видео","read",{"source_id":I(2**53-1),"question":T(800),"page":I(80,True)},"attachment_visual"),
+ Tool("artifact_render","Сформировать локальный документ из результатов текущей миссии. plan — JSON title, sections [{heading,paragraphs}], tables [{name,rows}]. Не отправляет файл; возвращает ID и SHA256","local",{"format":E("docx","pdf","xlsx","pptx","csv","tsv","txt","md","json"),"name":T(60),"plan":Field("document_plan",24000)},"artifact_render"),
+ Tool("artifact_send","Отправить подготовленный в этой миссии документ владельцу (chat=owner) или разрешённому внутреннему чату. Укажи точный ID, SHA256 и подпись; отдельное согласование","write",{"artifact_id":I(2**53-1),"sha":T(64),"chat":T(24),"caption":T(800)},"artifact_send"),
  Tool("skill_list","Найти ранее утверждённые составные навыки владельца, их версии и входные параметры","read",{},"skill_list"),
  Tool("skill_create","Создать повторно используемый навык из 1–4 разрешённых чтений. definition: JSON списка объектов tool,args. Для переменного аргумента задай объект input,example; пример должен соответствовать типу поля. Не допускает запись, рекурсию, shell или расширение прав. Подтверждение обязательно","write",{"name":T(40),"description":T(300),"definition":T(2200)},"skill_create"),
  Tool("skill_run","Исполнить сохранённую версию навыка по ID и JSON объекту inputs; только чтение, результаты отдельных шагов","read",{"skill_id":I(2**53-1),"inputs":T(1000)},"skill_run"),
@@ -358,6 +367,21 @@ class DomainTools:
             oid=self.store.queue(f"agent-send:{s['id']}",c,a["text"],reply_to=anchor)
             self.db.execute("INSERT OR IGNORE INTO agent_delivery(step_id,outgoing_id,anchor_hash,status) VALUES(?,?,?,'pending')",(s["id"],oid,anchor_hash))
             return result({"outgoing_id":oid,"chat":str(c),"delivery":"pending"},state="waiting_delivery")
+    def attachment_list(self,a,s):
+        from .agent_documents import sources
+        return result(sources(self.db,s["actor"]))
+    def attachment_read(self,a,s):
+        from .agent_documents import read
+        return read(self,a,s)
+    def attachment_visual(self,a,s):
+        from .agent_documents import visual
+        return visual(self,a,s)
+    def artifact_render(self,a,s):
+        from .agent_documents import render
+        return render(self,a,s)
+    def artifact_send(self,a,s):
+        from .agent_documents import send
+        return send(self,a,s)
     def skill_list(self,a,s):
         from .agent_skills import listing
         return listing(self.db,s["actor"])
