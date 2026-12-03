@@ -1,0 +1,9 @@
+[Unit]
+Description=JACK developer request queue
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=10s
+AccuracySec=3s
+Unit=hi-jack-ops-developer.service
+[Install]
+WantedBy=timers.target

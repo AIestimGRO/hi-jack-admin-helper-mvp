@@ -1,0 +1,23 @@
+[Unit]
+Description=JACK independent code proposal worker
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+User=hjdev
+Group=hjops
+WorkingDirectory=/opt/hi-jack-ops-agent-test
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/hi-jack-ops-developer.env
+EnvironmentFile=-/etc/hi-jack-ops-developer-github.env
+ExecStart=/opt/hi-jack-ops-agent-test/.venv/bin/python -m ops_agent.developer_worker
+UMask=0007
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hi-jack-ops-developer
+InaccessiblePaths=-/var/lib/hi-jack-ops-agent-test -/var/lib/hi-jack-ops-iiko-test -/etc/hi-jack-ops-agent-test.env -/etc/hi-jack-ops-agent-jackclub-r40.env
+TimeoutStartSec=7min
+MemoryMax=512M
+TasksMax=32

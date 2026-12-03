@@ -30,6 +30,7 @@ from .stock_v22 import StockDesk
 from .memory_v2 import MemoryDesk
 from .media_v1 import MediaDesk
 from .filedesk import FileDesk
+from .developer import DeveloperDesk
 from .shift_checklist import ShiftChecklist
 from .iiko_bridge import IikoDesk
 from .jackside import JacksideDesk
@@ -470,6 +471,7 @@ class OperationsAgent:
         self.dialogue.memory = self.memory_v2
         self.media_v1 = MediaDesk(settings, store, dialogue_analyzer or self.analyzer)
         self.files = FileDesk(settings, store, dialogue_analyzer or self.analyzer)
+        self.developer = DeveloperDesk(settings, store)
         self.shift_checklist = ShiftChecklist(settings, store, self.staff_v14, self.stock_v22)
         leadership = load_private_profile(
             settings.leadership_profile_path, frozenset({"context"})
@@ -801,7 +803,9 @@ class OperationsAgent:
         owner_id = self.settings.owner_user_id
         answer = "Неизвестная команда. /help"
         markup: dict | None = None
-        new_answer = self.media_v1.apply_voice(text, update_id, self.staff_v14)
+        new_answer = self.developer.command(text, update_id)
+        if new_answer is None:
+            new_answer = self.media_v1.apply_voice(text, update_id, self.staff_v14)
         if new_answer is None:
             new_answer = self.memory_v2.owner_command(text)
         if new_answer is None:
@@ -849,6 +853,7 @@ class OperationsAgent:
                 "/letter ЗАДАЧА — создать черновик письма\n"
                 "/letter_show ID, /letter_edit ID ТЕКСТ — показать, исправить и обучить\n"
                 "/letter_forget ID — удалить черновик и связанную правку\n"
+                "/dev ЗАДАЧА — разработка кода, /dev_models — модели, /dev_status — состояние\n"
                 "/update — проверить новый релиз, /update_status — состояние обновления\n"
                 "Сотрудникам: /report ID результат, /shift open|close отчёт\n"
                 "/approve ID — подтвердить пункт\n"
