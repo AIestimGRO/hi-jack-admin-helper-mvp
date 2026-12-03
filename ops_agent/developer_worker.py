@@ -1,7 +1,7 @@
 """Separate, unprivileged code proposal service. No live database, shell or code execution."""
 import argparse,ast,base64,difflib,fcntl,json,logging,os,re,time,urllib.request,urllib.error,urllib.parse
 from pathlib import Path
-from .developer import ROOT,MODEL,SECRET,atomic,job_path,load
+from .developer import ROOT,MODEL,SECRET,atomic,job_path,load,control,active_epoch
 REPO="AIestimGRO/hi-jack-admin-helper-mvp"
 BASE="feature/hj-ops-r40-jackclub-reliability"
 SHA=re.compile(r"[a-f0-9]{40}")
@@ -14,8 +14,9 @@ class PatchError(DevError): pass
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**k): return None
 class GitHub:
-    def __init__(self,token=""): self.token=token
+    def __init__(self,token=""): self.token=token;self.guard=lambda:None
     def call(self,path,body=None,*,method=None):
+        if body is not None or method in ("POST","PUT","PATCH","DELETE"): self.guard()
         headers={"Accept":"application/vnd.github+json","User-Agent":"JACK-developer","X-GitHub-Api-Version":"2022-11-28"}
         if self.token: headers["Authorization"]="Bearer "+self.token
         req=urllib.request.Request("https://api.github.com/repos/"+REPO+path,data=None if body is None else json.dumps(body).encode(),headers={**headers,**({"Content-Type":"application/json"} if body is not None else {})},method=method)
@@ -26,6 +27,7 @@ class GitHub:
         except urllib.error.HTTPError as e: raise DevError(f"GitHub HTTP {e.code}. Проверь права токена или лимит API.") from None
         except (OSError,ValueError): raise DevError("GitHub недоступен.") from None
     def ready_for_review(self,node_id):
+        self.guard()
         if not self.token or not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",node_id): raise DevError("Нельзя перевести PR из черновика.")
         query="mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}"
         request=urllib.request.Request("https://api.github.com/graphql",data=json.dumps({"query":query,"variables":{"id":node_id}}).encode(),headers={"Authorization":"Bearer "+self.token,"Content-Type":"application/json","User-Agent":"JACK-developer"})
@@ -227,6 +229,7 @@ def model_catalog(ids,selected):
 
 def run(job,root,github,client_factory=model_client):
     kind=job["kind"];n=job["id"]
+    if not active_epoch(root,job.get("epoch",0)): raise DevError("Разработка остановлена; запрос отменён.")
     if kind=="install":
         from .developer_lifecycle import approve_install
         return approve_install(root,github,job)
@@ -271,7 +274,9 @@ def run(job,root,github,client_factory=model_client):
         question+="\n\n"+str(job["repair_context"])[:38000]
     feedback=""
     for attempt in range(1,4):
+        if not active_epoch(root,job.get("epoch",0)): raise DevError("Разработка остановлена; запрос отменён.")
         value=ask(client,model,effort,question+feedback,CHANGE,"jack_dev_patch",deadline=deadline)
+        if not active_epoch(root,job.get("epoch",0)): raise DevError("Разработка остановлена; запрос отменён.")
         try:
             result=build_proposal({**job,"selected_model":model},sha,sources,value)
             result["message"]+=f"\nПопыток подготовки: {attempt}."
@@ -285,21 +290,29 @@ def run(job,root,github,client_factory=model_client):
 
 def once(root=ROOT,github=None):
     root=Path(root);github=github or GitHub(os.getenv("HJDEV_GITHUB_TOKEN",""))
-    with open(root/"worker.lock","a") as lock:
+    ctl=control(root)
+    if not active_epoch(root,ctl["epoch"]): return False
+    def guard():
+        if not active_epoch(root,ctl["epoch"]): raise DevError("Разработка остановлена.")
+    if isinstance(github,GitHub): github.guard=guard
+    with open(root/"requests"/".worker.lock","a") as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError: return False
         for path in sorted((root/"requests").glob("*.json"),key=lambda p:p.name):
             if not path.stem.isdecimal(): continue
             n=int(path.stem);result_path=job_path(root,"results",n)
             if result_path.exists(): continue
+            job={}
             try:
                 job=load(path)
                 if job.get("id")!=n: raise DevError("Некорректный запрос.")
                 result=run(job,root,github)
+                guard()
             except Exception as e:
                 msg=str(e) if isinstance(e,DevError) else type(e).__name__
                 logging.warning("Developer job %s failed: %s",n,type(e).__name__)
                 result={"id":n,"status":"failed","message":f"Разработка #{n}: {msg}. Рабочая версия не изменена."}
+            result["epoch"]=job.get("epoch",0) if isinstance(job,dict) else 0
             atomic(result_path,result);return True
         if (root/"lifecycle").is_dir():
             from .developer_lifecycle import watch

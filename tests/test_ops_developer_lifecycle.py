@@ -129,7 +129,7 @@ def test_root_installer_rolls_back_on_failed_health():
         if args[0]=="merge":current[0]=MERGED
         if args[0]=="reset":current[0]=BASE_SHA
         return ""
-    with patch.object(m,"validate_remote"),patch.object(m,"validate_diff"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"git",side_effect=git),patch.object(m,"system",side_effect=lambda *a:actions.append(a)),patch.object(m,"healthy",side_effect=[False,True]):
+    with patch.object(m,"validate_remote"),patch.object(m,"validate_diff"),patch.object(m,"record_release"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"git",side_effect=git),patch.object(m,"system",side_effect=lambda *a:actions.append(a)),patch.object(m,"healthy",side_effect=[False,True]):
         with pytest.raises(m.InstallError,match="Предыдущий код восстановлен"):
             m.install(install_job())
     assert current[0]==BASE_SHA
@@ -147,3 +147,62 @@ def test_refresh_when_github_pr_base_metadata_is_stale(tmp_path):
     gh.call.side_effect=None
     gh.call.return_value={"workflow_runs":[run_info(base=BASE_SHA,head="e"*40),run_info(base=NEW_BASE,head="e"*40)]}
     assert ci_run(gh,pr(head="e"*40),NEW_BASE)["pull_requests"][0]["base"]["sha"]==NEW_BASE
+
+
+def test_emergency_owner_only_and_old_approval_invalid(tmp_path,monkeypatch):
+    from ops_agent.developer import control,active_epoch
+    root=spool(tmp_path)
+    (root/"control").mkdir()
+    monkeypatch.setenv("HJOPS_DEVELOPER_ENABLED","true")
+    settings=Settings(owner_user_id=101,operations_chat_ids=frozenset({-1001}),database_path=tmp_path/"ops.sqlite",sending_enabled=True)
+    st=Store(settings.database_path);agent=OperationsAgent(settings,st);agent.developer.root=root
+    def msg(n,text,actor=101,chat=101):
+        agent.process({"update_id":n,"message":{"message_id":n,"from":{"id":actor},"chat":{"id":chat,"type":"private" if chat>0 else "group"},"text":text}})
+    msg(1001,"/dev_stop",actor=999,chat=999)
+    msg(1002,"/dev_stop",chat=-1001)
+    assert control(root)["epoch"]==0
+    msg(1003,"Джек, останови разработку")
+    assert control(root)["epoch"]==1 and not active_epoch(root,0)
+    msg(1004,"/dev изменить текст ежедневного отчёта")
+    assert not list((root/"requests").iterdir())
+    msg(1005,"/dev_resume")
+    assert control(root)["action"]=="stop"
+    atomic(root/"install_results"/"control.json",{"epoch":1,"action":"stop","status":"done","message":"stopped"})
+    msg(1006,"/dev_resume")
+    assert not active_epoch(root,1)
+    atomic(root/"install_results"/"control.json",{"epoch":1,"action":"resume","status":"done"})
+    assert active_epoch(root,1) and not active_epoch(root,0)
+    msg(1007,"/dev изменить текст ежедневного отчёта")
+    assert load(job_path(root,"requests",1007))["epoch"]==1
+
+def test_paused_root_installer_does_not_fetch():
+    m=installer_module()
+    with patch.object(m,"control_state",return_value={"epoch":1,"action":"stop"}),patch.object(m,"validate_remote") as remote:
+        with pytest.raises(m.InstallError,match="аварийной"):
+            m.install(install_job())
+        remote.assert_not_called()
+
+def test_manual_rollback_only_last_recorded_release():
+    m=installer_module();job=install_job();current=[MERGED];calls=[]
+    def git(*args):
+        if args[0]=="status":return ""
+        if args==("rev-parse","HEAD"):return current[0]
+        if args[0]=="reset":current[0]=args[2]
+        return ""
+    with patch.object(m,"last_release",return_value={"status":"installed","job":job}),patch.object(m,"ledger_entry",return_value={}),patch.object(m,"git",side_effect=git),patch.object(m,"validate_diff"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"system",side_effect=lambda *a:calls.append(a)),patch.object(m,"healthy",return_value=True),patch.object(m,"record_release") as record:
+        assert "Откат выполнен" in m.manual_rollback()
+        assert current[0]==BASE_SHA and calls[0][0]=="stop" and calls[1][0]=="start"
+        record.assert_called_once_with(job,"rolled_back")
+        with pytest.raises(m.InstallError,match="Текущая версия"):
+            m.manual_rollback()
+
+def test_root_stop_waits_for_install_lock_before_ack(tmp_path):
+    m=installer_module()
+    ctl={"epoch":1,"action":"stop"}
+    with patch.object(m,"control_state",return_value=ctl),patch.object(m,"previous_ack",return_value={}),patch.object(m,"stop_worker") as stop,patch.object(m,"ack_control") as ack,patch.object(m,"needs_reconcile",return_value=False),patch("builtins.open",mock_open_for_lock()),patch.object(m.fcntl,"flock",side_effect=BlockingIOError):
+        m.control_once()
+    stop.assert_called_once();ack.assert_not_called()
+
+def mock_open_for_lock():
+    from unittest.mock import mock_open
+    return mock_open()

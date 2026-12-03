@@ -1,0 +1,9 @@
+[Unit]
+Description=JACK emergency control fallback polling
+[Timer]
+OnBootSec=5s
+OnUnitInactiveSec=3s
+AccuracySec=1s
+Unit=hi-jack-ops-dev-control.service
+[Install]
+WantedBy=timers.target

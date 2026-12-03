@@ -3,6 +3,7 @@
 Only a CI-passed, owner-approved PR merge with an exact tree can be installed.
 The runtime service itself always runs as hjops.
 """
+import argparse
 import contextlib
 import fcntl
 import json
@@ -17,6 +18,7 @@ from pathlib import Path
 REPO=Path("/opt/hi-jack-ops-agent-test")
 SPOOL=Path("/var/lib/hi-jack-ops-developer")
 DATA=Path("/var/lib/hi-jack-ops-agent-test")
+LEDGER=Path("/var/lib/hjops-dev-control")
 ORIGIN="https://github.com/AIestimGRO/hi-jack-admin-helper-mvp.git"
 BASE="feature/hj-ops-r40-jackclub-reliability"
 API="https://api.github.com/repos/AIestimGRO/hi-jack-admin-helper-mvp"
@@ -68,8 +70,123 @@ def api(path):
         if len(raw)>4*1024*1024: raise ValueError()
         return json.loads(raw)
     except (OSError,ValueError): raise InstallError("Не удалось независимо подтвердить GitHub и CI.") from None
+def control_state():
+    try:
+        # The bot owns this directory; the developer worker has read-only access.
+        fd=os.open(SPOOL/"control",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try: x=read_json(fd,"state.json")
+        finally: os.close(fd)
+    except FileNotFoundError: return {"epoch":0,"action":"resume"}
+    except (OSError,ValueError,InstallError): return {"epoch":-1,"action":"stop"}
+    if not isinstance(x,dict) or type(x.get("epoch")) is not int or x["epoch"]<0 or x.get("action") not in {"stop","rollback","resume"}:
+        return {"epoch":-1,"action":"stop"}
+    return x
+def guard(job):
+    ctl=control_state()
+    if ctl["action"]!="resume" or ctl["epoch"]!=job.get("epoch",0):
+        raise InstallError("Установка отменена аварийной остановкой.")
+    if ctl["epoch"]>0:
+        ack=previous_ack()
+        if ack.get("epoch")!=ctl["epoch"] or ack.get("action")!="resume" or ack.get("status")!="done":
+            raise InstallError("Возобновление разработки ещё не подтверждено.")
+def record_release(job,status):
+    fd=safe_dir(LEDGER)
+    try:
+        if status=="installing":
+            write_result(fd,"pending.json",{"job":job,"status":status})
+        elif status=="aborted":
+            write_result(fd,"aborted.json",{"job":job,"status":status,"epoch":control_state()["epoch"]})
+            with contextlib.suppress(FileNotFoundError): os.unlink("pending.json",dir_fd=fd)
+        else:
+            write_result(fd,"last.json",{"job":job,"status":status})
+            with contextlib.suppress(FileNotFoundError): os.unlink("pending.json",dir_fd=fd)
+    finally: os.close(fd)
+def ledger_entry(name):
+    fd=safe_dir(LEDGER)
+    try:
+        try: return read_json(fd,name)
+        except FileNotFoundError: return {}
+    finally: os.close(fd)
+def last_release():
+    return ledger_entry("last.json")
+def ack_control(ctl,message,*,resume_blocked=False):
+    fd=safe_dir(SPOOL/"install_results")
+    try: write_result(fd,"control.json",{"epoch":ctl["epoch"],"action":ctl["action"],"status":"done","message":message,"resume_blocked":resume_blocked})
+    finally: os.close(fd)
+def previous_ack():
+    fd=safe_dir(SPOOL/"install_results")
+    try:
+        try: return read_json(fd,"control.json")
+        except FileNotFoundError: return {}
+    finally: os.close(fd)
+def needs_reconcile():
+    # The local branch and remote branch may differ after rollback or a merge
+    # interrupted by emergency stop. Never silently reinstall the rejected code.
+    try:
+        actual=git("rev-parse","HEAD")
+        remote=api("/git/ref/heads/"+BASE)["object"]["sha"]
+        return actual!=remote
+    except Exception: return True
+def stop_worker():
+    system("stop","hi-jack-ops-developer.timer")
+    system("stop","hi-jack-ops-developer.service")
+def control_once():
+    ctl=control_state()
+    if ctl["epoch"]<0:
+        stop_worker();return
+    if ctl["epoch"]==0 and ctl["action"]=="resume": return
+    ack=previous_ack()
+    if ack.get("epoch")==ctl["epoch"] and ack.get("action")==ctl["action"] and ack.get("status")=="done": return
+    if ctl["action"] in ("stop","rollback"):
+        stop_worker()
+        if ctl["action"]=="stop":
+            # The installer owns its lock; wait for any active deployment to
+            # finish its safety rollback before acknowledging the stop.
+            with open("/run/lock/hjops-dev-installer.lock","a") as lock:
+                try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError: return
+                if control_state()!=ctl: return
+                ack_control(ctl,"Разработка принудительно остановлена. Старые поручения и кнопки отменены.",resume_blocked=needs_reconcile())
+        # rollback is handled by the serialized installer, not this unit.
+        return
+    if ack.get("epoch")!=ctl["epoch"] or ack.get("status")!="done" or ack.get("resume_blocked") or needs_reconcile():
+        # Keep fail-closed if a resumed state is inconsistent with root's ack.
+        stop_worker()
+        return
+    system("start","hi-jack-ops-developer.timer")
+    ack_control(ctl,"Разработка возобновлена. Новые поручения принимаются.")
+def manual_rollback():
+    aborted=ledger_entry("aborted.json")
+    if aborted.get("epoch")==control_state()["epoch"] and aborted.get("job",{}).get("base")==git("rev-parse","HEAD"):
+        if not healthy(time.time()-300): raise InstallError("Предыдущий код восстановлен, но бот не подтвердил работоспособность.")
+        return "Текущая установка уже прервана; предыдущий код восстановлен. Повторный откат не выполнялся."
+    pending=ledger_entry("pending.json")
+    entry=pending if pending.get("job",{}).get("merged")==git("rev-parse","HEAD") else last_release()
+    job=entry.get("job")
+    if entry.get("status") not in {"installed","installing"} or not isinstance(job,dict):
+        raise InstallError("Нет сохранённого релиза для отката. Рабочий код не изменён.")
+    validate_request(job,job.get("id"))
+    previous=job["base"];current=job["merged"]
+    if git("status","--porcelain","--untracked-files=no"): raise InstallError("Есть локальные изменения; автоматический откат запрещён.")
+    if git("rev-parse","HEAD")!=current: raise InstallError("Текущая версия не совпадает с последним сохранённым релизом.")
+    validate_diff(job)
+    system("stop",SERVICE)
+    try:
+        saved=backup()
+        git("reset","--hard",previous)
+        since=time.time();system("start",SERVICE)
+        if not healthy(since): raise InstallError("Предыдущий код не подтвердил рабочий цикл Telegram.")
+    except Exception as exc:
+        # Do not automatically reinstall the explicitly rejected candidate.
+        # If backup failed before switching code, restart the existing service.
+        try:
+            if system("is-active",SERVICE)!="active": system("start",SERVICE)
+        except Exception: pass
+        raise InstallError("Откат не подтверждён: "+(str(exc) if isinstance(exc,InstallError) else type(exc).__name__)+". Проверь сервер по SSH.") from None
+    record_release(job,"rolled_back")
+    return f"Откат выполнен: {current[:12]} → {previous[:12]}. Бот подтвердил рабочий цикл Telegram. База не перезаписывалась; копия: {Path(saved).name}. GitHub не изменён."
 def validate_request(job,n):
-    if not isinstance(job,dict) or job.get("id")!=n or any(type(job.get(k)) is not int or not 0<job[k]<2**63 for k in ("pr","run")):
+    if not isinstance(job,dict) or type(n) is not int or n<=0 or job.get("id")!=n or type(job.get("epoch",0)) is not int or job.get("epoch",0)<0 or any(type(job.get(k)) is not int or not 0<job[k]<2**63 for k in ("pr","run")):
         raise InstallError("Некорректный запрос установки.")
     if any(not isinstance(job.get(k),str) or not SHA.fullmatch(job[k]) for k in ("base","head","merged")):
         raise InstallError("Некорректные SHA.")
@@ -109,9 +226,10 @@ with sqlite3.connect('/var/lib/hi-jack-ops-agent-test/ops.sqlite') as a, sqlite3
 print(path)
 """
     return command(["/usr/sbin/runuser","-u","hjops","--","/usr/bin/python3","-I","-c",code],timeout=120)
-def healthy(since):
+def healthy(since,job=None):
     end=time.monotonic()+180
     while time.monotonic()<end:
+        if job is not None: guard(job)
         try:
             pid=int(system("show",SERVICE,"-p","MainPID","--value"))
             if pid>0 and system("is-active",SERVICE)=="active":
@@ -126,6 +244,7 @@ def healthy(since):
         time.sleep(4)
     return False
 def install(job):
+    guard(job)
     validate_remote(job)
     if git("remote","get-url","origin") not in (ORIGIN,ORIGIN[:-4],"git@github.com:AIestimGRO/hi-jack-admin-helper-mvp.git"):
         raise InstallError("Неожиданный origin.")
@@ -133,24 +252,33 @@ def install(job):
     previous=git("rev-parse","HEAD")
     if previous==job["merged"]:
         # Recover an interrupted installation only if the bot is actually alive.
-        if healthy(time.time()-300): return "Эта версия уже установлена, рабочий цикл Telegram подтверждён."
+        if healthy(time.time()-300,job):
+            record_release(job,"installed")
+            return "Эта версия уже установлена, рабочий цикл Telegram подтверждён."
         validate_diff(job)
         system("stop",SERVICE)
         git("reset","--hard",job["base"])
         since=time.time();system("start",SERVICE)
         ok=healthy(since)
+        if ok: record_release(job,"aborted")
         raise InstallError("Незавершённая установка отменена. "+("Предыдущий код восстановлен." if ok else "Нужна ручная проверка отката."))
     if previous!=job["base"]: raise InstallError("Рабочая версия не совпадает с утверждённой базой. Нужна ручная сверка.")
     git("fetch","--no-tags",ORIGIN,"refs/heads/"+BASE)
     if git("rev-parse","FETCH_HEAD")!=job["merged"]: raise InstallError("Базовая ветка сдвинулась после слияния.")
     validate_diff(job)
+    guard(job)
     stopped=False
     try:
         stopped=True;system("stop",SERVICE)
         saved=backup()
+        guard(job)
+        record_release(job,"installing")
         git("merge","--ff-only",job["merged"])
+        guard(job)
         since=time.time();system("start",SERVICE)
-        if not healthy(since): raise InstallError("Новый процесс не подтвердил успешный цикл Telegram.")
+        if not healthy(since,job): raise InstallError("Новый процесс не подтвердил успешный цикл Telegram.")
+        guard(job)
+        record_release(job,"installed")
     except Exception as exc:
         ok=True
         try:
@@ -159,6 +287,7 @@ def install(job):
                 if git("rev-parse","HEAD")!=previous: git("reset","--hard",previous)
                 since=time.time();system("start",SERVICE)
                 ok=healthy(since)
+                if ok: record_release(job,"aborted")
         except Exception: ok=False
         raise InstallError(f"Установка не прошла: {exc if isinstance(exc,InstallError) else type(exc).__name__}. "+("Предыдущий код восстановлен и бот ответил." if ok else "Нужна ручная проверка отката.")+" База автоматически не перезаписывалась.") from None
     return f"Установлено {job['merged'][:12]}. Бот подтвердил рабочий цикл Telegram. Резервная копия SQLite: {Path(saved).name}."
@@ -168,6 +297,17 @@ def once():
     with open("/run/lock/hjops-dev-installer.lock","a") as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError: return
+        ctl=control_state()
+        if ctl["action"]=="rollback" and ctl["epoch"]>=0:
+            ack=previous_ack()
+            if ack.get("epoch")!=ctl["epoch"] or ack.get("action")!="rollback":
+                try:
+                    stop_worker()
+                    message=manual_rollback()
+                except Exception as exc: message=str(exc) if isinstance(exc,InstallError) else "Ошибка отката: "+type(exc).__name__
+                ack_control(ctl,message,resume_blocked=needs_reconcile())
+            return
+        if ctl["action"]!="resume": return
         reqfd=safe_dir(SPOOL/"install_requests",writable=True)
         resfd=safe_dir(SPOOL/"install_results")
         try:
@@ -185,4 +325,25 @@ def once():
                 write_result(resfd,name,{"id":n,"merged":merged if isinstance(merged,str) and SHA.fullmatch(merged) else "","ok":ok,"message":message})
                 break
         finally: os.close(reqfd);os.close(resfd)
-if __name__=="__main__": once()
+def emergency_cli(action):
+    if os.geteuid()!=0: raise SystemExit("requires root")
+    ctl=control_state()
+    fd=os.open(SPOOL/"control",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try: write_result(fd,"state.json",{"epoch":max(0,ctl["epoch"])+1,"action":action})
+    finally: os.close(fd)
+    control_once()
+    if action=="rollback":
+        # The normal timer will retry if an installation still owns the lock.
+        system("start","--no-block","hi-jack-ops-dev-installer.service")
+    print("Emergency request recorded:",action)
+if __name__=="__main__":
+    parser=argparse.ArgumentParser()
+    group=parser.add_mutually_exclusive_group()
+    group.add_argument("--control",action="store_true")
+    group.add_argument("--stop",action="store_true")
+    group.add_argument("--rollback",action="store_true")
+    args=parser.parse_args()
+    if args.control: control_once()
+    elif args.stop or args.rollback: emergency_cli("rollback" if args.rollback else "stop")
+    else: once()
+
