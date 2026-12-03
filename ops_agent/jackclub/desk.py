@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import time
+import traceback
 from datetime import date,datetime,timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -327,8 +328,12 @@ class ClubDesk:
                 if state!="tables": self.reviews().decide(str(p["tid"]),p["artifact"],self.archive().file_hash(p["artifact"]),actor,False,preliminary=state=="artem")
                 self.save(i,"rejected",p,actor);self.queue(f"rating-reject:{i}:{p['revision']}",self.staff,"Рейтинг требует исправления. Артём, после исправлений запусти повторную проверку.",[("Пересчитать",f"jc:refresh:{i}")])
         except Exception as exc:
-            log.warning("JACK CLUB workflow failed: %s",type(exc).__name__)
-            self.queue(f"error:{update}",target,"Операция не подтверждена системой. Проверь исходные данные/подключение и повтори. Рабочая запись отключена.")
+            frames=traceback.extract_tb(exc.__traceback__)
+            location=" > ".join(f"{Path(f.filename).name}:{f.lineno}:{f.name}" for f in frames[-8:])
+            attribute=exc.name if isinstance(exc,AttributeError) else None
+            if not isinstance(attribute,str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,80}",attribute): attribute="-"
+            log.warning("JACK CLUB workflow failed: %s job=%s action=%s attribute=%s trace=%s",type(exc).__name__,i,action,attribute,location)
+            self.queue(f"error:{update}",target,f"Не удалось выполнить операцию по задаче #{i}: {type(exc).__name__}. Повтори действие, если кнопка ещё актуальна. Рабочая запись отключена.")
     def handle(self,update,message,role,chat,sender,text,private_owner):
         if not self.cfg or not self.s.sending_enabled or message.get("sender_chat"): return False
         private_artem=chat==sender and sender in self.reviewers and (message.get("chat") or {}).get("type")=="private"
