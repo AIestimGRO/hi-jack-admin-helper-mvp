@@ -8,6 +8,7 @@ on:
       - feature/hj-ops-unified-r31c-intelligence
       - feature/hj-ops-r40-jackclub
       - feature/hj-ops-r40-jackclub-reliability
+      - feature/hj-ops-production-foundation
   pull_request:
     paths:
       - 'ops_agent/**'
