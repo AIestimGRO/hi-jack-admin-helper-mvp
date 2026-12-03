@@ -93,12 +93,19 @@ class DeveloperDesk:
             rows=self.store.conn.execute("SELECT id,kind FROM dev_requests ORDER BY id DESC LIMIT 10").fetchall()
             lines=[]
             for row in rows:
-                try: result=load(job_path(self.root,"results",row[0]));status=result.get("message","Готово")[:250]
-                except FileNotFoundError: status="В очереди или выполняется"
+                try:
+                    request=load(job_path(self.root,"requests",row[0]))
+                    result=load(job_path(self.root,"results",row[0]))
+                    status=result.get("message","Готово")[:250]
+                    if request.get("epoch",0)!=current["epoch"] and result.get("status")=="ready": status="Патч сохранён; разрешение на публикацию отменено."
+                except FileNotFoundError:
+                    try: queued=load(job_path(self.root,"requests",row[0]))
+                    except (OSError,ValueError): queued={}
+                    status="Отменено аварийной остановкой" if queued.get("epoch",0)!=current["epoch"] else "В очереди или выполняется"
                 except (ValueError,OSError): status="Результат недоступен"
                 lines.append(f"#{row[0]} · {status}")
             ack=control_ack(self.root)
-            status="Разработка: "+("разрешена" if current["action"]=="resume" else "остановлена")
+            status="Разработка: "+("разрешена" if active_epoch(self.root,current["epoch"]) else "остановлена / ожидает подтверждения")
             if ack.get("epoch")==current["epoch"]: status+="\n"+str(ack.get("message",""))[:500]
             return status+"\n"+("\n".join(lines) or "Запросов разработки пока нет.")
         if cmd=="/dev_models": kind="models";request=""

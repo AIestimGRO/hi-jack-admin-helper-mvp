@@ -91,14 +91,24 @@ def guard(job):
             raise InstallError("Возобновление разработки ещё не подтверждено.")
 def record_release(job,status):
     fd=safe_dir(LEDGER)
-    try: write_result(fd,"last.json",{"job":job,"status":status})
+    try:
+        if status=="installing":
+            write_result(fd,"pending.json",{"job":job,"status":status})
+        elif status=="aborted":
+            write_result(fd,"aborted.json",{"job":job,"status":status,"epoch":control_state()["epoch"]})
+            with contextlib.suppress(FileNotFoundError): os.unlink("pending.json",dir_fd=fd)
+        else:
+            write_result(fd,"last.json",{"job":job,"status":status})
+            with contextlib.suppress(FileNotFoundError): os.unlink("pending.json",dir_fd=fd)
     finally: os.close(fd)
-def last_release():
+def ledger_entry(name):
     fd=safe_dir(LEDGER)
     try:
-        try: return read_json(fd,"last.json")
+        try: return read_json(fd,name)
         except FileNotFoundError: return {}
     finally: os.close(fd)
+def last_release():
+    return ledger_entry("last.json")
 def ack_control(ctl,message,*,resume_blocked=False):
     fd=safe_dir(SPOOL/"install_results")
     try: write_result(fd,"control.json",{"epoch":ctl["epoch"],"action":ctl["action"],"status":"done","message":message,"resume_blocked":resume_blocked})
@@ -146,7 +156,13 @@ def control_once():
     system("start","hi-jack-ops-developer.timer")
     ack_control(ctl,"Разработка возобновлена. Новые поручения принимаются.")
 def manual_rollback():
-    entry=last_release();job=entry.get("job")
+    aborted=ledger_entry("aborted.json")
+    if aborted.get("epoch")==control_state()["epoch"] and aborted.get("job",{}).get("base")==git("rev-parse","HEAD"):
+        if not healthy(time.time()-300): raise InstallError("Предыдущий код восстановлен, но бот не подтвердил работоспособность.")
+        return "Текущая установка уже прервана; предыдущий код восстановлен. Повторный откат не выполнялся."
+    pending=ledger_entry("pending.json")
+    entry=pending if pending.get("job",{}).get("merged")==git("rev-parse","HEAD") else last_release()
+    job=entry.get("job")
     if entry.get("status") not in {"installed","installing"} or not isinstance(job,dict):
         raise InstallError("Нет сохранённого релиза для отката. Рабочий код не изменён.")
     validate_request(job,job.get("id"))
@@ -244,6 +260,7 @@ def install(job):
         git("reset","--hard",job["base"])
         since=time.time();system("start",SERVICE)
         ok=healthy(since)
+        if ok: record_release(job,"aborted")
         raise InstallError("Незавершённая установка отменена. "+("Предыдущий код восстановлен." if ok else "Нужна ручная проверка отката."))
     if previous!=job["base"]: raise InstallError("Рабочая версия не совпадает с утверждённой базой. Нужна ручная сверка.")
     git("fetch","--no-tags",ORIGIN,"refs/heads/"+BASE)
@@ -270,6 +287,7 @@ def install(job):
                 if git("rev-parse","HEAD")!=previous: git("reset","--hard",previous)
                 since=time.time();system("start",SERVICE)
                 ok=healthy(since)
+                if ok: record_release(job,"aborted")
         except Exception: ok=False
         raise InstallError(f"Установка не прошла: {exc if isinstance(exc,InstallError) else type(exc).__name__}. "+("Предыдущий код восстановлен и бот ответил." if ok else "Нужна ручная проверка отката.")+" База автоматически не перезаписывалась.") from None
     return f"Установлено {job['merged'][:12]}. Бот подтвердил рабочий цикл Telegram. Резервная копия SQLite: {Path(saved).name}."

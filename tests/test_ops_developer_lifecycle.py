@@ -189,7 +189,7 @@ def test_manual_rollback_only_last_recorded_release():
         if args==("rev-parse","HEAD"):return current[0]
         if args[0]=="reset":current[0]=args[2]
         return ""
-    with patch.object(m,"last_release",return_value={"status":"installed","job":job}),patch.object(m,"git",side_effect=git),patch.object(m,"validate_diff"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"system",side_effect=lambda *a:calls.append(a)),patch.object(m,"healthy",return_value=True),patch.object(m,"record_release") as record:
+    with patch.object(m,"last_release",return_value={"status":"installed","job":job}),patch.object(m,"ledger_entry",return_value={}),patch.object(m,"git",side_effect=git),patch.object(m,"validate_diff"),patch.object(m,"backup",return_value="/tmp/test.sqlite"),patch.object(m,"system",side_effect=lambda *a:calls.append(a)),patch.object(m,"healthy",return_value=True),patch.object(m,"record_release") as record:
         assert "Откат выполнен" in m.manual_rollback()
         assert current[0]==BASE_SHA and calls[0][0]=="stop" and calls[1][0]=="start"
         record.assert_called_once_with(job,"rolled_back")

@@ -291,7 +291,7 @@ def run(job,root,github,client_factory=model_client):
 def once(root=ROOT,github=None):
     root=Path(root);github=github or GitHub(os.getenv("HJDEV_GITHUB_TOKEN",""))
     ctl=control(root)
-    if ctl["action"]!="resume": return False
+    if not active_epoch(root,ctl["epoch"]): return False
     def guard():
         if not active_epoch(root,ctl["epoch"]): raise DevError("Разработка остановлена.")
     if isinstance(github,GitHub): github.guard=guard
