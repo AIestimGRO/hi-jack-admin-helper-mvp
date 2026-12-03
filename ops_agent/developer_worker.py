@@ -16,6 +16,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class GitHub:
     def __init__(self,token=""): self.token=token;self.guard=lambda:None
     def call(self,path,body=None,*,method=None):
+        from .resilience import guarded
+        service="github_write" if body is not None or method in ("POST","PUT","PATCH","DELETE") else "github_read"
+        def transient(exc):
+            match=re.search(r"GitHub HTTP (\d{3})",str(exc))
+            return (int(match[1]) in (408,429) or int(match[1])>=500) if match else str(exc)=="GitHub недоступен."
+        return guarded(service,lambda:self._call(path,body,method=method),blocked=lambda:DevError("GitHub circuit open"),classify=transient)
+    def _call(self,path,body=None,*,method=None):
         if body is not None or method in ("POST","PUT","PATCH","DELETE"): self.guard()
         headers={"Accept":"application/vnd.github+json","User-Agent":"JACK-developer","X-GitHub-Api-Version":"2022-11-28"}
         if self.token: headers["Authorization"]="Bearer "+self.token
@@ -162,7 +169,8 @@ def model_client():
     if not key: raise DevError("Нет отдельной настройки ключа AI разработчика.")
     args={"api_key":key,"timeout":240,"max_retries":0}
     if base: args["base_url"]=base
-    return OpenAI(**args)
+    from .api_budget import wrap
+    return wrap(OpenAI(**args))
 API_TIMEOUT=240
 API_BUDGET=900
 

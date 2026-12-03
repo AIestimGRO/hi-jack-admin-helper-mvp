@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -340,7 +341,7 @@ class MultichatDesk:
         return ("Предложения для памяти клуба (пока НЕ действуют):\n" +
                 "\n".join(created) + "\n/learn_approve ID — принять; /learn_reject ID — отклонить")[:3800]
 
-    def review(self, candidate_id: int, approve: bool, owner: int) -> str:
+    def review(self, candidate_id: int, approve: bool, owner: int, *, replace=False) -> str:
         if not self.settings.multichat_enabled or owner != self.settings.owner_user_id:
             return "Недостаточно прав."
         row = self.store.conn.execute(
@@ -350,6 +351,13 @@ class MultichatDesk:
             return "Предложение не найдено."
         if row["status"] != "pending":
             return "Предложение уже рассмотрено."
+        if approve:
+            existing=self.store.conn.execute("SELECT value FROM knowledge WHERE key=?",(row["key"],)).fetchone()
+            if existing and existing[0]!=row["value"] and not replace:
+                return f"Правило уже существует и отличается. /learn_replace {candidate_id} — осознанно заменить; /learn_reject {candidate_id} — отклонить."
+            if os.getenv("HJOPS_FOUNDATION_ENABLED")=="true":
+                from .memory_journal import install
+                install(self.store.conn)
         status = "approved" if approve else "rejected"
         self.store.conn.execute(
             "UPDATE knowledge_candidates SET status=?,reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP "
@@ -362,6 +370,9 @@ class MultichatDesk:
                 "approved_by=excluded.approved_by,updated_at=CURRENT_TIMESTAMP",
                 (row["key"], row["value"], owner),
             )
+            if os.getenv("HJOPS_FOUNDATION_ENABLED")=="true":
+                from .memory_journal import evidence
+                evidence(self.store.conn,row["key"],row["value"],candidate_id)
             return f"Утверждено правило «{row['key']}»."
         return f"Предложение #{candidate_id} отклонено."
 

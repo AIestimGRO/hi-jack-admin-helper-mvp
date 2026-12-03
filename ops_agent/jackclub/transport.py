@@ -13,6 +13,10 @@ class StageClient(MiniAppClient):
         super().__init__(base,token,allowed_host)
     endpoint = r"/stage/(?:schedule/(?:preview|publish)|tournaments/[1-9]\d*/rating/(?:preview|apply))/"
     def post(self,path,payload):
+        from ..resilience import guarded
+        service="miniapp_preview" if path.endswith("/preview/") else "miniapp_write"
+        return guarded(service,lambda:self._post(path,payload),blocked=lambda:ApiError("circuit open"))
+    def _post(self,path,payload):
         if not re.fullmatch(self.endpoint,path):
             raise ValueError("stage endpoint not allowed")
         raw=json.dumps(payload,ensure_ascii=False,allow_nan=False).encode()

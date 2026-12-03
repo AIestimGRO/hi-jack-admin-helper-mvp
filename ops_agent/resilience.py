@@ -3,6 +3,7 @@
 Opt-in. No automatic retries of external operations, especially writes.
 """
 import os
+import logging
 import sqlite3
 import time
 import uuid
@@ -81,6 +82,10 @@ def guarded(service,call,*,blocked=None,classify=transient):
         raise
     try: result=call()
     except Exception as exc:
-        breaker.after(ticket,"failure" if classify(exc) else "neutral");raise
+        try: breaker.after(ticket,"failure" if classify(exc) else "neutral")
+        except Exception: logging.warning("Circuit bookkeeping unavailable: %s",service)
+        raise
     else:
-        breaker.after(ticket,"ok");return result
+        try: breaker.after(ticket,"ok")
+        except Exception: logging.warning("Circuit bookkeeping unavailable after success: %s",service)
+        return result

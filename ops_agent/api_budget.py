@@ -4,6 +4,7 @@ No model input/output is stored. The ledger conservatively reserves before calls
 Unknown usage after timeout remains reserved; no automatic refund on ambiguity.
 """
 import json
+import logging
 import os
 import time
 from datetime import datetime
@@ -87,11 +88,14 @@ class Endpoint:
             if self.name=="responses": kwargs.setdefault("max_output_tokens",2048)
             model=kwargs.get("model")
             rate=rates(model)
-            for k in ("input_per_million","output_per_million"):
-                if not Decimal(str(rate[k])).is_finite() or Decimal(str(rate[k]))<0: raise BudgetExceeded("Invalid rate")
+            try:
+                for k in ("input_per_million","output_per_million"):
+                    if not Decimal(str(rate[k])).is_finite() or Decimal(str(rate[k]))<0: raise ValueError()
+            except (KeyError,ValueError,TypeError,ArithmeticError): raise BudgetExceeded("Invalid configured rate") from None
             i=reserve(model,self.name,estimate(self.name,kwargs,rate))
             result=self.raw.create(**kwargs)
-            settle(i,result,rate,self.name)
+            try: settle(i,result,rate,self.name)
+            except Exception: logging.warning("API usage settlement failed; reservation retained")
             return result
         return guarded("openai",call)
     def __getattr__(self,name): return getattr(self.raw,name)

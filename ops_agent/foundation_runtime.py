@@ -73,7 +73,7 @@ def risks(db):
     def count(query,args=()):
         return db.execute(query,args).fetchone()[0]
     if "jc_rating_work" in tables:
-        n=count("SELECT COUNT(*) FROM jc_rating_work WHERE status='uncertain'")
+        n=count("SELECT COUNT(*) FROM jc_rating_work w JOIN jc_jobs j ON j.id=w.job_id WHERE w.status='uncertain' AND j.state='approved_pending'")
         if n: findings.append(f"Неопределённый результат импорта рейтинга: {n}. Нужна сверка, не автоматический повтор.")
         n=count("SELECT COUNT(*) FROM jc_rating_work WHERE status IN ('pending','running') AND created<?",(time.time()-900,))
         if n: findings.append(f"Рейтинговые операции старше 15 минут: {n}. Проверь worker.")
