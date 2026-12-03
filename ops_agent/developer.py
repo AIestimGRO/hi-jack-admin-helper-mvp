@@ -45,7 +45,10 @@ def control(root):
     return x
 def active_epoch(root,epoch):
     x=control(root)
-    return x["action"]=="resume" and x["epoch"]==epoch
+    if x["action"]!="resume" or x["epoch"]!=epoch: return False
+    if epoch==0: return True
+    ack=control_ack(root)
+    return ack.get("epoch")==epoch and ack.get("action")=="resume" and ack.get("status")=="done"
 def control_ack(root):
     try: return load(Path(root)/"install_results"/"control.json")
     except (OSError,ValueError): return {}
@@ -76,7 +79,7 @@ class DeveloperDesk:
         if not enabled(): return "Разработка из Telegram ещё не включена."
         if cmd in CONTROL_COMMANDS: return self.emergency(cmd,tail,update)
         current=control(self.root)
-        if current["action"]!="resume" and cmd not in {"/dev_status","/dev_model"}:
+        if not active_epoch(self.root,current["epoch"]) and cmd not in {"/dev_status","/dev_model"}:
             return "Разработка остановлена. /dev_status · /dev_resume"
         if cmd=="/dev_model":
             if not tail:
@@ -186,7 +189,7 @@ class DeveloperDesk:
             try: state=load(location(self.root,"lifecycle",n))
             except (OSError,ValueError): continue
             status=state.get("status")
-            if status not in {"checking","ready","repairing","blocked","merging","installing","installed","install_failed","failed"}: continue
+            if status not in {"checking","ready","repairing","blocked","merging","installing","installed","install_failed","failed","cancelled"}: continue
             head=state.get("head","");base=state.get("base","");run=state.get("run")
             if not re.fullmatch("[0-9a-f]{40}",head) or not re.fullmatch("[0-9a-f]{40}",base): continue
             key=f"dev-life:{n}:{status}:{head}:{base}:{run}"

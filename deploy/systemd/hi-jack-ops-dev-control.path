@@ -1,0 +1,7 @@
+[Unit]
+Description=Immediate JACK emergency control request
+[Path]
+PathChanged=/var/lib/hi-jack-ops-developer/control/state.json
+Unit=hi-jack-ops-dev-control.service
+[Install]
+WantedBy=multi-user.target
