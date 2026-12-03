@@ -66,3 +66,32 @@ def test_owner_observer_copy_authorization():
         assert outgoing_allowed(s,store,row)
         db.execute("UPDATE jc_jobs SET state='owner'")
         assert not outgoing_allowed(s,store,row)
+
+
+def test_resend_exact_artifact_does_not_change_revision():
+    from unittest.mock import Mock
+    db,desk,start,s,store=fixture()
+    desk.s=s
+    desk.archive=Mock()
+    desk.archive.return_value.file_hash.return_value="b"
+    desk.doc=Mock()
+    desk.audit=Mock()
+    original=db.execute("SELECT state,payload FROM jc_jobs").fetchone()
+    desk.resend_excel(125,456,500)
+    args,kwargs=desk.doc.call_args
+    assert args[0]==1 and args[2]==456 and args[4]==[] and args[5]==1
+    assert kwargs=={"watch":True,"resend":500}
+    assert tuple(db.execute("SELECT state,payload FROM jc_jobs").fetchone())==tuple(original)
+    desk.doc.reset_mock()
+    desk.resend_excel(125,123,501)
+    assert desk.doc.call_args.args[4][0][1]=="jc:artem:1"
+
+def test_resend_authorized_only_for_current_revision():
+    db,desk,start,s,store=fixture()
+    db.execute("INSERT INTO outgoing VALUES(2,'jc:doc:1:1:123:r500',123,'Copy',NULL,NULL)")
+    db.execute("INSERT INTO jc_documents VALUES(2,123,'a','b')")
+    row=db.execute("SELECT * FROM outgoing WHERE id=2").fetchone()
+    with patch("ops_agent.jackclub.desk.config",return_value=(-200,-100,123,{456})):
+        assert outgoing_allowed(s,store,row)
+        db.execute("UPDATE jc_jobs SET state='owner'")
+        assert not outgoing_allowed(s,store,row)
