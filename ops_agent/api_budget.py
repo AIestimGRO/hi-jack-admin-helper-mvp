@@ -9,10 +9,22 @@ import os
 import time
 from datetime import datetime
 from decimal import Decimal, ROUND_CEILING
+from contextlib import contextmanager
+from contextvars import ContextVar
 from zoneinfo import ZoneInfo
 from .resilience import connection, guarded
 
 class BudgetExceeded(RuntimeError): pass
+
+_mission=ContextVar("jack_mission_budget",default=None)
+
+@contextmanager
+def mission_scope(key,limit):
+    if not isinstance(key,str) or not key or len(key)>128 or type(limit) is not int or limit<=0:
+        raise BudgetExceeded("Invalid mission scope")
+    token=_mission.set((key,limit))
+    try: yield
+    finally: _mission.reset(token)
 
 def micro(value):
     d=Decimal(str(value))
@@ -26,6 +38,8 @@ def schema(db):
       status TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, created REAL NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS api_usage_day ON api_usage(day)")
     db.execute("CREATE INDEX IF NOT EXISTS api_usage_month ON api_usage(month)")
+    db.execute("CREATE TABLE IF NOT EXISTS api_mission_usage(usage_id INTEGER PRIMARY KEY,mission TEXT NOT NULL)")
+    db.execute("CREATE INDEX IF NOT EXISTS api_mission_usage_key ON api_mission_usage(mission)")
 
 def rates(model):
     try:
@@ -59,6 +73,13 @@ def reserve(model,endpoint,amount):
         if d+amount>daily or m+amount>monthly:
             db.rollback();raise BudgetExceeded("API spending limit reached")
         i=db.execute("INSERT INTO api_usage(day,month,model,endpoint,reserved,charged,status,created) VALUES(?,?,?,?,?,?,'reserved',?)",(day,month,model,endpoint,amount,amount,time.time())).lastrowid
+        scope=_mission.get()
+        if scope:
+            key,cap=scope
+            used=db.execute("SELECT COALESCE(SUM(u.charged),0) FROM api_usage u JOIN api_mission_usage m ON m.usage_id=u.id WHERE m.mission=?",(key,)).fetchone()[0]
+            if used+amount>cap:
+                db.rollback();raise BudgetExceeded("Mission spending limit reached")
+            db.execute("INSERT INTO api_mission_usage VALUES(?,?)",(i,key))
         db.commit();return i
 
 def settle(i,response,rate,endpoint):
@@ -102,7 +123,9 @@ class Endpoint:
     def __init__(self,raw,name): self.raw,self.name=raw,name
     def create(self,*args,**kwargs):
         def call():
-            if os.getenv("HJOPS_API_BUDGET_ENABLED")!="true": return self.raw.create(*args,**kwargs)
+            if os.getenv("HJOPS_API_BUDGET_ENABLED")!="true":
+                if _mission.get(): raise BudgetExceeded("Mission requires API budget")
+                return self.raw.create(*args,**kwargs)
             if args or kwargs.get("stream") or kwargs.get("background"): raise BudgetExceeded("Unsupported unmetered request")
             if self.name=="responses": kwargs.setdefault("max_output_tokens",2048)
             model=kwargs.get("model")

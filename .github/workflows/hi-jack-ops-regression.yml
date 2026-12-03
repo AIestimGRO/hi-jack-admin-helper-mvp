@@ -9,6 +9,7 @@ on:
       - feature/hj-ops-r40-jackclub
       - feature/hj-ops-r40-jackclub-reliability
       - feature/hj-ops-production-foundation
+      - feature/jack6-agent-runtime
   pull_request:
     paths:
       - 'ops_agent/**'
