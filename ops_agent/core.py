@@ -568,6 +568,11 @@ class OperationsAgent:
         if event_type=="message" and private_owner and owner_capabilities.authenticated(self.settings,message):
             composing=not text.startswith("/") and self.store.conn.execute(
                 "SELECT 1 FROM owner_composer WHERE owner_id=? AND created_at>=datetime('now','-30 minutes')",(sender_id,)).fetchone()
+            if not composing and not development_request(text):
+                handled,confirmed=self.owner_intents.followup(update_id,text,message)
+                if handled:
+                    if confirmed: self._execute_owner_intent(update_id,confirmed,message)
+                    return
             resolved=None if composing else owner_capabilities.resolve(text)
             if resolved in ("/capabilities","/owner_unknown"):
                 with self.store.conn:
@@ -714,6 +719,17 @@ class OperationsAgent:
                                       message_id=message_id, message=message, text=text,
                                       analyzer=dialogue_model)
 
+    def _execute_owner_intent(self,update_id,confirmed,message):
+        i,command,original_message_id=confirmed
+        envelope={"from":message["from"],"chat":message["chat"],"message_id":original_message_id,"text":command}
+        ok=False
+        try:
+            ok=owner_capabilities.dispatch(self,update_id,envelope,command)
+        except Exception as exc:
+            log.warning("Owner intent dispatch failed: %s",type(exc).__name__)
+        finally:
+            self.owner_intents.finish(i,ok)
+
     def _process_callback(self, update_id: int, callback: dict[str, Any]) -> None:
         """Never act on an inline callback without independently checking its sender."""
         source = callback.get("from") or {}
@@ -724,18 +740,7 @@ class OperationsAgent:
         data = callback.get("data")
         if isinstance(data,str) and data.startswith("oc2:"):
             confirmed=self.owner_intents.decide(callback)
-            if confirmed:
-                i,command,original_message_id=confirmed
-                # Actor and private chat come from the verified real callback.
-                # Retain the original owner's message ID; never spoof a group.
-                envelope={"from":source,"chat":chat,"message_id":original_message_id,"text":command}
-                ok=False
-                try:
-                    ok=owner_capabilities.dispatch(self,update_id,envelope,command)
-                except Exception as exc:
-                    log.warning("Owner intent dispatch failed: %s",type(exc).__name__)
-                finally:
-                    self.owner_intents.finish(i,ok)
+            if confirmed: self._execute_owner_intent(update_id,confirmed,{"from":source,"chat":chat})
             return
         if isinstance(data, str) and data.startswith("jc:"):
             with self.store.conn:

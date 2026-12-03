@@ -23,7 +23,7 @@ CAPABILITIES = (
     Capability("JACKSIDE", ("/jackside", "/jackside_pending", "/jackside_catalog", "/jackside_player", "/jackside_purchases", "/jackside_redeemed"), "Чтение данных; запись не подключена."),
     Capability("Чаты и сообщения", ("/sources", "/signals", "/replydraft", "/postdraft"), "Естественные запросы к чатам проходят существующий Owner Control; ограничения адресатов сохранены."),
     Capability("Память и обучение", ("/people", "/person_set", "/memory_find", "/remember", "/knowledge", "/train", "/knowledge_edit", "/knowledge_delete", "/knowledge_find", "/learn", "/learn_approve", "/learn_reject", "/learn_replace", "/memory_versions", "/memory_restore", "/memory_health", "/lesson_feedback")),
-    Capability("Письма, медиа и файлы", ("/style_add", "/style_rule", "/style_list", "/style_forget", "/letter", "/letter_show", "/letter_edit", "/letter_forget", "/media_on", "/media_off", "/media_chat", "/media_status", "/file", "/file_read", "/files_status", "/files_recent", "/files_clear", "/files_test")),
+    Capability("Письма, медиа и файлы", ("/style_add", "/style_rule", "/style_list", "/style_forget", "/letter", "/letter_show", "/letter_edit", "/letter_forget", "/media_on", "/media_off", "/media_chat", "/media_status", "/file", "/file_read", "/files_status", "/files_recent", "/files_clear", "/files_test", "/vision", "/voice_apply", "/writing_menu", "/post_draft_menu")),
     Capability("Разработка и диагностика", ("/dev", "/dev_model", "/dev_models", "/dev_publish", "/dev_stop", "/dev_resume", "/dev_rollback", "/dev_status", "/update", "/update_status", "/health", "/events", "/api_budget", "/digest", "/status", "/help", "/menu", "/start"), "Автоматические установки и аварийные ограничения действуют независимо."),
 )
 COMMANDS = frozenset(command for capability in CAPABILITIES for command in capability.commands)
@@ -85,7 +85,7 @@ def resolve(text):
         # Restrict "на ..." to explicitly tournament-related requests or a
         # named-format request with a date. Unclear commands remain conversational.
         if re.search(r"\b(?:турнир\w*|расписание)\b",clean,re.I) or re.match(r"^(?:создай|подготовь|добавь)\s+на\s+\d{1,2}\s+\w+\s+\S",clean,re.I):
-            return "/jc_schedule "+clean
+            return "/owner_intent "+clean
     for pattern, command in ALIASES:
         m=re.fullmatch(pattern,clean.rstrip("?!."),re.I)
         if m: return command.format(*m.groups())
@@ -99,6 +99,7 @@ def route_for(command):
     if command.startswith("/dev"): return "developer"
     if command.startswith("/report_profile"): return "report_profile"
     if command.startswith("/file"): return "files"
+    if command=="/vision": return "media"
     return "core"
 
 def canonical(text):
@@ -159,6 +160,8 @@ def dispatch(agent, update, message, text):
             handled=agent.iiko.preference(update,message,None,owner,owner,normalized,True)
         elif route=="files":
             handled=agent.files.handle(update,message,None,owner,owner,normalized,True)
+        elif route=="media":
+            handled=agent.media_v1.handle(update,message,None,owner,owner,normalized,True)
         elif route=="developer":
             handled=True
             if agent.store.record_update(update):

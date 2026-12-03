@@ -33,7 +33,7 @@ def test_catalog_and_canonical_route(tmp_path):
         assert "Ничего не выполнено" in st.conn.execute("SELECT text FROM outgoing ORDER BY id DESC").fetchone()[0]
         assert cap.resolve("Джек, покажи рейтинг за 2026-12")=="/jc_rating_month 2026-12"
         assert cap.resolve("не создавай турнир") is None
-        assert cap.resolve("Джек, создай на 29 декабря HONOR & MORE").startswith("/jc_schedule ")
+        assert cap.resolve("Джек, создай на 29 декабря HONOR & MORE").startswith("/owner_intent ")
         assert cap.resolve("Джек, создай на рабочем столе файл") is None
 
 def test_private_schedule_scope_and_approval(tmp_path):
@@ -117,3 +117,53 @@ def test_model_cannot_propose_unregistered_or_emergency_command():
     assert candidate({"command":"/health","args":"/dev_resume","uncertainty":""}) is None
     assert candidate({"command":"/jc_schedule","args":"tomorrow test","uncertainty":""}) is None
     assert candidate({"command":"/jc_rating_month","args":"2026-12","uncertainty":"not sure"}) is None
+
+def test_clarification_context_survives_restart_and_natural_confirmation(tmp_path):
+    with patch.dict(os.environ,ENV):
+        a,st=agent(tmp_path)
+        a.owner_intents.s=SimpleNamespace(owner_user_id=456,ai_enabled=True,sending_enabled=True)
+        msg(a,100,"Джек, создай турнир HONOR & MORE")
+        client=Mock()
+        client.with_options.return_value.responses.create.return_value=SimpleNamespace(output_text=json.dumps({"command":"none","args":"","uncertainty":"На какую дату?"}))
+        assert a.owner_intents.run_one(client,"fake")
+        out=st.conn.execute("SELECT * FROM outgoing WHERE event_key='owner-intent-question:100'").fetchone()
+        st.sent(out["id"],1000)
+        st.conn.commit()
+        from ops_agent.owner_intents import OwnerIntents
+        a.owner_intents=OwnerIntents(a.owner_intents.s,st)
+        msg(a,101,"29 декабря")
+        assert st.conn.execute("SELECT status FROM owner_intents WHERE id=100").fetchone()[0]=="superseded"
+        client.with_options.return_value.responses.create.return_value=SimpleNamespace(output_text=json.dumps({"command":"/jc_schedule","args":"2026-12-29 — HONOR & MORE","uncertainty":""}))
+        assert a.owner_intents.run_one(client,"fake")
+        data=json.loads(client.with_options.return_value.responses.create.call_args.kwargs["input"])
+        assert data["prior_turns"][0]["request"]=="создай турнир HONOR & MORE"
+        assert data["request"]=="29 декабря"
+        out=st.conn.execute("SELECT * FROM outgoing WHERE event_key='owner-intent-card:101'").fetchone()
+        st.sent(out["id"],1001)
+        with patch.object(a.jackclub,"prepare_schedule") as prepare:
+            msg(a,102,"Да")
+            assert prepare.call_count==1
+            msg(a,102,"Да")
+            assert prepare.call_count==1
+        assert st.conn.execute("SELECT status FROM owner_intents WHERE id=101").fetchone()[0]=="dispatched"
+
+def test_revision_invalidates_previous_card_and_does_not_execute(tmp_path):
+    with patch.dict(os.environ,ENV):
+        a,st=agent(tmp_path)
+        a.owner_intents.s=SimpleNamespace(owner_user_id=456,ai_enabled=True,sending_enabled=True)
+        msg(a,200,"/owner покажи состояние Джека подробно")
+        client=Mock()
+        client.with_options.return_value.responses.create.return_value=SimpleNamespace(output_text=json.dumps({"command":"/health","args":"","uncertainty":""}))
+        assert a.owner_intents.run_one(client,"fake")
+        out=st.conn.execute("SELECT * FROM outgoing WHERE event_key='owner-intent-card:200'").fetchone()
+        st.sent(out["id"],2000)
+        msg(a,201,"Нет, покажи общую сводку")
+        assert st.conn.execute("SELECT status FROM owner_intents WHERE id=200").fetchone()[0]=="superseded"
+        a.process({"update_id":202,"callback_query":{"data":"oc2:run:200","from":{"id":456},"message":{"chat":{"type":"private","id":456},"message_id":2000}}})
+        assert not st.conn.execute("SELECT 1 FROM outgoing WHERE event_key='owner-response:202'").fetchone()
+        client.with_options.return_value.responses.create.return_value=SimpleNamespace(output_text=json.dumps({"command":"/digest","args":"","uncertainty":""}))
+        assert a.owner_intents.run_one(client,"fake")
+        out=st.conn.execute("SELECT * FROM outgoing WHERE event_key='owner-intent-card:201'").fetchone()
+        st.sent(out["id"],2001)
+        msg(a,203,"Отмена")
+        assert st.conn.execute("SELECT status FROM owner_intents WHERE id=201").fetchone()[0]=="cancelled"
