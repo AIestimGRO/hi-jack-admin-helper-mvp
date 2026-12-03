@@ -52,3 +52,30 @@ def test_rate_limit_persists_across_calls(tmp_path):
     assert deliver_pending(api, settings, store) == 0
     assert deliver_pending(api, settings, store) == 0
     assert len(api.calls) == 1
+
+
+def test_jackclub_failed_message_uses_same_retry_queue(tmp_path, monkeypatch):
+    settings, store = setup(tmp_path)
+    monkeypatch.setattr("ops_agent.bot.jc_outgoing_allowed", lambda *args: True)
+    store.queue("jc:notice:1", -1001, "review")
+    store.queue("owner-response:2", 101, "shift")
+    api = API(TelegramError("timeout"))
+    assert deliver_pending(api, settings, store) == 1
+    assert deliver_pending(api, settings, store) == 0
+    assert len(api.calls) == 2
+
+
+def test_jackclub_document_rate_limit_preserves_cooldown(tmp_path, monkeypatch):
+    settings, store = setup(tmp_path)
+    monkeypatch.setattr("ops_agent.bot.jc_outgoing_allowed", lambda *args: True)
+    monkeypatch.setattr("ops_agent.bot.document_attachment", lambda *args: tmp_path / "fake.xlsx")
+    store.queue("jc:doc:1:1:101", 101, "review")
+    store.queue("owner-response:2", 101, "shift")
+    api = API(None)
+    def send_document(*args):
+        api.calls.append("document")
+        raise telegram_failure({"error_code":429,"parameters":{"retry_after":60}})
+    api.send_review_document = send_document
+    assert deliver_pending(api, settings, store) == 0
+    assert deliver_pending(api, settings, store) == 0
+    assert api.calls == ["document"]

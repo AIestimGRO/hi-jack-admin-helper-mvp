@@ -6,10 +6,13 @@ on:
       - feature/hj-ops-agent-pilot-20261201
       - feature/hj-ops-memory-vision-shift
       - feature/hj-ops-unified-r31c-intelligence
+      - feature/hj-ops-r40-jackclub
+      - feature/hj-ops-r40-jackclub-reliability
   pull_request:
     paths:
       - 'ops_agent/**'
       - 'tests/test_ops_*.py'
+      - 'tests/test_jackclub*.py'
       - '.github/workflows/hi-jack-ops-regression.yml'
 permissions:
   contents: read
@@ -26,10 +29,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: python -m pip install pytest
+        run: python -m pip install pytest -r requirements-jackclub.txt
       - name: Compile isolated agent
         run: python -m compileall -q ops_agent
       - name: Full R1 and R2.1 regression
         run: python -m pytest -q -p no:cacheprovider tests/test_ops_*.py
+      - name: JACK CLUB regression
+        run: python -m pytest -q -p no:cacheprovider --noconftest tests/test_jackclub*.py
       - name: Offline demo
         run: python -m ops_agent.bot --demo

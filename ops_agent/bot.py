@@ -21,6 +21,7 @@ import re
 from .ai import OpenAIAnalyzer, RuleAnalyzer
 from .core import OperationsAgent, Settings, Store
 from .staff_v14 import authorize_outgoing
+from .jackclub.desk import outgoing_allowed as jc_outgoing_allowed, document_attachment
 
 
 class TelegramError(RuntimeError):
@@ -125,6 +126,32 @@ class TelegramAPI:
         return decoded.get("result")
 
 
+    def send_review_document(self, path, chat_id, caption, markup):
+        import uuid
+        boundary="hjclub"+uuid.uuid4().hex
+        chunks=[]
+        for key,value in {"chat_id":str(chat_id),"caption":caption[:900],"reply_markup":json.dumps(markup or {},ensure_ascii=False)}.items():
+            chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n").encode())
+        chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"JACK_CLUB_rating.xlsx\"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n").encode()+path.read_bytes()+b"\r\n")
+        chunks.append((f"--{boundary}--\r\n").encode())
+        request=Request(self._base_url+"sendDocument",data=b"".join(chunks),headers={"Content-Type":"multipart/form-data; boundary="+boundary},method="POST")
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self,*args,**kwargs): return None
+        try:
+            with build_opener(NoRedirect()).open(request,timeout=40) as response:
+                decoded=json.load(response)
+            if not isinstance(decoded, dict) or not decoded.get("ok"):
+                raise telegram_failure(decoded)
+            return decoded.get("result")
+        except HTTPError as exc:
+            try:
+                data = json.loads(exc.read(65536))
+            except (ValueError, OSError):
+                data = {}
+            raise telegram_failure(data, exc.code) from None
+        except (URLError, OSError, TimeoutError, ValueError, KeyError):
+            raise TelegramError("Review document delivery failed") from None
+
     def download_file(self, file_id: str, max_bytes: int) -> bytes:
         # Never pass a token-bearing Telegram URL to the model. Fixed host,
         # bounded read, no redirects and no arbitrary URL or directory traversal.
@@ -179,6 +206,31 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
         (f.terminal=0 AND f.next_at<=?)) ORDER BY o.id LIMIT 20""", (now,)).fetchall()
     for row in rows:
         target = int(row["target_chat_id"])
+        if str(row["event_key"]).startswith("jc:"):
+            if not jc_outgoing_allowed(settings,store,row):
+                store.sent(row["id"])
+                continue
+            try:
+                markup=json.loads(row["reply_markup_json"]) if row["reply_markup_json"] else None
+                if str(row["event_key"]).startswith("jc:doc:"):
+                    path=document_attachment(settings,store,row)
+                    sent=api.send_review_document(path,target,row["text"],markup)
+                else:
+                    payload={"chat_id":target,"text":row["text"]}
+                    if markup: payload["reply_markup"]=markup
+                    if row["reply_message_id"] is not None: payload["reply_parameters"]={"message_id":row["reply_message_id"],"allow_sending_without_reply":False}
+                    sent=api.call("sendMessage",payload)
+                msg=sent.get("message_id") if isinstance(sent,dict) else None
+                store.sent(row["id"],msg if type(msg) is int else None)
+                count+=1
+            except TelegramError as error:
+                record_delivery_failure(store, row, error)
+                if error.code == 429:
+                    break
+            except (ValueError, OSError):
+                record_delivery_failure(store, row, TelegramError(
+                    "Review attachment unavailable", code=400, category="invalid_attachment"))
+            continue
         if str(row["event_key"]).startswith("r14:"):
             if not authorize_outgoing(settings, store, row):
                 logging.warning("R1.4 blocked outgoing id=%s", row["id"])
@@ -312,6 +364,8 @@ def poll_once(api: TelegramAPI, settings: Settings, store: Store, agent: Operati
         agent.stock_v22.tick()
     if getattr(agent, "shift_checklist", None) is not None:
         agent.shift_checklist.tick()
+    if getattr(agent, "jackclub", None) is not None:
+        agent.jackclub.tick()
     if getattr(agent, "media_v1", None) is not None:
         agent.media_v1.tick()
     agent.manager.tick()
@@ -415,6 +469,7 @@ def main() -> None:
                             strategy_analyzer=strategy_analyzer,
                             dialogue_analyzer=dialogue_analyzer)
     agent.media_v1.download = api.download_file
+    agent.jackclub.download = api.download_file
     if args.once:
         poll_once(api, settings, store, agent)
     else:

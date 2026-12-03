@@ -1,0 +1,215 @@
+"""Pure, read-only JACK CLUB rating and schedule rules. No network or DB writes."""
+from dataclasses import dataclass, asdict, replace
+from datetime import datetime
+from decimal import Decimal as D, ROUND_CEILING
+from collections import defaultdict, Counter
+from hashlib import sha256
+import json
+import re
+from zoneinfo import ZoneInfo
+
+MSK = ZoneInfo('Europe/Moscow')
+GRID = {2: tuple(map(D, ('30','20','15','8','7','6','5','4','3','2'))),
+        3: tuple(map(D, ('25','16','12','9','8','7','6','5.25','4.25','2','1.5','1.75','1','1.25','0')))}
+ENTRY = ('энтри','фриэнтри','реэнтри','фриреэнтри','адон','фриадон')
+COLORS = ('грин','блю','ред','голд')
+VALUES = tuple(map(D, (25,50,100,50)))
+FINISH = 'финишгейм'
+PHONE = re.compile(r'(?<!\d)(?:\+?[78][\s().-]*)?\d{3}[\s().-]*\d{3}[\s().-]*\d{2}[\s().-]*\d{2}(?!\d)')
+
+def card(value):
+    s = str(value or '').strip()
+    if not re.fullmatch(r'\+?[\d\s().-]+',s): return None
+    n = re.sub(r'\D','',s)
+    if len(n)==11 and n[0] in '78': n=n[1:]
+    return n if len(n)==10 else None
+
+def norm(value): return ' '.join(str(value).casefold().replace('ё','е').replace(',','.').split())
+def ceil(n): return int(n.to_integral_value(rounding=ROUND_CEILING))
+def stamp(dt):
+    if not isinstance(dt,datetime) or dt.tzinfo is None or dt.utcoffset() is None: raise ValueError('timezone-aware timestamp required')
+    return dt.astimezone(MSK)
+def digest(obj):
+    return sha256(json.dumps(obj,default=str,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+def classify(dish):
+    n=norm(dish)
+    if n in ENTRY or n==FINISH: return n,D(1)
+    if n in ('ко','ko'): return 'ко',D(1)
+    m=re.fullmatch(r'баунти\s*(грин|блю|ред|голд)\s*(1|0\.5)',n)
+    return (m[1],D(m[2])) if m else (None,D(0))
+
+@dataclass(frozen=True)
+class Rules:
+    tournament_id: str
+    title: str
+    description: str
+    version: str
+    evidence: str  # approved message / rules reference
+    tables: int  # 2 = at most two, 3 = more than two; NOT player count
+    tables_confirmed_by: int
+    knockout_mode: str # bounty or ko, explicitly selected from approved description
+    bounty_multiplier: int=1
+    rating_multiplier: D=D('1')
+    def __post_init__(self):
+        if not all((self.tournament_id,self.title,self.description,self.version,self.evidence)): raise ValueError('approved rules required')
+        if self.tables not in (2,3) or type(self.tables_confirmed_by) is not int or self.tables_confirmed_by<=0: raise ValueError('table class must be confirmed')
+        if self.knockout_mode not in ('bounty','ko') or self.bounty_multiplier not in (1,2) or self.rating_multiplier not in (D(1),D('1.2')): raise ValueError('unsupported mechanic; clarify with owner')
+
+@dataclass(frozen=True)
+class Event:
+    order: str # stable order ID or composite source key, not reused check number alone
+    dish: str
+    time: datetime
+    quantity: D
+    card: str=''
+    name: str=''
+    comment: str=''
+    source_id: str='' # unique row identity if supplied
+
+@dataclass(frozen=True)
+class Issue:
+    code: str
+    subject: str
+    detail: str
+    blocking: bool=True
+
+@dataclass(frozen=True)
+class Player:
+    card: str
+    name: str
+    finish: datetime|None
+    place: int|None
+    quantities: tuple
+    bounty: tuple
+    ko: D
+    share: D
+    place_points: D
+    total: D
+    rating: int
+    kills_raw: D
+    kills: int
+
+@dataclass(frozen=True)
+class Result:
+    rules: Rules
+    start: datetime
+    end: datetime
+    source_hash: str
+    bank: int
+    players: tuple
+    issues: tuple
+    def fingerprint(self): return digest(asdict(self))
+    @property
+    def ready(self): return bool(self.players) and not any(i.blocking for i in self.issues)
+
+
+def calculate(events, rules, start, end, registered_cards=None, *, source_issues=()):
+    """Produce a provisional calculation; unresolved identities/events block approval.
+    registered_cards: authoritative normalized Mini App card list; None blocks publish.
+    All event rows must already be scoped to the correct club and tournament.
+    """
+    start,end=stamp(start),stamp(end)
+    if end<=start: raise ValueError('invalid tournament interval')
+    issues=list(source_issues); groups=defaultdict(list); excluded=Counter(); seen=set(); raw=list(events)
+    def issue(code,subject,detail,blocking=True): issues.append(Issue(code,str(subject),detail,blocking))
+    for e in raw:
+        t=stamp(e.time)
+        if not start<=t<end:
+            if classify(e.dish)[0]:
+                excluded[(e.order or 'unknown', t.date().isoformat(), 'before' if t<start else 'after')]+=1
+            continue
+        if e.source_id:
+            if e.source_id in seen: issue('duplicate_source',e.order,'Duplicate source row'); continue
+            seen.add(e.source_id)
+        if not e.order: issue('missing_order','source','Missing order identity'); continue
+        groups[e.order].append(replace(e,time=t))
+    for (order,day,direction),count in sorted(excluded.items()):
+        if direction=='before':
+            issue('prior_period_excluded',order,f'Excluded {count} gaming rows dated {day}, before tournament interval; possible late account closure',False)
+            if order in groups and any(classify(e.dish)[0] for e in groups[order]):
+                issue('mixed_period_order',order,'Order key appears in earlier and current gaming events; verify stable order identity and current rows')
+        else:
+            issue('after_period_excluded',order,f'{count} gaming rows dated {day} after interval; verify end boundary')
+    by_card=defaultdict(list); names={}; recognized=0
+    for order,rows in sorted(groups.items()):
+        game=[e for e in rows if classify(e.dish)[0]]
+        if not game:
+            if any(norm(e.dish).startswith(('баунти','фриэнтри','фриреэнтри','фриадон','финишгейм')) for e in rows): issue('unknown_game_position',order,'Unrecognized gaming position')
+            continue
+        recognized+=len(game)
+        if any(norm(e.dish).startswith(('баунти','фриэнтри','фриреэнтри','фриадон','финишгейм')) and classify(e.dish)[0] is None for e in rows): issue('unknown_game_position',order,'Unrecognized gaming position')
+        explicit={card(e.card) for e in rows if str(e.card or '').strip()}
+        comments={card(m.group()) for e in rows for m in PHONE.finditer(e.comment or '')}
+        comments.discard(None)
+        if None in explicit or len(explicit)>1 or len(comments)>1 or (explicit and comments and explicit!=comments):
+            issue('identity_conflict',order,'Conflicting or invalid card / comment'); continue
+        identity=next(iter(explicit or comments),None)
+        if identity is None: issue('missing_card',order,'No valid card or phone in order comments'); continue
+        if not explicit:
+            extracted=[PHONE.sub('',e.comment or '').strip(' ,;:-') for e in rows if PHONE.search(e.comment or '')]
+            name=next((x for x in extracted if re.search(r'[A-Za-zА-Яа-яЁё]',x)), '')
+            issue('restored_card',identity,'Card restored from order '+order,False)
+            if not name: issue('missing_name',identity,'No name in recovery comment',False)
+        else: name=next((e.name for e in rows if e.name),'')
+        if name: names.setdefault(identity,name)
+        for e in game:
+            kind,factor=classify(e.dish)
+            try: q=D(str(e.quantity))
+            except ArithmeticError: issue('invalid_quantity',identity,'Invalid quantity'); continue
+            if not q.is_finite() or q<=0 or q>100000 or q!=q.to_integral_value(): issue('invalid_quantity',identity,'Non-positive or non-integer quantity'); continue
+            by_card[identity].append((kind,q*factor,e.time))
+    if not recognized: issue('empty_report','source','No gaming events in interval')
+    if registered_cards is None: issue('unverified_roster','source','Mini App roster not verified')
+    else:
+        known={card(c) for c in registered_cards}
+        for c in sorted(by_card):
+            if c not in known: issue('unknown_player',c,'Player absent in Mini App')
+    finish={}; quantities={}; bounties={}; kos={}
+    for c,rows in by_card.items():
+        counts=defaultdict(lambda:D(0))
+        for kind,q,t in rows: counts[kind]+=q
+        quantities[c]=tuple(counts[k] for k in ENTRY); bounties[c]=tuple(counts[k] for k in COLORS); kos[c]=counts['ко']
+        times=[t for k,q,t in rows if k==FINISH]
+        if counts['энтри']+counts['фриэнтри']!=1: issue('entry_count',c,'Expected one primary Entry / Free Entry')
+        if counts[FINISH]!=1: issue('finish_count',c,'Expected one Finishgame')
+        if times: finish[c]=max(times)
+        if rules.knockout_mode=='ko' and not counts['ко'] and sum(bounties[c][:3])>0: issue('missing_ko',c,'Bounty present but KO absent; verify')
+        if rules.knockout_mode=='bounty' and counts['ко']: issue('unexpected_ko',c,'KO in bounty-count format; verify')
+    if rules.knockout_mode=='ko' and not any(kos.values()): issue('no_ko','tournament','No KO events; verify format or accounting')
+    ties=Counter(finish.values())
+    for c,t in finish.items():
+        if ties[t]>1: issue('finish_tie',c,'Equal finish time; confirm order')
+    ranking=sorted(finish,key=lambda c:(finish[c],c),reverse=True)
+    if not ranking: issue('no_finish','tournament','No ranked players')
+    # Match the VBA bank basis (players with Finishgame); excluded cases block release.
+    bank=(5000 if rules.tables==2 else 10000)+100*int(sum(sum(quantities[c]) for c in ranking))
+    players=[]; grid=GRID[rules.tables]
+    for ix,c in enumerate(ranking+sorted(set(by_card)-set(ranking))):
+        place=ix+1 if c in finish else None
+        share=grid[place-1] if place and place<=len(grid) else D(0)
+        pp=D(50) if rules.tables==3 and place==15 else D(bank)*share/100
+        bounty=sum(q*v for q,v in zip(bounties[c],VALUES))*rules.bounty_multiplier
+        total=(pp+bounty)*rules.rating_multiplier
+        kills=kos[c] if rules.knockout_mode=='ko' else sum(bounties[c][:3])
+        players.append(Player(c,names.get(c,''),finish.get(c),place,quantities[c],bounties[c],kos[c],share,pp,total,ceil(total),kills,ceil(kills)))
+    return Result(rules,start,end,digest([asdict(e) for e in raw]),bank,tuple(players),tuple(issues))
+
+
+def import_rows(result):
+    if not result.ready: raise ValueError('unresolved blocking issues')
+    return tuple({'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card} for p in result.players)
+
+@dataclass(frozen=True)
+class Approval:
+    artifact_hash: str
+    reviewer: int
+    stage: str
+
+
+def authorized_payload(result, approvals, artem_id, owner_id):
+    """Pure approval gate; caller must authenticate Telegram IDs and persist records."""
+    if type(artem_id) is not int or type(owner_id) is not int or min(artem_id,owner_id)<=0 or artem_id==owner_id: raise ValueError('distinct authorized reviewers required')
+    h=result.fingerprint()
+    if tuple(approvals)!=(Approval(h,artem_id,'artem'),Approval(h,owner_id,'owner')): raise ValueError('sequential approvals of exact calculation required')
+    return {'tournament_id':result.rules.tournament_id,'idempotency_key':h,'rows':import_rows(result)}
