@@ -71,6 +71,9 @@ def delivery_schema(store):
         terminal INTEGER NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
     store.conn.execute("""CREATE TABLE IF NOT EXISTS delivery_cooldown(
         id INTEGER PRIMARY KEY CHECK(id=1), until_at INTEGER NOT NULL)""")
+    if os.getenv("HJOPS_FOUNDATION_ENABLED")=="true":
+        from .foundation_runtime import install
+        install(store.conn)
     store.conn.commit()
 
 
@@ -79,11 +82,11 @@ def record_delivery_failure(store, row, error):
     now = int(time.time())
     old = store.conn.execute("SELECT attempts FROM delivery_failures WHERE outgoing_id=?",
                              (oid,)).fetchone()
-    attempts = (old[0] if old else 0) + 1
+    attempts = (old[0] if old else 0) + (0 if error.category=="circuit_open" else 1)
     terminal = error.code in {400, 403, 404} or attempts >= 5
     if str(row["event_key"]).startswith("owner-cross-send:") and (error.category=="transport" or (type(error.code) is int and error.code>=500)):
         terminal=True  # Ambiguous send: do not automatically duplicate owner-directed message.
-    delay = max(error.retry_after, min(300, 10 * 2 ** (attempts - 1)))
+    delay = max(error.retry_after, min(300, 10 * 2 ** max(0,attempts - 1)))
     with store.conn:
         store.conn.execute("""INSERT INTO delivery_failures
             (outgoing_id,attempts,category,http_code,next_at,terminal)

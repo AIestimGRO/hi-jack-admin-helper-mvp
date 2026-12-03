@@ -172,3 +172,42 @@ def test_full_agent_event_runtime_and_backup(tmp_path,monkeypatch):
     assert backup.execute("SELECT COUNT(*) FROM foundation_events").fetchone()[0]==store.conn.execute("SELECT COUNT(*) FROM foundation_events").fetchone()[0]
     assert backup.execute("SELECT SUM(count) FROM foundation_metrics").fetchone()[0]>=2
     backup.close()
+
+def test_actual_process_exit_and_event_recovery(tmp_path):
+    import subprocess,sys
+    path=tmp_path/"crash.sqlite"
+    with sqlite3.connect(path) as db:
+        event_bus.schema(db);event_bus.subscribe(db,"one","test.event")
+        event_bus.publish(db,"crash","test.event",1)
+    code="import sqlite3,os,sys; from ops_agent.event_bus import claim; db=sqlite3.connect(sys.argv[1]); assert claim(db,'one',now=10,lease_seconds=5); os._exit(73)"
+    result=subprocess.run([sys.executable,"-c",code,str(path)],timeout=15)
+    assert result.returncode==73
+    with sqlite3.connect(path) as db:
+        assert event_bus.claim(db,"one",now=14) is None
+        e=event_bus.claim(db,"one",now=16)
+        assert e["attempt"]==2
+        assert event_bus.ack(db,"one",e)
+
+def test_stock_projection_requires_fresh_monotone_data():
+    from datetime import datetime,timedelta,timezone
+    now=datetime(2026,12,3,12,tzinfo=timezone.utc)
+    catalog={"products":[{"productId":"p","name":"Water","type":"GOODS","defaultMinimumStoreBalanceLevel":10}],"stores":[{"id":"s","name":"Store"}]}
+    def stock(q):return {"stock":[{"productId":"p","storeId":"s","quantity":q}]}
+    samples=[(now-timedelta(hours=24),stock(40)),(now-timedelta(hours=12),stock(30)),(now,stock(20))]
+    assert foundation_runtime.stock_projection(catalog,samples,now)[0][0]==12
+    assert not foundation_runtime.stock_projection(catalog,samples,now+timedelta(hours=17))
+    assert not foundation_runtime.stock_projection(catalog,[samples[0],(samples[1][0],stock(50)),samples[2]],now)
+
+def test_learning_requires_unchanged_source(tmp_path,monkeypatch):
+    from ops_agent.multichat import MultichatDesk
+    import hashlib
+    monkeypatch.setenv("HJOPS_FOUNDATION_ENABLED","true")
+    settings=Settings(owner_user_id=456,operations_chat_ids=frozenset({-100}),multichat_enabled=True,sending_enabled=True)
+    store=Store(tmp_path/"ops.sqlite");agent=OperationsAgent(settings,store);db=store.conn
+    with db:
+        db.execute("INSERT INTO observations(chat_id,message_id,role,body) VALUES(-100,5,'operations','Original')")
+        data=json.dumps([{"chat_id":-100,"message_id":5,"body_hash":hashlib.sha256(b"Original").hexdigest()}])
+        db.execute("INSERT INTO knowledge_candidates(digest,key,value,evidence_json) VALUES('a','rule','Approved test rule',?)",(data,))
+        db.execute("UPDATE observations SET body='Edited'")
+        answer=agent.multichat.review(1,True,456)
+        assert "Источник" in answer and db.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]==0

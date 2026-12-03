@@ -1,6 +1,7 @@
 """Transactional source adapters and a local analytics subscriber."""
 import os
 import time
+import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from . import event_bus
@@ -102,6 +103,45 @@ def risks(db):
     if n: findings.append(f"События в dead-letter: {n}.")
     return findings
 
+def stock_projection(catalog,snapshots,now,config=None):
+    """Estimate time to configured minimum from observed net depletion only.
+    Requires three fresh, chronological, monotonically declining snapshots.
+    Restocks/unknown values invalidate the estimate; never authorizes purchasing.
+    """
+    from .iiko_analytics import minimum_for_store,number
+    from .stock_policy import mode
+    from decimal import Decimal
+    if len(snapshots)!=3: return []
+    snapshots=sorted(snapshots,key=lambda x:x[0])
+    times=[x[0] for x in snapshots]
+    if (now-times[-1]).total_seconds() not in range(0,16*3600+1): 
+        age=(now-times[-1]).total_seconds()
+        if not 0<=age<=16*3600:return []
+    spans=[(times[i+1]-times[i]).total_seconds()/3600 for i in range(2)]
+    if not all(6<=x<=18 for x in spans):return []
+    maps=[]
+    for _,data in snapshots:
+        rows={}
+        for row in data.get("stock",[]):
+            key=(row.get("storeId"),row.get("productId"))
+            if key in rows:return []
+            rows[key]=number(row.get("quantity"))
+        maps.append(rows)
+    products={p["productId"]:p for p in catalog.get("products",[]) if not p.get("isDeleted")}
+    stores={s["id"]:s for s in catalog.get("stores",[]) if not s.get("deleted")}
+    output=[]
+    for (sid,pid),c in maps[-1].items():
+        a,b=maps[0].get((sid,pid)),maps[1].get((sid,pid))
+        p=products.get(pid)
+        if not p or sid not in stores or p.get("type")!="GOODS" or mode(p,config)!="standard" or any(x is None for x in (a,b,c)):continue
+        minimum=minimum_for_store(p,sid)
+        if minimum is None or not a>b>c>minimum>0:continue
+        rate=(a-c)/Decimal(str(sum(spans)))
+        hours=(c-minimum)/rate
+        if hours<=24:
+            output.append((float(hours),str(stores[sid].get("name",""))[:70],str(p.get("name",""))[:100]))
+    return sorted(output)[:10]
+
 def business(iiko,now):
     if not iiko.enabled: return []
     from .iiko_analytics import open_readonly,latest,day_rows,sales_metrics,stock_issues,fmt
@@ -116,8 +156,14 @@ def business(iiko,now):
             age=(now-datetime.fromisoformat(at)).total_seconds()/3600
             if age>16 or age<0: lines.append("Склад: снимок устарел или имеет неверное время. Прогноз не строится.")
             else:
-                issues=stock_issues(cat,stock,include_low=True,audit_config=iiko.audit_config())
+                config=iiko.audit_config()
+                issues=stock_issues(cat,stock,include_low=True,audit_config=config)
                 if issues: lines.append(f"Склад: {len(issues)} позиций ниже порога или отрицательны. Сверить фактическое наличие; закупку не оформляю.")
+                rows=db.execute("SELECT requested_at,payload FROM iiko_sync_runs WHERE organization_id=? AND job=\'stock\' AND status=\'ok\' ORDER BY slot_at DESC LIMIT 3",(iiko.org,)).fetchall()
+                forecast=stock_projection(cat,[(datetime.fromisoformat(t),json.loads(raw)) for t,raw in rows],now,config)
+                if forecast:
+                    lines.append("Риск снижения ниже минимума при сохранении чистого расхода (не прогноз спроса):")
+                    lines.extend(f"• {name}, {place}: примерно {hours:.0f} ч." for hours,place,name in forecast)
         end=now.astimezone(ZoneInfo("Europe/Moscow")).date()
         recent,coverage=day_rows(db,iiko.org,"sales",end-timedelta(days=7),end)
         prior,old_coverage=day_rows(db,iiko.org,"sales",end-timedelta(days=14),end-timedelta(days=7))
@@ -159,12 +205,16 @@ def tick(agent):
     db=agent.store.conn
     # Subscriber processing is bounded per poll, no external API calls.
     with db: install(db)
-    capture_snapshots(agent)
+    if time.monotonic()-getattr(agent,"_last_foundation_snapshot", -1000)>=60:
+        capture_snapshots(agent)
+        agent._last_foundation_snapshot=time.monotonic()
     drain(agent.store)
     if os.getenv("HJOPS_PROACTIVE_ENABLED")!="true" or not agent.settings.sending_enabled: return
     now=datetime.now(timezone.utc);bucket=int(now.timestamp()//3600)
     with db:
         problems=risks(db)
+        from .api_budget import risk_summary
+        problems.extend(risk_summary())
         if problems:
             agent.store.queue(f"foundation-risk:{bucket}",agent.settings.owner_user_id,"JACK • контроль рисков\n"+"\n".join(problems))
     day=now.astimezone(ZoneInfo("Europe/Moscow")).date().isoformat()

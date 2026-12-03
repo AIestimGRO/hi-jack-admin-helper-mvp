@@ -324,7 +324,8 @@ class MultichatDesk:
                     or any(type(i) is not int or i not in evidence for i in ids)):
                 continue
             sources = [{"role": evidence[i]["role"], "chat_id": evidence[i]["chat_id"],
-                        "message_id": evidence[i]["message_id"]} for i in dict.fromkeys(ids)]
+                        "message_id": evidence[i]["message_id"],
+                        "body_hash":hashlib.sha256(evidence[i]["body"].encode()).hexdigest()} for i in dict.fromkeys(ids)]
             digest = hashlib.sha256((key + "\x00" + value).encode("utf-8")).hexdigest()
             self.store.conn.execute(
                 "INSERT OR IGNORE INTO knowledge_candidates(digest,key,value,evidence_json) "
@@ -345,12 +346,19 @@ class MultichatDesk:
         if not self.settings.multichat_enabled or owner != self.settings.owner_user_id:
             return "Недостаточно прав."
         row = self.store.conn.execute(
-            "SELECT key,value,status FROM knowledge_candidates WHERE id=?", (candidate_id,)
+            "SELECT key,value,status,evidence_json FROM knowledge_candidates WHERE id=?", (candidate_id,)
         ).fetchone()
         if row is None:
             return "Предложение не найдено."
         if row["status"] != "pending":
             return "Предложение уже рассмотрено."
+        if approve and os.getenv("HJOPS_FOUNDATION_ENABLED")=="true":
+            try:
+                for source in json.loads(row["evidence_json"]):
+                    current=self.store.conn.execute("SELECT body FROM observations WHERE chat_id=? AND message_id=?",(source["chat_id"],source["message_id"])).fetchone()
+                    if not current or hashlib.sha256(current[0].encode()).hexdigest()!=source.get("body_hash"):
+                        return "Источник предложения изменился, устарел или не имеет контрольного хэша. Запусти /learn заново."
+            except (ValueError,TypeError,KeyError):return "Не удалось проверить источник правила. Запусти /learn заново."
         if approve:
             existing=self.store.conn.execute("SELECT value FROM knowledge WHERE key=?",(row["key"],)).fetchone()
             if existing and existing[0]!=row["value"] and not replace:

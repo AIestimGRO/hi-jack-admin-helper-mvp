@@ -79,6 +79,25 @@ def report():
         pending=db.execute("SELECT COUNT(*) FROM api_usage WHERE status='reserved' AND month=?",(day[:7],)).fetchone()[0]
         return f"API (локальная оценка, USD):\nСегодня: {d[0]/1000000:.4f}, вызовов {d[1]}.\nМесяц: {m[0]/1000000:.4f}, вызовов {m[1]}.\nБез подтверждённого usage: {pending}. Лимиты задаются в конфигурации."
 
+def risk_summary():
+    messages=[]
+    try:
+        if os.getenv("HJOPS_CIRCUIT_BREAKER_ENABLED")=="true":
+            with connection() as db:
+                names=[r[0] for r in db.execute("SELECT service FROM circuit_state WHERE until>? ORDER BY service",(time.time(),))]
+                if names: messages.append("Circuit Breaker ограничивает вызовы: "+", ".join(names))
+        if os.getenv("HJOPS_API_BUDGET_ENABLED")=="true":
+            day=datetime.now(ZoneInfo("Europe/Moscow")).date().isoformat()
+            with connection() as db,db:
+                schema(db)
+                for col,label,key,value in (("day","дневной","HJOPS_API_DAILY_USD",day),("month","месячный","HJOPS_API_MONTHLY_USD",day[:7])):
+                    cap=micro(os.environ[key])
+                    used=db.execute(f"SELECT COALESCE(SUM(charged),0) FROM api_usage WHERE {col}=?",(value,)).fetchone()[0]
+                    if cap==0 or used>=cap*0.8:
+                        messages.append(f"API: {label} бюджет — {used/1000000:.4f}/{cap/1000000:.4f} USD (локальная оценка).")
+    except Exception: messages.append("Не удалось проверить журнал лимитов и Circuit Breaker.")
+    return messages
+
 class Endpoint:
     def __init__(self,raw,name): self.raw,self.name=raw,name
     def create(self,*args,**kwargs):
