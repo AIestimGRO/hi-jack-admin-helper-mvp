@@ -372,8 +372,17 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
             and str(row["event_key"]).startswith("iiko-report:")
         )
         file_reply = (os.getenv("HJOPS_FILES_ENABLED")=="true" and target in file_leaders(settings) and str(row["event_key"]).startswith(("owner-files:","owner-files-roundtrip:")))
+        budget_notice=False
+        if str(row["event_key"]).startswith("api-budget-notice:"):
+            from .operational_context import local_now
+            match=re.fullmatch(r"api-budget-notice:(daily|monthly):(-?\d+):(\d{4}-\d{2}-\d{2})",row["event_key"])
+            budget_notice=bool(match and int(match[2])==target and match[3]==local_now().date().isoformat()
+                               and settings.source_role(target,"supergroup") in ("operations","staff","strategy","dealer"))
+            if not budget_notice:
+                store.sent(row["id"])
+                continue
         if (target != settings.owner_user_id and target not in settings.operations_chat_ids
-                and not scoped_dialogue and not iiko_report and not file_reply and not owner_cross):
+                and not scoped_dialogue and not iiko_report and not file_reply and not owner_cross and not budget_notice):
             # Only a source-threaded, opt-in dialogue may leave for strategy/staff/dealer.
             raise RuntimeError(f"Blocked outgoing message id={row['id']} outside allowlist")
         payload: dict = {"chat_id": target, "text": row["text"]}
