@@ -1303,3 +1303,22 @@ def test_jack62_forwarded_or_other_chat_cannot_amend_task(local_env):
     msg(e.a,2462,f"Уточнение к задаче #{n}: текст",chat=EXPRESS)
     msg(e.a,2463,f"Уточнение к задаче #{n}: текст",actor=201,chat=STAFF)
     assert not e.st.conn.execute("SELECT 1 FROM task_amendments").fetchone()
+
+
+def test_jack62_successive_followups_merge_without_duplicate_task(local_env):
+    from ops_agent.group_workflows import amendments
+    e=local_env;n=_seed_group_task(e,2470)
+    msg(e.a,2471,"Дополнение: посчитай коробки.",chat=STAFF)
+    drain(e)
+    msg(e.a,2472,"То есть укажи отдельно полные и неполные коробки.",chat=STAFF)
+    drain(e)
+    first=e.st.conn.execute("SELECT * FROM task_amendments WHERE id=2471").fetchone()
+    latest=e.st.conn.execute("SELECT * FROM task_amendments WHERE id=2472").fetchone()
+    assert first["status"]=="superseded" and latest["status"]=="proposed"
+    assert latest["item_id"]==n and "посчитай коробки" in latest["body"] and "неполные" in latest["body"]
+    _group_click(e,2473,2471)
+    assert not amendments(e.st.conn,n)
+    _group_click(e,2474,2472)
+    assert len(amendments(e.st.conn,n))==1
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
+    assert not e.model.calls
