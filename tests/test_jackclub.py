@@ -49,11 +49,22 @@ class TestEngine(unittest.TestCase):
     def test_same_finish(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60),ev('Энтри',c=C2,order='b'),ev('Финишгейм',60,c=C2,order='b')]).ready)
     def test_table_required(self): self.assertRaises(ValueError,rules,tables=0)
     def test_schedule(self):
-        h=dict(id=1,title='Classic',location='Club',max_participants=40,max_waitlist=10,icon='x',features=['a'],general_rules='rules',started_at=T)
+        h=dict(id=1,status='INACTIVE',title='Classic',location='Club',max_participants=40,max_waitlist=10,icon='x',features=['a'],general_rules='rules',started_at=T)
         d=prepare([ScheduleItem(date(2026,12,4),'classic'),ScheduleItem(date(2026,12,5),'classic')],[h]);self.assertIn('19:10',d[0]['started_at']);self.assertIn('19:00',d[1]['started_at']);self.assertEqual(d[0]['source_id'],1);self.assertEqual(publication_payload(d,1,2,digest(d),{1,2})['drafts'],d)
     def test_schedule_dev_fields(self):
-        h=dict(id=1,title='classic',started_at=datetime(2026,12,1,19,10,tzinfo=MSK),**{k:'x' for k in COPY_FIELDS if k!='title'},buy_in=1000,currency='RUB',registerable=True)
+        h=dict(id=1,status='INACTIVE',title='classic',started_at=datetime(2026,12,1,19,10,tzinfo=MSK),**{k:'x' for k in COPY_FIELDS if k!='title'},buy_in=1000,currency='RUB',registerable=True)
         d=prepare([ScheduleItem(date(2026,12,4),'classic')],[h])[0]
         self.assertEqual((d['fields']['buy_in'],d['fields']['currency'],d['fields']['registerable']),(1000,'RUB',True))
+    def test_latest_finished_source_not_future_or_active(self):
+        now=datetime.now(MSK)
+        base=dict(id=79,status='INACTIVE',title='Classic',location='Club',max_participants=40,max_waitlist=10,icon='old',features=[],general_rules='rules',started_at=now-timedelta(days=5),buy_in=None)
+        latest=dict(base,id=80,started_at=now-timedelta(days=2),buy_in=1000,icon='latest')
+        active=dict(base,id=81,status='ACTIVE',started_at=now-timedelta(hours=1),buy_in=2000)
+        future=dict(base,id=82,status='IN_QUEUE',started_at=now+timedelta(days=1),buy_in=3000)
+        draft=prepare([ScheduleItem((now+timedelta(days=5)).date(),'classic')],[base,latest,active,future])[0]
+        self.assertEqual(draft['source_id'],80)
+        self.assertEqual(draft['fields']['buy_in'],1000)
+        self.assertEqual(draft['fields']['icon'],'latest')
+        self.assertEqual(prepare([ScheduleItem((now+timedelta(days=5)).date(),'classic')],[future,active])[0]['status'],'needs_information')
     def test_schedule_unknown(self): self.assertEqual(prepare([ScheduleItem(date(2026,12,4),'new')],[])[0]['status'],'needs_information')
 if __name__=='__main__': unittest.main()
