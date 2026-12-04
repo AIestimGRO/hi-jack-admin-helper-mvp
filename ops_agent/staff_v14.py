@@ -23,6 +23,10 @@ KEY = re.compile(r"^[A-Za-zА-Яа-яЁё0-9_-]{2,45}$")
 ARRIVAL = re.compile(r"^(?:я\s+)?(?:уже\s+)?(?:на месте|на работе|на смене|в клубе|приш[её]л(?: на работу)?|явился(?: на работу)?|вышел на смену)(?:\s*[.!✅]|\s*$|\s*,)", re.I)
 LATE = re.compile(r"\b(?:опаздываю|задерживаюсь|буду|подъеду|приеду|еду)\b", re.I)
 ETA = re.compile(r"(?:через\s+\d{1,3}\s*(?:мин(?:ут[уы]?)?|час(?:а|ов)?)|(?:в|к)\s+\d{1,2}[:.]\d{2})", re.I)
+EXPLICIT_ARRIVAL_CLOCK = re.compile(r"^(?:джек[, !:]+\s*)?(?:я\s+)?(?:уже\s+)?(?:приш[её]л(?:\s+на\s+работу)?|приехал(?:\s+в\s+клуб)?|на\s+месте\s+с|на\s+смене\s+с)\s*[,:\-–—]?\s*(?:в\s+)?(\d{1,2})[:.;](\d{2})[.!✅ ]*$",re.I)
+LATE_EXPLICIT = re.compile(r"\b(?:опоздаю|опаздываю|задержусь|задерживаюсь|в пути|(?:еду|приеду|подъеду|буду)\s+(?:в клуб|на работу|на месте|на смене))\b",re.I)
+LATE_CLOCK = re.compile(r"\b(до|к|в)\s*(\d{1,2})[:.;](\d{2})\b",re.I)
+DIRECT_RUDENESS = re.compile(r"^(?:джек[, !:]+\s*)?(?:я\s+)?(?:уже\s+)?(?:сказал(?:а)?|говорил(?:а)?|писал(?:а)?|написал(?:а)?)\s+(?:же\s+)?тебе\s+(?:же\s+)?бля(?:ть)?[.! ]*$|^(?:джек[, !:]+\s*)?(?:ты\s+)?(?:тупой|дебил|идиот|долбо[её]б|мудак)[.!? ]*$|^(?:джек[, !:]+\s*)?(?:иди|пош[её]л)\s+(?:нахуй|на хуй)[.! ]*$",re.I)
 LEAVE = re.compile(r"^(?:я\s+)?(?:смену закончил|уш[её]л со смены|уш[её]л домой)[.! ]*$", re.I)
 
 
@@ -295,6 +299,26 @@ class StaffDesk:
             WHERE q.user_id=? AND q.chat_id=? AND q.day=? AND q.created_at>=datetime('now','-30 minutes')""",(sender,chat,day)).fetchone()
         reply=(message.get("reply_to_message") or {}).get("message_id")
         value=text.strip()
+        from .agent_workflows import enabled as local_intents_enabled
+        if local_intents_enabled():
+            clock=EXPLICIT_ARRIVAL_CLOCK.fullmatch(value)
+            if clock:
+                local=now.astimezone(MSK)
+                h,m=map(int,clock.groups())
+                if self.store.record_update(update):
+                    if h>23 or m>59 or (h,m)>(local.hour,local.minute):
+                        self.queue(f"attendance:invalid:{update}",chat,"Укажи фактическое время прибытия сегодня, например «Пришёл 13:55».",reply=message["message_id"])
+                        return True
+                    prior=self.db.execute("SELECT clock FROM r14_arrivals WHERE day=? AND user_id=?",(day,sender)).fetchone()
+                    if prior and prior[0]!=f"{h:02}:{m:02}" and self.attendance(now).get(sender,("",""))[0]=="present":
+                        self.queue(f"attendance:correction:{update}",chat,f"{self.name(sender)}, ранее записано прибытие {prior[0]} МСК. Новое время отличается; нужно уточнение руководителя. Старую запись не меняю.",reply=message["message_id"])
+                        return True
+                    self.mark_attendance(sender,"На смене",now)
+                    self.db.execute("INSERT OR REPLACE INTO r14_arrivals VALUES(?,?,?,?)",(day,sender,f"{h:02}:{m:02}",now.isoformat()))
+                    self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=? AND chat_id=?",(sender,chat))
+                    self.queue(f"attendance:present:{update}",chat,f"{self.name(sender)}, зафиксировал: пришёл в {h:02}:{m:02} МСК (со слов сотрудника).",reply=message["message_id"])
+                    self.sync(now)
+                return True
         if q:
             anchored=bool(q["sent_message_id"] and reply==q["sent_message_id"])
             positive=re.fullmatch(r"(?:да[,! .]+)?(?:приш[её]л\s+)?(?:в\s+)?(\d{1,2})[:.](\d{2})[.! ]*",value,re.I)
@@ -383,9 +407,19 @@ class StaffDesk:
             explicit=bool(re.search(r"\b(?:опаздываю|задерживаюсь|в пути|(?:еду|приеду|подъеду|буду)\s+(?:в клуб|на работу|на месте|на смене))\b",text,re.I))
             short_eta=bool(re.fullmatch(r"(?:(?:я\s+)?(?:буду|приеду|подъеду)\s+)?"+ETA.pattern,text.rstrip(".! "),re.I))
             # Bare ETA is a shift report only while opening or after an explicit late report.
+            from .agent_workflows import enabled as local_intents_enabled
+            normalized_eta=None
+            if local_intents_enabled():
+                explicit=explicit or bool(LATE_EXPLICIT.search(text))
+                clocks=list(LATE_CLOCK.finditer(text))
+                if explicit and len(clocks)==1:
+                    h,m=map(int,clocks[0].groups()[1:])
+                    if h<24 and m<60:normalized_eta=f"{clocks[0][1].casefold()} {h:02}:{m:02}"
+                    else:eta_match=None
+                if len(clocks)>1:eta_match=None
             if not explicit and not (short_eta and (previous=="late" or 13<=now.astimezone(MSK).hour<16)):
                 return None
-            status,eta="late",eta_match.group() if eta_match else ""
+            status,eta="late",normalized_eta or (eta_match.group() if eta_match else "")
         else:
             return None
         self.db.execute("""INSERT INTO r14_attendance(day,user_id,status,eta,updated_at)
@@ -1018,6 +1052,16 @@ class StaffDesk:
             from .agent_workflows import enabled as local_intents_enabled
             untrusted=any(message.get(k) for k in ("forward_origin","forward_date","forward_from","forward_from_chat","is_automatic_forward","via_bot","sender_chat")) or (message.get("from") or {}).get("is_bot")
             if not (local_intents_enabled() and untrusted):
+                if local_intents_enabled() and DIRECT_RUDENESS.fullmatch(text.strip()):
+                    mid=reply.get("message_id")
+                    anchored=bool(type(mid) is int and self.db.execute("SELECT 1 FROM outgoing WHERE target_chat_id=? AND sent_message_id=? AND event_key LIKE 'r14:attendance:%'",(chat,mid)).fetchone())
+                    named=bool(re.match(r"^джек[, !:]",text.strip(),re.I))
+                    if anchored or named:
+                        if self.store.record_update(update):
+                            state,eta=self.attendance().get(sender,("",""))
+                            fact=f" Время, которое ты сообщил, уже зафиксировано: {eta} МСК. По прибытии подтверди явку." if state=="late" and eta else ""
+                            self.queue(f"attendance:conduct:{update}",chat,f"{self.name(sender)}, давай без грубости. Рабочие вопросы обсуждаем уважительно."+fact,reply=message["message_id"])
+                        return True
                 if self.clarify_attendance(update,message,chat,sender,text): return True
                 result=self.mark_attendance(sender,text)
             else:result=None
@@ -1026,6 +1070,12 @@ class StaffDesk:
                     state,eta=result
                     if state=="late" and not eta:
                         self.queue(f"attendance:eta:{update}",chat,f"{self.name(sender)}, через сколько будешь?",reply=message["message_id"])
+                    elif local_intents_enabled():
+                        answer=(f"{self.name(sender)}, опоздание зафиксировал: {eta}. По прибытии сообщи фактическое время." if state=="late" else
+                                f"{self.name(sender)}, явку подтвердил со слов сотрудника." if state=="present" else
+                                f"{self.name(sender)}, сообщение об окончании смены зафиксировал.")
+                        self.queue(f"attendance:recorded:{update}",chat,answer,reply=message["message_id"])
+                        self.sync()
                 return True
         parts=text.strip().split(maxsplit=2)
         cmd=parts[0].split("@",1)[0].lower() if parts else ""
@@ -1246,8 +1296,14 @@ class StaffDesk:
     def remind(self,now):
         local=now.astimezone(MSK);day=local.date().isoformat()
         statuses=self.attendance(now)
+        from .agent_workflows import enabled as local_intents_enabled
         if 14<=local.hour<15:
-            if not any(state in {"present","late"} for state,_ in statuses.values()):
+            missing=[u for u in self.team().values() if statuses.get(u,("",""))[0] not in {"present","late","left"}]
+            if local_intents_enabled() and missing and len(missing)<len(self.team()):
+                for chat in self.s.task_suggestion_chat_ids:
+                    self.queue(f"attendance:ask:{chat}:{day}",chat,
+                        ", ".join(self.name(u) for u in missing)+", подтверди явку. Если опаздываешь — сообщи время прибытия.")
+            elif (not local_intents_enabled() or missing) and not any(state in {"present","late"} for state,_ in statuses.values()):
                 for chat in self.s.task_suggestion_chat_ids:
                     self.queue(f"attendance:ask:{chat}:{day}",chat,
                         "Кто сегодня на смене? Отпишитесь, кто уже на месте. Если опаздываете — через сколько будете?")
