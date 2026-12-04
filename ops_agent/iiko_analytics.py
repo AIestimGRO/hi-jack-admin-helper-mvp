@@ -217,6 +217,7 @@ def discrepancy_text(catalog, stock, org, config):
 def report(conn, org, today, kind="daily", audit_config=None, query=""):
     catalog, cat_at, _ = latest(conn, org, "catalog")
     stock, stock_at, _ = latest(conn, org, "stock")
+    include_discrepancies=audit_config is not None
     audit_config=catalog_config(catalog.get("products",[]),audit_config)
     if kind in {"stock","stock_raw"}:
         products = {p["productId"]: p for p in catalog.get("products", []) if not p.get("isDeleted")}
@@ -245,7 +246,7 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
                 f"\nВ каталоге: стандартный контроль {counts['standard']}; упрощённый {counts['simplified']}; исключённый {counts['excluded']}." +
                 "\n" + "\n".join(x[2] for x in low[:25]) +
                 "\nТребуется физическая сверка; это не доступный к продаже остаток." +
-                ("\n" + discrepancy_text(catalog, stock, org, audit_config) if audit_config is not None else ""))
+                ("\n" + discrepancy_text(catalog, stock, org, audit_config) if include_discrepancies else ""))
     if kind == "prices":
         start = history_start(today)
         docs, covered = day_rows(conn, org, "invoices", start, today)
