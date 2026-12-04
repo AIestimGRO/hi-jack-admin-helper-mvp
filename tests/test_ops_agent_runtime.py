@@ -1024,7 +1024,6 @@ def test_jack62_intent_families():
     for phrase in ("Не считай рейтинг за вчера","Покажи рейтинг за вчера и остатки воды",
                    "Вчерашний турнир закончился","Сравни вчерашний рейтинг с прошлой неделей"):
         # A simple statement must not start a financial report.
-        if phrase=="Вчерашний турнир закончился":continue
         assert classify(phrase,now) is None
     assert choice("А по деньгам?")=="finance" and choice("И то и то")=="both"
 
