@@ -694,6 +694,8 @@ class DomainTools:
         from .agent_skills import run
         return run(self,a,s)
     def development_proposal(self,a,s):
+        from .developer import enabled
+        if not enabled(): raise ToolBlocked("Разработка через Telegram отключена. Передай техническое задание в ChatGPT.")
         uid=2**61+s["id"]
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO agent_dev_bridge(step_id,request_id,specification,status,updated) VALUES(?,?,?,'pending',?)",(s["id"],uid,a["specification"],time.time()))
