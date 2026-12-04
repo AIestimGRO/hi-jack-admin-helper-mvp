@@ -39,7 +39,7 @@ class ReleaseDesk:
 
     def request(self, update_id: int) -> str:
         if not self.settings.updates_enabled:
-            return "🔒 Обновление из Telegram пока выключено. Сначала установи отдельную службу обновлений."
+            return "🔒 Обновление через Telegram отключено. Технические обновления — в ChatGPT."
         current = self.store.conn.execute(
             "SELECT id,status FROM release_requests WHERE status IN (?,?,?,?) "
             "ORDER BY id DESC LIMIT 1", _ACTIVE,
@@ -56,7 +56,7 @@ class ReleaseDesk:
 
     def status(self) -> str:
         if not self.settings.updates_enabled:
-            return "🔒 Обновление из Telegram пока выключено."
+            return "🔒 Обновление через Telegram отключено. /health — состояние рабочих сервисов."
         row = self.store.conn.execute(
             "SELECT id,status,candidate_sha,result FROM release_requests ORDER BY id DESC LIMIT 1"
         ).fetchone()
