@@ -20,6 +20,8 @@ EXCLUDED={
     "/owner_unknown":"router sentinel",
     "/capabilities":"owner catalog handled by entrypoint",
     "/missions":"goal-runtime mission status entrypoint",
+    "/workflow_stats":"private authenticated mission-desk statistics entrypoint (tested in test_ops_agent_runtime)",
+    "/intent_default":"private authenticated mission-desk preference entrypoint, not a delegated tool",
 }
 MODULES=("core","staff_v14","jackclub/desk","iiko_bridge","stock_v22",
     "shift_checklist","jackside","memory_v2","memory_journal","media_v1",
