@@ -1620,6 +1620,15 @@ def test_combined_inventory_task_reply_approval_projection_and_idempotence(local
         row=e.st.conn.execute("SELECT * FROM physical_inventory_counts WHERE product_id='z'").fetchone()
         assert row["actual"]=="22" and row["system_reported"]=="42" and row["bsh_sold"]=="12"
         assert e.st.get_item(n)["status"]=="approved"
+        from ops_agent.iiko_analytics import stock_issues
+        from ops_agent.group_workflows import stock_rows
+        active={**config,"physical_counts":ledger.latest_counts()}
+        issues=stock_issues(catalog,stock,audit_config=active)
+        detail=next(text for sid,pid,text in issues if pid=="zb")
+        assert "последний утверждённый пересчёт Жигули барное: 22" in detail
+        assert "не текущий остаток" in detail
+        assert any("последний утверждённый пересчёт Жигули барное: 22" in x for x in stock_rows(catalog,stock,"org",active))
+        assert not any("Турнирная закуска" in x and "утверждённый пересчёт" in x for x in stock_rows(catalog,stock,"org",active))
         later=(datetime.fromisoformat(now)+timedelta(hours=1)).isoformat()
         moved={"stock":[dict(r,quantity=-14) if r["productId"]=="zb" else r for r in stock["stock"]]}
         assert project(row,catalog,moved,"org",config,later)[0]==Decimal(20)
