@@ -584,6 +584,11 @@ class OperationsAgent:
                 if capture(self,update_id,message,text): return
                 from .agent_media import text_apply
                 if text_apply(self.missions,self.media_v1,update_id,text,message): return
+                if text.strip() in ("/workflow_stats","Статистика автоматизации","статистика автоматизации"):
+                    with self.store.conn:
+                        if self.store.record_update(update_id):
+                            self.store.queue(f"agent-workflow-stats:{update_id}",sender_id,self.missions.workflow_stats())
+                    return
                 if text.strip() in ("/missions","Покажи мои миссии","покажи мои миссии"):
                     with self.store.conn:
                         if self.store.record_update(update_id):
@@ -604,6 +609,13 @@ class OperationsAgent:
                     and not (message.get("reply_to_message") or {}).get("document")
                     and not (message.get("reply_to_message") or {}).get("photo")
                     and text not in OWNER_BUTTONS):
+                from . import agent_workflows
+                if agent_workflows.enabled() and not message.get("reply_to_message"):
+                    command=agent_workflows.native_command(text)
+                    if command and owner_capabilities.dispatch(self,update_id,message,command):
+                        with self.store.conn:
+                            agent_workflows.native_record(self.store.conn,update_id,command,datetime.now(timezone.utc).timestamp())
+                        return
                 if self.missions.create(update_id,text,message): return
             resolved=None if composing else owner_capabilities.resolve(text)
             if resolved in ("/capabilities","/owner_unknown"):
