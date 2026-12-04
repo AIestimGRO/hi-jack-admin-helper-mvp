@@ -1099,7 +1099,12 @@ def test_jack62_rating_review_respects_existing_publication_and_approval(local_e
     t,read=_review_source(calculated=existing=="published")
     if existing=="local_job":
         with e.st.conn:e.a.jackclub.create("rating","tables",{"tid":42,"revision":0,"title":"HONOR & MORE"},OWNER)
-    with patch.object(e.tools,"read_client",return_value=read),patch("ops_agent.jackclub.transport.history",return_value=[t]),patch("ops_agent.jackclub.desk.clients",return_value=(read,None)),patch("ops_agent.jackclub.desk.history",return_value=[t]):
+    from datetime import datetime
+    from ops_agent.jackclub.engine import MSK
+    class Noon(datetime):
+        @classmethod
+        def now(cls,tz=None):return datetime.now(MSK).replace(hour=12,minute=0,second=0,microsecond=0).astimezone(tz or MSK)
+    with patch.object(e.tools,"read_client",return_value=read),patch("ops_agent.jackclub.transport.history",return_value=[t]),patch("ops_agent.jackclub.desk.clients",return_value=(read,None)),patch("ops_agent.jackclub.desk.history",return_value=[t]),patch("ops_agent.jackclub.desk.datetime",Noon):
         msg(e.a,2330,"Посчитай рейтинг за вчерашний вечер")
         for _ in range(3):step(e)
         if existing in ("published","local_job"):
@@ -1144,3 +1149,26 @@ def test_jack62_attendance_context(local_env):
     assert desk.attendance(now)[201][0]=="present"
     assert not e.st.conn.execute("SELECT 1 FROM r14_arrivals WHERE user_id=201").fetchone()
     assert not e.model.calls
+
+
+def test_jack62_unknown_wording_can_use_one_fast_classification(local_env):
+    e=local_env
+    msg(e.a,2350,"Сориентируй по вчерашней игре, чем всё обернулось")
+    assert status(e,2350)=="route"
+    step(e,{"tier":"fast","reason":"Итоги турнира неоднозначны","intent":"review_yesterday_ask"})
+    assert e.a.missions.row(2350)["tier"]=="local"
+    assert e.a.missions.workflow_definition(2350)["source"]=="model_route"
+    step(e);drain(e)
+    click(e,2351,2350,"intent_finance")
+    with patch.object(e.tools,"sales_period",return_value={"state":"done","data":{"complete":False,"totals":None}}):
+        step(e);step(e);step(e)
+    assert status(e,2350)=="answered"
+    assert len(e.model.calls)==1
+    assert e.a.missions.row(2350)["calls"]==1
+
+def test_jack62_fast_classification_does_not_override_explicit_complex_scope(local_env):
+    e=local_env
+    msg(e.a,2360,"Сравни вчерашний турнир с прошлой неделей")
+    step(e,{"tier":"fast","reason":"Сравнение","intent":"review_yesterday_both"})
+    assert e.a.missions.workflow_definition(2360) is None
+    assert status(e,2360)=="plan"
