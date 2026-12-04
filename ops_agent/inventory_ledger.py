@@ -17,10 +17,13 @@ from .iiko_analytics import latest, open_readonly
 from .iiko import MSK
 
 Q=r"\d{1,7}(?:[.,]\d{1,3})?"
-ENTRY=re.compile(rf"(?P<name>[^0-9\n|;]{{1,100}}?)\s+фактическ(?:ое|ий)\s+(?:количество|остаток)\s*[:=]?\s*(?P<actual>{Q})\s*(?:шт\.?\s*)?в\s+системе\s*[:=]?\s*(?P<system>{Q})\s*(?:шт\.?\s*)?(?:количество\s+)?продано(?:\s+позиций)?\s*[«\"“]?\s*бш\s*[»\"”]?\s*[:=]?\s*(?P<sold>{Q})\s*(?:шт\.?)?",re.I)
-ENTRY2=re.compile(rf"(?P<name>[^0-9\n|;]{{1,100}}?)\s+фактическ(?:ое|ий)\s+(?:количество|остаток)\s*[:=]?\s*(?P<actual>{Q})\s*(?:шт\.?\s*)?в\s+системе\s*[:=]?\s*(?P<system>{Q})\s*(?:шт\.?\s*)?количество\s+проданных\s+позиций\s*[«\"“]?\s*бш\s*[»\"”]?\s*[:=]?\s*(?P<sold>{Q})\s*(?:шт\.?)?",re.I)
-# The two observed Russian forms are alternatives of the same typed record.
-FORMAT=re.compile(rf"(?P<name>[^|\n]{{1,100}})\|\s*(?P<actual>{Q})\s*\|\s*(?P<system>{Q})\s*\|\s*(?P<sold>{Q})")
+# Both natural-language phrasings map to the same typed record.
+ENTRY=re.compile(
+    rf"(?P<name>[^0-9\n|;]{{1,100}}?)\s+фактическ(?:ое|ий)\s+(?:количество|остаток)\s*[:=]?\s*"
+    rf"(?P<actual>{Q})\s*(?:шт\.?\s*)?в\s+системе\s*[:=]?\s*(?P<system>-?{Q})\s*(?:шт\.?\s*)?"
+    rf"(?:(?:количество\s+)?продано(?:\s+позиций)?|количество\s+проданных\s+позиций)\s*"
+    rf"[«\"“]?\s*бш\s*[»\"”]?\s*[:=]?\s*(?P<sold>{Q})\s*(?:шт\.?)?",re.I)
+FORMAT=re.compile(rf"(?P<name>[^|\n]{{1,100}})\|\s*(?P<actual>{Q})\s*\|\s*(?P<system>-?{Q})\s*\|\s*(?P<sold>{Q})")
 MAX_ROWS=24
 
 def pack(v):
@@ -44,7 +47,7 @@ def parse_count(text):
         while pos<len(t):
             while pos<len(t) and t[pos] in " \r\n\t;,.":pos+=1
             if pos==len(t):break
-            m=ENTRY.match(t,pos) or ENTRY2.match(t,pos)
+            m=ENTRY.match(t,pos)
             if not m:raise ValueError("Не все строки удалось разобрать. Используй формат «название или ID | факт | в системе | продано БШ».")
             matches.append(m);pos=m.end()
     for m in matches:
