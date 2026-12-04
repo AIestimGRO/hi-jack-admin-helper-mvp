@@ -27,7 +27,7 @@ def pack(v):
     return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(",",":"))
 
 def looks_like_count(text):
-    return bool(re.search(r"фактическ\w*\s+(?:количество|остаток)",text,re.I) and re.search(r"\d",text) or FORMAT.fullmatch(text.strip()))
+    return bool(re.search(r"фактическ\w*\s+(?:количество|остаток)",text,re.I) and re.search(r"\d",text) or ("|" in text and all(FORMAT.fullmatch(line.strip()) for line in text.splitlines() if line.strip())))
 
 def parse_count(text):
     """Consume every character; never silently accept a partial report."""
@@ -165,7 +165,7 @@ class InventoryLedger:
         return catalog,stock,cat_at,at,self.iiko.audit_config()
 
     def capture(self,row,sender,text,update,chat,*,observed_at=None,recovered=False):
-        if not looks_like_count(text) or not self.iiko.enabled:return
+        if not isinstance(text,str) or not looks_like_count(text) or not self.iiko.enabled:return
         # StaffDesk has already authenticated assignment and source reply.
         if row["status"] not in (("approved","done") if recovered else ("approved",)) or row["user_id"]!=sender:return
         source=str(row["summary"] or "")+" "+str(row["source_text"] or "")
