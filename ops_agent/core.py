@@ -653,7 +653,7 @@ class OperationsAgent:
                         if answer: self.store.queue(f"owner-response:{update_id}",sender_id,answer)
             return
         from . import group_workflows
-        group_kind=None;group_direct=None;staff_text=text
+        group_kind=None;group_direct=None;staff_text=text;related_tasks=[];contextual=False
         if event_type == "message" and not message.get("sender_chat"):
             with self.store.conn:
                 if role in {"operations","strategy","staff","dealer"} and not self.store.conn.execute(
@@ -672,6 +672,7 @@ class OperationsAgent:
                             amendment=self.store.conn.execute("SELECT item_id FROM task_amendments WHERE id=?",(update_id,)).fetchone()
                             group_workflows.publish_read(self,update_id,message,chat_id,sender_id,group_kind,group_direct,amendment[0] if amendment else None)
                         return
+                    related_tasks=group_workflows.model_context(self,message,chat_id,sender_id,staff_text)
                 if self.jackclub.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return
                 if self.shift_checklist.handle(update_id, message, chat_id, sender_id, text):
@@ -739,16 +740,28 @@ class OperationsAgent:
                     set_context = getattr(analyzer, "set_context", None)
                     if callable(set_context):
                         set_context(self.manager.knowledge_context())
-                finding = analyzer.analyze(staff_text, strategic=strategic)
+                classify=getattr(analyzer,"analyze_with_tasks",None)
+                contextual=bool(related_tasks and callable(classify))
+                finding=classify(staff_text,related_tasks,strategic=strategic) if contextual else analyzer.analyze(staff_text,strategic=strategic)
             except Exception as exc:
                 # Never turn AI failures into permissions to act.
                 log.warning("Classification failed: %s", type(exc).__name__)
-                finding = RuleAnalyzer().analyze(staff_text, strategic=strategic)
+                finding = Finding(False,"",relation="ambiguous") if contextual else RuleAnalyzer().analyze(staff_text, strategic=strategic)
         with self.store.conn:
             if (private_owner or not self.settings.multichat_enabled) and not self.store.record_update(update_id):
                 return
             proposed_task = False
             item_id = None
+            if contextual and (not finding or finding.relation not in ("new","none")):
+                selected=finding.related_task_id if finding and finding.relation=="amendment" and finding.related_task_id in {t["id"] for t in related_tasks} else 0
+                group_workflows.followup(self,update_id,message,chat_id,sender_id,staff_text,suggested_id=selected,recorded=True)
+                if group_kind:
+                    amendment=self.store.conn.execute("SELECT item_id FROM task_amendments WHERE id=?",(update_id,)).fetchone()
+                    group_workflows.publish_read(self,update_id,message,chat_id,sender_id,group_kind,group_direct,amendment[0] if amendment else None)
+                elif group_direct:
+                    self.store.queue(f"group-unresolved:{update_id}",chat_id,"Самостоятельное действие JACK не подтверждено; если оно требуется отдельно от уточнения, сформулируй его отдельным запросом.",reply_to=message_id)
+                return
+            if contextual and finding and finding.relation=="none":finding=None
             if private_owner:
                 self._owner_command(update_id, text, message=message)
             elif finding and finding.actionable and finding.summary and (
