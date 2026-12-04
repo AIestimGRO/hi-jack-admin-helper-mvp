@@ -1,4 +1,5 @@
 """Pure schedule preparation; never writes to the Mini App."""
+import re
 from dataclasses import dataclass, asdict
 from datetime import date, datetime, time
 from .engine import MSK, norm, digest
@@ -37,3 +38,18 @@ def publication_payload(drafts, permission_by, approval_by, approved_hash, allow
     if permission_by not in allowed_ids or approval_by not in allowed_ids or approved_hash!=digest(drafts): raise ValueError('explicit permission and exact draft approval required')
     if not drafts or any(d['status']!='draft' for d in drafts): raise ValueError('unresolved schedule items')
     return {'idempotency_key':approved_hash,'drafts':drafts}
+
+
+def legacy_buy_in(fields):
+    """Only a single explicit RUB organisational fee, never arbitrary numbers.
+    The price is a proposed override; the owner still approves the preview."""
+    if fields.get("currency")!="RUB":return None
+    rules=fields.get("general_rules")
+    if not isinstance(rules,str):return None
+    # Match the entire fee line; ignore stack, blinds, percentages and prizes.
+    lines=[line.strip() for line in rules.splitlines() if re.search(r"\bорганизационный\s+сбор\b",line,re.I)]
+    if len(lines)!=1:return None
+    match=re.fullmatch(r"организационный\s+сбор\s*[:–—-]\s*(\d{1,3}(?:[. \u00a0\u202f]\d{3})+|\d{1,8})\s*(?:р\.?|руб\.?|рублей|₽)\s*\.?",lines[0],re.I)
+    if not match:return None
+    n=int(re.sub(r"[. \u00a0\u202f]","",match[1]))
+    return n if 0<=n<=10000000 else None
