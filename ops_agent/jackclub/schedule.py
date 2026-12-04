@@ -25,7 +25,7 @@ def prepare(items, history, aliases=None):
         candidates=[h for h in history if aliases.get(norm(h['title']),norm(h['title']))==key]
         if any(h['started_at'].astimezone(MSK).date()==item.day for h in candidates):
             output.append({'title':item.title,'started_at':start.isoformat(),'status':'already_exists'}); continue
-        prior=[h for h in candidates if h['started_at'].astimezone(MSK)<start]
+        prior=[h for h in candidates if h.get("status")=="INACTIVE" and h["started_at"].astimezone(MSK)<min(start,datetime.now(MSK))]
         if not prior: output.append({'title':item.title,'started_at':start.isoformat(),'status':'needs_information'}); continue
         latest=max(h['started_at'] for h in prior); matches=[h for h in prior if h['started_at']==latest]
         if len(matches)!=1 or any(k not in matches[0] for k in COPY_FIELDS):
