@@ -90,6 +90,15 @@ def settle(i,response,rate,endpoint):
     with connection() as db,db:
         db.execute("UPDATE api_usage SET charged=?,status='settled',input_tokens=?,output_tokens=? WHERE id=? AND status='reserved'",(cost,n,m,i))
 
+def mission_cost(key):
+    """Read the actual reservation ledger; distinguish settled estimates from unknown usage."""
+    with connection() as db,db:
+        schema(db)
+        row=db.execute("""SELECT COALESCE(SUM(CASE WHEN u.status='settled' THEN u.charged ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN u.status!='settled' THEN u.charged ELSE 0 END),0)
+            FROM api_usage u JOIN api_mission_usage m ON m.usage_id=u.id WHERE m.mission=?""",(key,)).fetchone()
+        return int(row[0]),int(row[1])
+
 def report():
     if os.getenv("HJOPS_API_BUDGET_ENABLED")!="true": return "Контроль API: выключен."
     with connection() as db,db:
