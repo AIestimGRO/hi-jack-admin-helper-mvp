@@ -273,7 +273,11 @@ class MissionDesk:
                                   "note":"Предыдущий отчёт — справочный контекст. Учитывай подтверждённое владельцем намерение, но перепроверь актуальные данные. Ни одно старое согласование не разрешает запись; нужна новая точная карточка действия."}]
                             self.set(update,"route",context=pack(ctx))
                         return True
-                if (rows and (confirmation(text) or NO.fullmatch(text) or CONTINUATION.match(text) or text.casefold() in CHOICE)) or confirmation(text):
+                # Explicit replies to another subsystem belong to its own
+                # handler. Do not steal its legacy approval commands.
+                if reply is not None and not pairs:
+                    return False
+                if (rows and (confirmation(text) or NO.fullmatch(text) or CONTINUATION.match(text) or text.casefold() in CHOICE)) or CONFIRM_CLOSE.fullmatch(text):
                     if self.store.record_update(update):
                         self.store.queue(f"agent-ambiguous:{update}",self.s.owner_user_id,"Ответь на конкретную карточку миссии или нажми её кнопку: есть неоднозначность. Ничего не выполнено.")
                     return True
