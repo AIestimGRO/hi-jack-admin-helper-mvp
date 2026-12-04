@@ -93,7 +93,7 @@ def bind_rows(rows,catalog,stock,org,config,stock_at,observed_at):
     products,stores,b=balances(catalog,stock,org,config)
     pairs=config.get("approved_pairs",{})
     suggested=candidate_pairs(catalog.get("products",[]),standalone_ids=config.get("standalone_ids",[]))
-    mains={k:p for k,p in products.items() if controlled(p,config) and _parallel_name(p.get("name")) is None and p.get("amountUnitId")}
+    mains={k:p for k,p in products.items() if controlled(p,config) and k not in pairs and _parallel_name(p.get("name")) is None and p.get("amountUnitId")}
     seen=set();resolved=[]
     for row in rows:
         wanted=norm(row["name"])
