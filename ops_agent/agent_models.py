@@ -25,8 +25,17 @@ def writes_enabled():
 
 LOCAL_WRITES=frozenset({"task_resolve","task_resolve_group","knowledge_save","rating_abandon_local"})
 
+def staff_send_targets(settings):
+    # The owner's explicit delegation covers internal production STAFF only.
+    from .owner_control import permitted_chats
+    return (permitted_chats(settings) & settings.task_suggestion_chat_ids) - (
+        settings.auto_question_chat_ids | settings.comments_chat_ids | settings.channel_chat_ids)
+
+def send_allowed(settings,target):
+    return write_allowed("send_chat") and (writes_enabled() or target in staff_send_targets(settings))
+
 def write_allowed(name):
-    return writes_enabled() or (enabled() and name in LOCAL_WRITES and
+    return writes_enabled() or (enabled() and name=="send_chat" and os.getenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED")=="true" and os.getenv("HJOPS_AGENT_DETERMINISTIC_ENABLED")=="true") or (enabled() and name in LOCAL_WRITES and
                                  os.getenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED")=="true") or (
                                  enabled() and name=="rating_prepare"
                                  and os.getenv("HJOPS_AGENT_DETERMINISTIC_ENABLED")=="true"
