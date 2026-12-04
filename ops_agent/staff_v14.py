@@ -583,7 +583,7 @@ class StaffDesk:
         if updates:
             total=sum(len(a["body"]) for a in updates)
             if total<=1800:
-                text+="\nУточнения руководства (применены):"+"".join("\n"+str(i)+". "+esc(a["body"]) for i,a in enumerate(updates,1))
+                text+="\nУточнения руководства (последние имеют приоритет при противоречии):"+"".join("\n"+str(i)+". "+esc(a["body"]) for i,a in enumerate(updates,1))
             else:
                 text+=f"\nУточнения руководства: {len(updates)}. Полные тексты в отдельных сообщениях согласования и истории задачи; последнее: "+esc(updates[-1]["body"][:500])
         read=self.db.execute("SELECT status,outgoing_ids FROM group_workflows WHERE task_id=? ORDER BY update_id DESC LIMIT 1",(n,)).fetchone()
@@ -605,22 +605,23 @@ class StaffDesk:
             if pending:
                 text+="\n↳ Ответь на эту карточку: "+{"issue":"причина проблемы","due":"новый срок (ISO, с часовым поясом)","report":"текст или фотоотчёт","progress":"существенный промежуточный результат"}[pending[0]]
         buttons=[]
+        revision_suffix=f":{row['revision']}" if updates else ""
         if row["status"]=="pending":
             buttons.append([_button("✅ Утвердить",f"r14:approve:{n}"),_button("❌ Отклонить",f"r14:reject:{n}")])
         if row["status"]=="approved":
             if row["reported_at"]:
                 buttons.append([_button("✅ Принять отчёт",f"r14:close:{n}:{row['revision']}"),_button("↩ На доработку",f"r14:return:{n}:{row['revision']}")])
             elif row["user_id"]:
-                buttons.extend([[_button("Принял в работу",f"r14:accept:{n}"),_button("Выполнено",f"r14:report:{n}")],
-                    [_button("Перенести срок",f"r14:due:{n}"),_button("Есть проблема",f"r14:issue:{n}")]])
+                buttons.extend([[_button("Принял в работу",f"r14:accept:{n}{revision_suffix}"),_button("Выполнено",f"r14:report:{n}{revision_suffix}")],
+                    [_button("Перенести срок",f"r14:due:{n}{revision_suffix}"),_button("Есть проблема",f"r14:issue:{n}{revision_suffix}")]])
         if compact() and row["status"]=="approved" and not row["user_id"] and self.shift_mode(n)=="claim":
-            buttons.append([_button("Взять в работу",f"r14:take:{n}")])
+            buttons.append([_button("Взять в работу",f"r14:take:{n}{revision_suffix}")])
         if row["status"] in {"pending","approved"} and not row["reported_at"]:
             if compact():
                 if row["status"]=="approved" and row["user_id"]:
-                    buttons.append([_button("Сообщить прогресс",f"r14:progress:{n}")])
+                    buttons.append([_button("Сообщить прогресс",f"r14:progress:{n}{revision_suffix}")])
                 if row["issue"] and row["user_id"]:
-                    buttons.append([_button("Проблема решена",f"r14:resolved:{n}")])
+                    buttons.append([_button("Проблема решена",f"r14:resolved:{n}{revision_suffix}")])
                 if row["user_id"]: buttons.append([_button("Переназначить",f"r14:choose:{n}")])
                 else: buttons.extend(self.roster_buttons(n))
             else: buttons.append([_button("Артёму",f"r14:artem:{n}"),_button("Илье",f"r14:ilya:{n}")])
@@ -1093,6 +1094,10 @@ class StaffDesk:
             return True
         row=self.task(n)
         if row is None or (not private and not self.visible(row,cid)): return True
+        from .group_workflows import amendments
+        if action in {"accept","report","due","issue","take","progress","resolved"} and amendments(self.db,n) and match.group(3)!=str(row["revision"]):
+            self.queue(f"group:stale-action:{update}" if not private else f"personal:stale-action:{update}",cid,f"Задача #{n} уточнена. Открой актуальную карточку; прежнее действие не принято.")
+            return True
         if action in {"close","return"} and match.group(3)!=str(row["revision"]):
             return True
         if action in {"approve_due","reject_due"} and (not row["request_due"] or match.group(3)!=hashlib.sha256(row["request_due"].encode()).hexdigest()[:10]):
