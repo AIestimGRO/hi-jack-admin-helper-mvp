@@ -89,6 +89,8 @@ TOOLS=(
  Tool("knowledge_entry","Точное утверждённое правило по ключу и отпечаток текущего состояния; отсутствие правила тоже фиксируется","read",{"key":T(45)},"knowledge_entry"),
  Tool("knowledge_save","Сохранить или изменить постоянное правило только по явной просьбе владельца, после knowledge_entry и отдельного подтверждения. Не хранить разовые события как нормативы и не менять полномочия","write",{"key":T(45),"fingerprint":T(64),"value":T(1500)},"knowledge_save"),
  Tool("rating_abandon_local","Отменить только предварительную локальную операцию рейтинга в состоянии tables, revision 0; не изменяет Mini App, не подтверждает правильность рейтинга. Требуется отдельное решение владельца и отпечаток из rating_jobs","write",{"job_id":I(),"fingerprint":T(64),"reason":T(350)},"rating_abandon_local"),
+ Tool("review_rating","Проверить публикацию результатов завершённого турнира за конкретную дату МСК, список кандидатов при неоднозначности и состояние локального расчёта. Не запускает расчёт","read",{"day":D},"review_rating"),
+ Tool("rating_prepare","Запустить штатную подготовку расчёта одного завершённого турнира после свежей проверки отсутствия публикации и незакрытых операций. Не импортирует рейтинг; отдельное согласование владельца и штатные проверки персонала обязательны","write",{"day":D,"tournament_id":I(),"fingerprint":T(64)},"rating_prepare"),
  Tool("rating_publication","Текущая публикация рейтинга конкретного турнира в Mini App: агрегированные признаки расчёта, без данных игроков; не проверка правильности очков","read",{"tournament_id":I()},"rating_publication"),
  Tool("rating_start","Запустить штатный процесс расчёта завершённого турнира. Требуется подтверждение исходных данных в STAFF и независимые согласования Excel","write",{"tournament_id":I()},"rating_start"),
  Tool("rating_recheck","Запустить штатную перепроверку правил существующего расчёта. Старые согласования сбрасываются только в штатном процессе","write",{"tournament_id":I()},"rating_recheck"),
@@ -477,6 +479,66 @@ class DomainTools:
             desk.save(a["job_id"],"superseded",p,s["actor"])
             return result({"job_id":row[0],"tournament_id":p.get("tid"),"local_state":"superseded",
                            "miniapp_changed":False,"correctness_verified":False,"reason":a["reason"]})
+    def review_rating(self,a,s):
+        from .jackclub.transport import history
+        day=date.fromisoformat(a["day"])
+        if day>=datetime.now(MSK).date():raise ToolBlocked("Нужна прошедшая дата МСК")
+        read=self.read_client()
+        rows=[r for r in history(read) if r["started_at"].date()==day]
+        candidates=[{"id":r["id"],"title":r["title"],"status":r["status"],"start":r["started_at"].isoformat()} for r in rows]
+        if len(rows)!=1 or rows[0]["status"]!="INACTIVE":
+            return result({"day":a["day"],"candidates":candidates,"can_prepare":False,"reason":"Нужен один завершённый турнир; расчёт не запущен"})
+        t=rows[0];tid=t["id"]
+        item=read.get(f"/tournaments/{tid}/")["item"]
+        if item.get("id")!=tid or item.get("status")!="INACTIVE" or datetime.fromisoformat(item["started_at"]).astimezone(MSK).date()!=day:
+            raise ToolBlocked("Турнир изменился при проверке")
+        seen=set();calculated=0;unknown=0;places=[];facts=[]
+        for r in read.pages(f"/tournaments/{tid}/participants/"):
+            uid=r.get("user_id")
+            if type(uid) is not int or uid in seen or r.get("tournament_id",tid)!=tid:raise ToolBlocked("Некорректный список участников")
+            seen.add(uid)
+            flag=r.get("rankings_calculated")
+            if flag is True:
+                calculated+=1
+                if type(r.get("place")) is int and 1<=r["place"]<=3:places.append({"place":r["place"],"points":r.get("points"),"knockouts":r.get("knockouts")})
+            elif flag is not False:unknown+=1
+            facts.append([uid,flag,r.get("place"),r.get("points"),r.get("knockouts")])
+        jobs=[]
+        for j in self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' ORDER BY id DESC"):
+            p=json.loads(j["payload"])
+            if p.get("tid")==tid and j["state"]!="superseded":
+                jobs.append({"id":j["id"],"state":j["state"],"revision":p.get("revision")})
+        # The backend's attended flag is only publication evidence, not proof
+        # of correct points. Also block if any existing local workflow exists.
+        can=bool(seen) and calculated==0 and unknown==0 and not jobs
+        state={"day":a["day"],"tournament_id":tid,"status":item["status"],"title":item["title"],
+            "started_at":item["started_at"],"registration_facts":sorted(facts,key=lambda v:v[0]),"jobs":jobs,
+            "olap_report_completed":item.get("olap_report_completed")}
+        # Never suggest a recalculation if the backend already reports OLAP complete.
+        can=can and item.get("olap_report_completed") is not True
+        return result({"day":a["day"],"candidates":candidates,"tournament_id":tid,"title":item["title"],
+            "participant_records":len(seen),"calculated_records":calculated,"unknown_flags":unknown,
+            "places":sorted(places,key=lambda v:v["place"]),"local_jobs":jobs,"can_prepare":can,
+            "fingerprint":self.state_hash(state),"correctness_verified":False,
+            "olap_report_completed":item.get("olap_report_completed")})
+    def rating_prepare(self,a,s):
+        # This scope only prepares a local review job; no external write.
+        # Re-read publication before creating any native workflow.
+        current=self.review_rating({"day":a["day"]},s)["data"]
+        if current.get("tournament_id")!=a["tournament_id"] or current.get("fingerprint")!=a["fingerprint"] or current.get("can_prepare") is not True:
+            raise ToolBlocked("Публикация или операция изменилась; нужен новый отчёт")
+        desk=self.domain().jackclub
+        if not desk.cfg:raise ToolBlocked("Mini App не подключён")
+        with self.db:
+            # Serialize local job creation with the existing OPS DB lock.
+            self.db.execute("UPDATE agent_steps SET updated=updated WHERE id=?",(s["id"],))
+            for j in self.db.execute("SELECT state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded'"):
+                if json.loads(j["payload"]).get("tid")==a["tournament_id"]:raise ToolBlocked("Уже есть локальная операция")
+            answer=desk.request_rating("/jc_rating "+str(a["tournament_id"]),s["actor"])
+            for j in self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC"):
+                if json.loads(j["payload"]).get("tid")==a["tournament_id"]:
+                    return result({"job_id":j["id"],"tournament_id":a["tournament_id"],"local_state":j["state"],"note":answer,"publication_verified":False})
+            raise ToolBlocked("Не подтверждено создание операции")
     def rating_publication(self,a,s):
         tid=a["tournament_id"]
         read=self.read_client()
