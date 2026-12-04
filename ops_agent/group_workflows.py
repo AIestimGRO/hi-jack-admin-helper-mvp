@@ -16,7 +16,7 @@ STOCK=re.compile(r"\b(?:остат\w*|позиц\w*)\b",re.I)
 NEG=re.compile(r"\bотрицательн\w*\b",re.I)
 PAIR=re.compile(r"\b(?:дубл\w*|бш|без штрихкода)\b",re.I)
 ASK=re.compile(r"\b(?:дай|выведи|покажи|пришли|скинь|сформируй|подготовь)\b",re.I)
-FOLLOW=re.compile(r"^(?:(?:джек|арт[её]м|илья)[, ]+)?(?:а\s+)?(?:и\s+ещ[её]|ещ[её]\s+|также\s+|дополнени[ея]|добав(?:лю|ь)|уточн(?:ю|ение|яю)|поясн(?:ю|ение|яю)|имею\s+в\s+виду|забыл\s+добавить|по\s+(?:этой|той|предыдущей)\s+задаче|только\s+|плюс\s+|да,\s+и\s+|важный\s+момент|не\s+забудь|прич[её]м\s+|в\s+дополнение)",re.I)
+FOLLOW=re.compile(r"^(?:(?:джек|арт[её]м|илья)[, ]+)?(?:а\s+)?(?:и\s+ещ[её]|ещ[её]\s+|также\s+|дополнени[ея]|добав(?:лю|ь)|уточн(?:ю|ение|яю)|поясн(?:ю|ение|яю)|имею\s+в\s+виду|забыл\s+добавить|по\s+(?:этой|той|предыдущей)\s+задаче|только\s+|плюс\s+|да,\s+и\s+|важный\s+момент|не\s+забудь|прич[её]м\s+|в\s+дополнение|и\s+(?:нужно|надо|обязательно)|то\s+есть|в\s+смысле|речь\s+(?:о|ид[её]т)|при\s+этом|забыл\s+сказать)",re.I)
 TASK_ID=re.compile(r"(?:задач[аеуи]?\s*[#№]?\s*|поручени[еяю]\s*[#№]?\s*|[#№])([1-9]\d{0,8})\b",re.I)
 CALLBACK=re.compile(r"^g62:(apply|cancel):([1-9]\d{0,18})$")
 TTL=900
@@ -214,8 +214,17 @@ def followup(agent,update,message,chat,actor,text):
         agent.store.queue(f"group-amend-limit:{update}",chat,f"У задачи #{n} уже 12 дополнений. Нужна отдельная новая редакция; ничего не изменено.",reply_to=message["message_id"])
         return True
     digest=snapshot(agent,n)
-    # New proposal doesn't silently supersede other amendments. First
-    # accepted change invalidates any stale proposal for the same task.
+    # Merge successive, not-yet-approved corrections from the same
+    # author/task/chat. Preserve each original in the journal and invalidate
+    # its old card; only the newest complete text can be approved.
+    prior=db.execute("SELECT id,body FROM task_amendments WHERE item_id=? AND chat_id=? AND actor=? AND status='proposed' AND fingerprint=? AND created_at>=datetime('now','-15 minutes') ORDER BY id DESC LIMIT 1",(n,chat,actor,digest)).fetchone()
+    if prior:
+        combined=prior["body"]+"\n"+body
+        if not safe_text(combined,1600):
+            agent.store.queue(f"group-amend-chain-limit:{update}",chat,f"Дополнения к #{n} слишком длинные для одной карточки. Сначала согласуй предыдущую редакцию, затем повтори новое уточнение. Ничего не изменено.",reply_to=message["message_id"])
+            return True
+        body=combined
+        db.execute("UPDATE task_amendments SET status='superseded' WHERE id=? AND status='proposed'",(prior["id"],))
     db.execute("INSERT INTO task_amendments(id,item_id,chat_id,actor,message_id,body,fingerprint,status) VALUES(?,?,?,?,?,?,?,'proposed')",(update,n,chat,actor,message["message_id"],body,digest))
     markup={"inline_keyboard":[[{"text":"Применить уточнение","callback_data":f"g62:apply:{update}"},{"text":"Отмена","callback_data":f"g62:cancel:{update}"}]]}
     oid=agent.store.queue(f"group-amend:{update}",chat,f"Уточнение к задаче #{n}:\n{row['summary']}\n\nДополнение: {body}\n\nИсходное поручение и история сохраняются. Подтверждённое уточнение имеет приоритет при противоречии в содержании; исполнитель и формальный срок автоматически не меняются. Потребуется ознакомиться с новой редакцией.",reply_to=message["message_id"],markup=markup)
