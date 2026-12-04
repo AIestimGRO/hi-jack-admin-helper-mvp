@@ -86,12 +86,12 @@ def audit_discrepancies(products, stores, stock, approved_pairs, organization_id
     for parallel, main in pairs.items():
         if parallel not in index or main not in index:
             raise ValueError("Mapping contains missing or inactive product")
-        if (_parallel_name(index[parallel].get("name")) is None
-                or _parallel_name(index[main].get("name")) is not None
+        # Explicit owner-approved IDs need not contain the literal BШ suffix.
+        if (_parallel_name(index[main].get("name")) is not None
                 or index[parallel].get("type") == "OUTER"
                 or index[main].get("type") == "OUTER"
                 or not _same_unit(index[parallel], index[main])):
-            raise ValueError("Mapping requires a BШ alias and equal units")
+            raise ValueError("Mapping requires non-OUTER cards and equal units")
     balances = {}
     for row in stock:
         if row.get("organizationId") != organization_id:
@@ -106,7 +106,7 @@ def audit_discrepancies(products, stores, stock, approved_pairs, organization_id
     result = []
     grouped = {}
     for (store, pid), qty in balances.items():
-        if pid not in index or _parallel_name(index[pid].get("name")) is None:
+        if pid not in index or (pid not in pairs and _parallel_name(index[pid].get("name")) is None):
             continue
         if qty == 0:
             continue
