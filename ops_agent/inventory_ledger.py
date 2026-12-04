@@ -164,14 +164,14 @@ class InventoryLedger:
         if not cat_at or not at:raise ValueError("нет снимков каталога и остатков")
         return catalog,stock,cat_at,at,self.iiko.audit_config()
 
-    def capture(self,row,sender,text,update,chat):
+    def capture(self,row,sender,text,update,chat,*,observed_at=None,recovered=False):
         if not looks_like_count(text) or not self.iiko.enabled:return
         # StaffDesk has already authenticated assignment and source reply.
-        if row["status"]!="approved" or row["user_id"]!=sender:return
+        if row["status"] not in (("approved","done") if recovered else ("approved",)) or row["user_id"]!=sender:return
         source=str(row["summary"] or "")+" "+str(row["source_text"] or "")
         if not re.search(r"остатк|инвентаризац|пересчит|фактическ",source,re.I):return
         if self.db.execute("SELECT 1 FROM physical_inventory_reports WHERE id=?",(update,)).fetchone():return
-        observed=datetime.now(timezone.utc).isoformat()
+        observed=observed_at or datetime.now(timezone.utc).isoformat()
         cat_at=at=None;parsed=[];reason=""
         try:
             parsed=parse_count(text)
@@ -189,19 +189,23 @@ class InventoryLedger:
                  "Это отчёт сотрудника, не исправление iiko. Ориентир по движениям возможен только при согласованном близком снимке." if status=="pending"
                  else "Отчёт сохранён, но не введён в складской реестр. "+reason+"\nНужен уточнённый отчёт с точным ID: название или ID | факт | в системе | продано БШ."))
         self.store.queue(f"inventory:review:{update}",self.s.owner_user_id,preview)
-        if chat!=self.s.owner_user_id:
-            # Employee acknowledgement travels only to the same task chat.
-            self.store.queue(f"inventory:ack:{update}",chat,"Пересчёт принят и сохранён. "+("Передан руководителю на сверку." if status=="pending" else "Нужны уточнения по идентификации/формату. "+reason))
+        if not recovered and chat!=self.s.owner_user_id:
+            from html import escape
+            # Existing authenticated STAFF outbox handles employee private chats.
+            self.store.queue(f"r14:prompt:inventory:{update}",chat,"Пересчёт принят и сохранён. "+("Передан руководителю на сверку." if status=="pending" else "Нужны уточнения по идентификации/формату. "+escape(reason)))
+        return status
 
     def owner_command(self,text,actor):
         cmd,_,tail=text.strip().partition(" ")
-        if cmd not in {"/inventory","/inventory_confirm","/inventory_cancel","/inventory_pending"}:return None
+        if cmd not in {"/inventory","/inventory_confirm","/inventory_cancel","/inventory_pending","/inventory_recover"}:return None
         if actor!=self.s.owner_user_id:return "Доступно только владельцу."
         if cmd=="/inventory_pending":
             rows=self.db.execute("SELECT id,item_id,status,reason,rows_json FROM physical_inventory_reports WHERE organization_id=? AND status IN ('pending','unresolved') ORDER BY id DESC LIMIT 10",(self.iiko.org,)).fetchall()
             return ("Пересчёты на сверке:\n"+"\n\n".join(f"#{r['id']} · задача #{r['item_id']} · {r['status']}\n"+render_rows(json.loads(r["rows_json"]))+"\n"+r["reason"] for r in rows) if rows else "Нет пересчётов на сверке.")[:3700]
         if cmd=="/inventory":
             return self.status(tail.strip())
+        if cmd=="/inventory_recover":
+            return self.recover(tail.strip())
         if not tail.strip().isdigit() or len(tail.strip())>18:return "Укажи ID пересчёта."
         n=int(tail)
         row=self.db.execute("SELECT * FROM physical_inventory_reports WHERE id=? AND organization_id=? AND status IN ('pending','unresolved')",(n,self.iiko.org)).fetchone()
@@ -229,6 +233,23 @@ class InventoryLedger:
         self.db.execute("UPDATE physical_inventory_reports SET status='approved',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'",(actor,n))
         return f"Пересчёт #{n} принят: {len(original)} позиций. История сохранена. iiko не изменена. /inventory — актуальные наблюдения."
 
+    def recover(self,tail):
+        # Recover an existing exact task comment; never replay Telegram or
+        # fabricate an observation timestamp from the recovery time.
+        if not tail.isdecimal() or len(tail)>9:return "Формат: /inventory_recover НОМЕР_ЗАДАЧИ"
+        from .staff_v14 import task_groups
+        item_id=int(tail)
+        row=self.db.execute("SELECT w.*,m.user_id FROM work_items w JOIN r14_tasks m ON m.item_id=w.id WHERE w.id=?",(item_id,)).fetchone()
+        c=self.db.execute("SELECT * FROM r14_task_comments WHERE item_id=?",(item_id,)).fetchone()
+        if not row or not c or row["source_chat_id"] not in task_groups(self.s) or c["sender"]!=row["user_id"] or not looks_like_count(c["body"]):
+            return "В последнем сохранённом комментарии нет подходящего отчёта назначенного исполнителя. Нужен исходный пересчёт."
+        if self.db.execute("SELECT 1 FROM physical_inventory_reports WHERE id=?",(c["update_id"],)).fetchone():
+            return "Этот пересчёт уже сохранён. /inventory_pending или /inventory."
+        history=self.db.execute("SELECT created_at FROM task_history WHERE item_id=? AND actor_user_id=? AND action IN ('r14_comment','r14_progress') AND detail=? ORDER BY id DESC",(item_id,c["sender"],c["body"])).fetchall()
+        if len(history)!=1:return "Не удалось однозначно определить время исходного отчёта."
+        observed=datetime.fromisoformat(history[0][0]).replace(tzinfo=timezone.utc).isoformat()
+        status=self.capture(row,c["sender"],c["body"],c["update_id"],row["source_chat_id"],observed_at=observed,recovered=True)
+        return ("Исторический пересчёт сохранён с исходным временем; проверь карточку руководителя." if status else "Подходящего пересчёта нет.")
     def status(self,query=""):
         rows=self.db.execute("""SELECT c.*,r.observed_at,r.actor FROM physical_inventory_counts c JOIN physical_inventory_reports r ON r.id=c.report_id
           WHERE c.organization_id=? AND r.status='approved' AND NOT EXISTS (
