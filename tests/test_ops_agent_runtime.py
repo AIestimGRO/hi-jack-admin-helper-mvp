@@ -818,3 +818,75 @@ def test_jack61_retire_preliminary_rating_without_claiming_verified(env):
     with pytest.raises(ToolBlocked):
         e.tools.rating_abandon_local(dict(args,job_id=other,fingerprint=row["fingerprint"]),{"actor":OWNER})
     assert desk.get(other)[1]=="tables"
+
+
+def test_jack611_proposal_does_not_finish_before_owner_decision(env):
+    e=env
+    tid=_seed_jack61_task(e,2100,"Не принимать ящик по накладной")
+    msg(e.a,2101,"Предложи корректно закрыть вопрос с ящиком")
+    route(e)
+    step(e,action("task_snapshot",{"task_id":tid}));step(e)
+    snap=json.loads(last_step(e,2101)["result"])["data"]
+    step(e,action(kind="finish",message="Предлагаю отменить поручение. Подтверди, если согласен.",evidence=[last_step(e,2101)["id"]]))
+    assert status(e,2101)=="wait_question"
+    drain(e)
+    msg(e.a,2102,"да, подтверждаю закрытие!")
+    assert e.a.missions.row(2102) is None
+    assert status(e,2101)=="plan"
+    assert "подтверждаю закрытие" in json.loads(e.a.missions.row(2101)["context"])[-1]["owner_answer"]
+    assert e.st.get_item(tid)["status"]=="approved"
+    step(e,action("task_resolve",{"task_id":tid,"fingerprint":snap["fingerprint"],"outcome":"cancelled","reason":"Приёмка состоялась"}))
+    assert status(e,2101)=="wait_approval"
+    drain(e)
+    msg(e.a,2103,"да, подтверждаю закрытие!")
+    assert status(e,2101)=="execute"
+    assert e.a.missions.row(2103) is None
+    step(e)
+    assert e.st.get_item(tid)["status"]=="rejected"
+    assert last_step(e,2101)["state"]=="done"
+
+
+def test_jack611_existing_terminal_report_continues_without_write_approval(env):
+    e=env
+    msg(e.a,2110,"Предложи закрытие двух связанных поручений")
+    route(e)
+    # Simulate the legacy bug: a delivered report from the previous release
+    # already has terminal status despite requesting owner confirmation.
+    with e.st.conn:
+        e.a.missions.terminal(2110,"answered","Предлагаю отменить обе задачи. Подтверди закрытие.")
+    drain(e)
+    msg(e.a,2111,"да, подтверждаю закрытие!")
+    m=e.a.missions.row(2111)
+    assert m["status"]=="route" and m["active_step"] is None
+    ctx=json.loads(m["context"])[0]
+    assert ctx["previous_mission"]==2110
+    assert "обе задачи" in ctx["previous_answer"]
+    assert ctx["owner_followup"]=="да, подтверждаю закрытие!"
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals").fetchone()
+
+
+def test_jack611_unanchored_confirmation_does_not_guess_past_notification(env):
+    e=env
+    msg(e.a,2120,"Предложи решение")
+    route(e)
+    with e.st.conn:
+        e.a.missions.terminal(2120,"answered","Предлагаю закрыть поручение.")
+    drain(e)
+    with e.st.conn:e.st.queue("unrelated-notice",OWNER,"Новая служебная сводка")
+    # Use a real delivered intervening notification with a distinct ID.
+    with e.st.conn:e.st.conn.execute("UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP,sent_message_id=9999 WHERE event_key='unrelated-notice'")
+    msg(e.a,2121,"да, подтверждаю закрытие!")
+    assert e.a.missions.row(2121) is None
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals").fetchone()
+
+
+def test_jack611_close_confirmation_cannot_approve_unrelated_write(env):
+    e=env
+    msg(e.a,2130,"Создай поручение по складу")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}));drain(e)
+    msg(e.a,2131,"да, подтверждаю закрытие!")
+    assert status(e,2130)=="wait_approval"
+    assert e.a.missions.row(2131) is None
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals").fetchone()
+    assert not e.st.conn.execute("SELECT 1 FROM work_items").fetchone()
