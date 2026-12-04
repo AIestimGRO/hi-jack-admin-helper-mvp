@@ -83,6 +83,11 @@ TOOLS=(
  Tool("schedule_preview","Подготовить параметры будущего турнира по проверенному аналогу. Не создаёт турнир. Опциональные изменения задаются только явно согласованными параметрами; время по умолчанию 19:10 в будни, 19:00 в выходные","read",{"day":D,"title":T(64),"clock":T(5,True),"max_participants":I(500,True),"max_waitlist":Field("nonnegative",500,optional=True),"buy_in":Field("nonnegative",10000000,optional=True),"registerable":Field("bool",optional=True),"location":T(128,True),"rating_month":Field("date",optional=True)},"schedule_preview"),
  Tool("tournament_create","Создать турнир в production по точному подготовленному preview_step этой же миссии. Только после подтверждения владельцем, отдельного разрешения API и живого диспетчера. Проверяет ID, параметры, синхронизацию с партнёром и квитанцию брокера","write",{"preview_step":I(2**53-1)},"tournament_create"),
  Tool("task_create","Создать поручение на сотрудника или смену. Подтверждение владельца обязательно; задача остаётся в штатном процессе согласования","write",{"assignee":T(40),"summary":T(350)},"task_create"),
+ Tool("task_snapshot","Точная карточка одного поручения, история, состояние и отпечаток для согласования закрытия; включая закрытые","read",{"task_id":I()},"task_snapshot"),
+ Tool("task_resolve","Закрыть конкретное поручение как выполненное либо отменённое по явному решению владельца. Сначала task_snapshot; fingerprint из свежей карточки. Отмена не означает выполнение. Требуется отдельное подтверждение","write",{"task_id":I(),"fingerprint":T(64),"outcome":E("completed","cancelled"),"reason":T(350)},"task_resolve"),
+ Tool("knowledge_entry","Точное утверждённое правило по ключу и отпечаток текущего состояния; отсутствие правила тоже фиксируется","read",{"key":T(45)},"knowledge_entry"),
+ Tool("knowledge_save","Сохранить или изменить постоянное правило только по явной просьбе владельца, после knowledge_entry и отдельного подтверждения. Не хранить разовые события как нормативы и не менять полномочия","write",{"key":T(45),"fingerprint":T(64),"value":T(1500)},"knowledge_save"),
+ Tool("rating_publication","Текущая публикация рейтинга конкретного турнира в Mini App: агрегированные признаки расчёта, без данных игроков; не проверка правильности очков","read",{"tournament_id":I()},"rating_publication"),
  Tool("rating_start","Запустить штатный процесс расчёта завершённого турнира. Требуется подтверждение исходных данных в STAFF и независимые согласования Excel","write",{"tournament_id":I()},"rating_start"),
  Tool("rating_recheck","Запустить штатную перепроверку правил существующего расчёта. Старые согласования сбрасываются только в штатном процессе","write",{"tournament_id":I()},"rating_recheck"),
  Tool("send_chat","Отправить точный согласованный текст в разрешённый внутренний чат. Для ответа укажи ID исходного сообщения. Не отправляет в публичный канал или комментарии","write",{"chat":T(24),"text":T(1200),"reply_to":I(2**53-1,True)},"send_chat"),
@@ -364,6 +369,90 @@ class DomainTools:
             with self.db:self.db.execute("UPDATE agent_schedule_writes SET updated=?,checks=checks+1 WHERE step_id=?",(time.time(),s["id"]))
             if r["checks"]>=2:return {"state":"uncertain","data":{"tournament_id":r["tournament_id"],"operation_key":r["operation_key"],"reason":type(exc).__name__}}
             return None
+    @staticmethod
+    def state_hash(value):
+        return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,
+                                         separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    def task_record(self,task_id):
+        desk=self.domain().staff_v14
+        row=self.store.get_item(task_id)
+        if not desk.active() or not desk.eligible(row):
+            raise ToolBlocked("Поручение недоступно")
+        native=desk.task(task_id)
+        details=self.db.execute("SELECT * FROM task_details WHERE item_id=?",(task_id,)).fetchone()
+        history=self.db.execute("SELECT id,action,detail,created_at FROM task_history WHERE item_id=? ORDER BY id DESC LIMIT 10",(task_id,)).fetchall()
+        from .operational_context import is_test_source
+        state={"item":dict(row),"native":dict(native) if native else None,
+               "details":dict(details) if details else None,"history":[dict(x) for x in history]}
+        return {"task_id":task_id,"summary":row["summary"],"source_text":row["source_text"],
+                "source_chat_id":row["source_chat_id"],"source_message_id":row["source_message_id"],
+                "status":row["status"],"operational_status":desk.status(native) if native else row["status"],
+                "issue":native["issue"] if native else None,
+                "report":details["report"] if details else None,
+                "history":state["history"],"explicit_test":is_test_source(row["source_text"]),
+                "fingerprint":self.state_hash(state)}
+    def task_snapshot(self,a,s):
+        return result(self.task_record(a["task_id"]))
+    def task_resolve(self,a,s):
+        desk=self.domain().staff_v14
+        with self.db:
+            # Acquire a write lock before reading the approval-bound snapshot.
+            self.db.execute("UPDATE work_items SET status=status WHERE id=?",(a["task_id"],))
+            current=self.task_record(a["task_id"])
+            if current["fingerprint"]!=a["fingerprint"]:
+                raise ToolBlocked("Поручение изменилось после проверки; нужно новое согласование")
+            if current["explicit_test"] and a["outcome"]=="completed":
+                raise ToolBlocked("Тестовое поручение нельзя подтверждать как выполненную работу клуба")
+            old=current["status"]
+            target="done" if a["outcome"]=="completed" else "rejected"
+            if old not in ("approved","pending") or (target=="done" and old!="approved"):
+                raise ToolBlocked("Недопустимый переход состояния")
+            if not self.store.review(a["task_id"],old,target,s["actor"]):
+                raise ToolBlocked("Статус изменился; нужна сверка")
+            desk.manager._history(a["task_id"],"owner_completed" if target=="done" else "owner_cancelled",s["actor"],a["reason"])
+            self.db.execute("UPDATE r14_tasks SET revision=revision+1 WHERE item_id=?",(a["task_id"],))
+            return result({"task_id":a["task_id"],"status":target,"outcome":a["outcome"],
+                           "reason":a["reason"],"previous_status":old,
+                           "physical_completion_independently_verified":False})
+    def knowledge_record(self,key):
+        from .manager import _KEY
+        if not _KEY.fullmatch(key):raise ToolBlocked("Недопустимый ключ правила")
+        row=self.db.execute("SELECT key,value,approved_by,updated_at FROM knowledge WHERE key=?",(key,)).fetchone()
+        current=dict(row) if row else None
+        return {"key":key,"current":current,"fingerprint":self.state_hash({"key":key,"current":current})}
+    def knowledge_entry(self,a,s):
+        return result(self.knowledge_record(a["key"]))
+    def knowledge_save(self,a,s):
+        if len(a["value"].strip())<10:raise ToolBlocked("Правило слишком короткое")
+        with self.db:
+            self.db.execute("UPDATE knowledge SET value=value WHERE key=?",(a["key"],))
+            current=self.knowledge_record(a["key"])
+            if current["fingerprint"]!=a["fingerprint"]:
+                raise ToolBlocked("Правило изменилось; нужно новое согласование")
+            self.db.execute("""INSERT INTO knowledge(key,value,approved_by) VALUES(?,?,?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value,approved_by=excluded.approved_by,
+                updated_at=CURRENT_TIMESTAMP""",(a["key"],a["value"],s["actor"]))
+            return result({"key":a["key"],"saved":True,"scope":"business_knowledge_only",
+                           "permissions_changed":False})
+    def rating_publication(self,a,s):
+        tid=a["tournament_id"]
+        read=self.read_client()
+        item=read.get(f"/tournaments/{tid}/")["item"]
+        if item.get("id")!=tid:raise ToolBlocked("Mini App вернул другой турнир")
+        seen=set();calculated=0;unknown=0
+        for row in read.pages(f"/tournaments/{tid}/participants/"):
+            uid=row.get("user_id")
+            if type(uid) is not int or uid in seen:raise ToolBlocked("Некорректный список участников")
+            seen.add(uid)
+            flag=row.get("rankings_calculated")
+            if flag is True:calculated+=1
+            elif flag is not False:unknown+=1
+        return result({"source":"Mini App live read","as_of_moscow":datetime.now(MSK).isoformat(),
+                       "tournament_id":tid,"tournament_status":item.get("status"),
+                       "participant_records":len(seen),"calculated_records":calculated,
+                       "unknown_calculated_flag":unknown,
+                       "publication_evidence":"calculated_rows_present" if calculated else "no_calculated_rows_observed",
+                       "correctness_verified":False})
     def task_create(self,a,s):
         desk=self.domain().staff_v14
         if not desk.active(): raise ToolBlocked("Персонал не настроен")
