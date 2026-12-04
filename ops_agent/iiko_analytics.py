@@ -13,7 +13,7 @@ from pathlib import Path
 from .iiko import MSK
 from .iiko_history import history_start
 from .iiko_discrepancies import audit_discrepancies, candidate_pairs
-from .stock_policy import mode as stock_mode, counts as policy_counts, LABELS, catalog_config, controlled
+from .stock_policy import mode as stock_mode, counts as policy_counts, LABELS, catalog_config, controlled, observation_labels
 
 
 def number(value):
@@ -148,6 +148,7 @@ def stock_issues(catalog, stock, *, include_low=False, audit_config=None):
     products = {p["productId"]: p for p in catalog.get("products", []) if not p.get("isDeleted")}
     stores = {s["id"]: s for s in catalog.get("stores", []) if not s.get("deleted")}
     issues = []
+    labels=observation_labels(catalog.get("products",[]),audit_config)
     for row in stock.get("stock", []):
         pid, sid = row.get("productId"), row.get("storeId")
         p, s = products.get(pid), stores.get(sid)
@@ -156,7 +157,8 @@ def stock_issues(catalog, stock, *, include_low=False, audit_config=None):
             continue
         # Do not silently normalize BSH or infer sellable quantities.
         if qty < 0:
-            issues.append((sid, pid, f"{s.get('name')}: {p.get('name')} — {qty}"))
+            note="; "+labels[sid,pid] if (sid,pid) in labels else ""
+            issues.append((sid, pid, f"{s.get('name')}: {p.get('name')} — {qty}"+note))
         elif include_low and p.get("type") == "GOODS":
             minimum = minimum_for_store(p, sid)
             if minimum is not None and minimum > 0 and qty < minimum:
