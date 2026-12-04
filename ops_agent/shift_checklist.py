@@ -32,6 +32,17 @@ def parse_template(text):
     return rows
 
 
+def active_template(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rshift_template'").fetchone():return None
+    return db.execute("SELECT * FROM rshift_template WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
+
+def render_template(rows):
+    sections=[]
+    for stage,label in LABELS.items():
+        items=[body for k,body in rows if k==stage]
+        if items:sections.append(label+":\n"+"\n".join("• "+x for x in items))
+    return "\n\n".join(sections)
+
 class ShiftChecklist:
     def __init__(self,settings,store,staff,stock):
         self.s,self.store,self.staff,self.stock=settings,store,staff,stock
@@ -54,7 +65,7 @@ class ShiftChecklist:
         """)
 
     def template(self):
-        return self.db.execute("SELECT * FROM rshift_template WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
+        return active_template(self.db)
 
     def owner_command(self,text):
         cmd,_,tail=text.strip().partition(" ")
@@ -98,11 +109,7 @@ class ShiftChecklist:
         return "\n\n".join(self.status(r[0]) for r in rows)[:3700] or "На текущий день карточки нет."
 
     def show_template(self,rows):
-        result=[]
-        for stage,label in LABELS.items():
-            items=[body for s,body in rows if s==stage]
-            if items: result.append(label+":\n"+"\n".join("• "+x for x in items))
-        return "\n\n".join(result)[:3400]
+        return render_template(rows)[:3400]
 
     def status(self,shift):
         row=self.db.execute("SELECT day FROM rshift_days WHERE id=?",(shift,)).fetchone()
