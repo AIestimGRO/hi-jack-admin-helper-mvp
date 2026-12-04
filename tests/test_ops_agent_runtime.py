@@ -49,6 +49,8 @@ def env(tmp_path,monkeypatch):
         "HJOPS_JACKCLUB_STAFF_CHAT_ID":str(STAFF),"HJOPS_JACKCLUB_ARTEM_ID":"201",
         "HJOPS_JACKCLUB_SCHEDULE_APPROVERS":str(OWNER),"HJOPS_RATING_WORKER_ENABLED":"true"}
     for k,v in values.items(): monkeypatch.setenv(k,v)
+    for k in ("HJOPS_AGENT_AUTO_REASONING","HJOPS_AGENT_REVIEW_ENABLED","HJOPS_AGENT_LOCAL_WRITE_ENABLED"):
+        monkeypatch.setenv(k,"false")
     for k in ("HJOPS_IIKO_ENABLED","HJOPS_JACKSIDE_ENABLED","HJOPS_CIRCUIT_BREAKER_ENABLED","HJOPS_FOUNDATION_ENABLED"):
         monkeypatch.setenv(k,"false")
     s=Settings(owner_user_id=OWNER,operations_chat_ids=frozenset({STAFF}),strategy_chat_ids=frozenset({EXPRESS}),
@@ -659,3 +661,100 @@ def test_jack61a_plan_receives_clock(env):
     assert len(employees)==2
     assert all(x["confirmation_state"] in ("not_due","not_confirmed") for x in employees)
     assert all(x["physical_absence_verified"] is False for x in employees)
+
+
+def _seed_jack61_task(e,uid=1901,source="Не принимать повреждённый ящик"):
+    db=e.st.conn
+    db.execute("""INSERT INTO work_items(update_id,source_chat_id,source_message_id,
+       source_type,source_text,summary,category,priority,status)
+       VALUES(?,?,?,?,?,?,?,?,?)""",(uid,STAFF,uid,"operations",source,source,"operations","normal","approved"))
+    tid=db.execute("SELECT id FROM work_items WHERE update_id=?",(uid,)).fetchone()[0]
+    db.execute("INSERT INTO r14_tasks(item_id,user_id,issue) VALUES(?,?,?)",(tid,201,"Уже принят"))
+    db.commit()
+    return tid
+
+
+def test_jack61_local_resolution_requires_approval_and_preserves_cancellation(env,monkeypatch):
+    e=env
+    monkeypatch.setenv("HJOPS_AGENT_WRITE_ENABLED","false")
+    monkeypatch.setenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED","true")
+    tid=_seed_jack61_task(e)
+    msg(e.a,1902,"Отмени поручение по приёмке, вопрос уже решён")
+    route(e)
+    step(e,action("task_snapshot",{"task_id":tid}));step(e)
+    snapshot=json.loads(last_step(e,1902)["result"])["data"]
+    args={"task_id":tid,"fingerprint":snapshot["fingerprint"],"outcome":"cancelled","reason":"Вопрос закрыт руководителем"}
+    step(e,action("task_resolve",args));drain(e)
+    assert status(e,1902)=="wait_approval"
+    assert e.st.get_item(tid)["status"]=="approved"
+    click(e,1903,1902,"run",actor=999)
+    assert status(e,1902)=="wait_approval"
+    click(e,1904,1902,"run");step(e)
+    r=last_step(e,1902)
+    assert r["state"]=="done"
+    assert e.st.get_item(tid)["status"]=="rejected"
+    assert json.loads(r["result"])["data"]["outcome"]=="cancelled"
+    assert e.st.conn.execute("SELECT action FROM task_history WHERE item_id=? ORDER BY id DESC",(tid,)).fetchone()[0]=="owner_cancelled"
+    assert e.tools.tasks({}, {})["data"]["items"]==[]
+    with pytest.raises(ToolBlocked):
+        e.tools.invoke("send_chat",{"chat":str(STAFF),"text":"Не разрешено"},{"actor":OWNER})
+
+
+def test_jack61_stale_task_snapshot_and_test_completion_blocked(env):
+    e=env;tid=_seed_jack61_task(e)
+    args={"task_id":tid,"fingerprint":e.tools.task_snapshot({"task_id":tid},{})["data"]["fingerprint"],
+          "outcome":"completed","reason":"Владелец подтвердил выполнение"}
+    with e.st.conn:
+        e.st.conn.execute("UPDATE r14_tasks SET issue='Новое возражение' WHERE item_id=?",(tid,))
+    with pytest.raises(ToolBlocked):e.tools.task_resolve(args,{"actor":OWNER})
+    assert e.st.get_item(tid)["status"]=="approved"
+    test_id=_seed_jack61_task(e,1905,"/test@Example_bot Доставить воду")
+    args.update(task_id=test_id,fingerprint=e.tools.task_snapshot({"task_id":test_id},{})["data"]["fingerprint"])
+    with pytest.raises(ToolBlocked):e.tools.task_resolve(args,{"actor":OWNER})
+    assert e.st.get_item(test_id)["status"]=="approved"
+
+
+def test_jack61_knowledge_uses_existing_store_and_stale_guard(env):
+    e=env
+    key="razovoe_poruchenie"
+    rec=e.tools.knowledge_entry({"key":key},{})["data"]
+    args={"key":key,"fingerprint":rec["fingerprint"],"value":"Разовое поручение не устанавливает норматив."}
+    assert e.tools.knowledge_save(args,{"actor":OWNER})["data"]["saved"]
+    assert e.tools.knowledge({"query":"норматив"},{})["data"]["items"][0]["value"]==args["value"]
+    with pytest.raises(ToolBlocked):
+        e.tools.knowledge_save(dict(args,value="Новая неподтверждённая версия"),{"actor":OWNER})
+    assert e.tools.knowledge_entry({"key":key},{})["data"]["current"]["value"]==args["value"]
+
+
+def test_jack61_rating_publication_read_only(env,monkeypatch):
+    e=env
+    mock=Mock()
+    mock.get.return_value={"item":{"id":122,"status":"finished"}}
+    mock.pages.return_value=iter([{"user_id":1,"rankings_calculated":True},{"user_id":2,"rankings_calculated":False}])
+    monkeypatch.setattr(e.tools,"read_client",lambda:mock)
+    d=e.tools.rating_publication({"tournament_id":122},{})["data"]
+    assert d["calculated_records"]==1 and d["participant_records"]==2
+    assert d["publication_evidence"]=="calculated_rows_present"
+    assert d["correctness_verified"] is False
+    assert not mock.post.called
+    assert "user_id" not in json.dumps(d)
+
+
+def test_jack61_auto_reasoning_and_independent_review(env,monkeypatch):
+    e=env
+    monkeypatch.setenv("HJOPS_AGENT_AUTO_REASONING","true")
+    monkeypatch.setenv("HJOPS_AGENT_REVIEW_ENABLED","true")
+    msg(e.a,1910,"Что с подтверждением смены?")
+    route(e,"deep")
+    assert status(e,1910)=="plan"
+    step(e,action("staff"));step(e)
+    sid=last_step(e,1910)["id"]
+    e.model.answers.extend([
+        action(kind="finish",message="Оба сотрудника отсутствуют.",evidence=[sid]),
+        {"verdict":"revise","message":"Физическое отсутствие сотрудников не подтверждено.","evidence":[sid]}
+    ])
+    step(e)
+    assert status(e,1910)=="answered"
+    assert "Физическое отсутствие сотрудников не подтверждено" in e.a.missions.row(1910)["final"]
+    assert e.st.conn.execute("SELECT COUNT(*) FROM agent_calls WHERE mission_id=1910 AND phase='review'").fetchone()[0]==1
+    assert not e.model.answers
