@@ -131,9 +131,58 @@ def bind_rows(rows,catalog,stock,org,config,stock_at,observed_at):
             "identity":"exact" if exact else "prefix_candidate","anchor":anchor})
     return resolved
 
-def resolve_count(text,catalog,stock,org,config,stock_at,observed_at):
+def extracted_count(text,extraction):
+    """Validate an extraction proposal against literal, non-overlapping source
+    spans. No generated SKU IDs, invented values, partial reports or approval.
+    This checks evidence coverage, not the semantic correctness of a model."""
+    from collections import Counter
+    if not isinstance(extraction,dict) or extraction.get("complete") is not True:
+        raise ValueError("Не все количества однозначны; нужен уточнённый пересчёт.")
+    rows=extraction.get("rows")
+    if not isinstance(rows,list) or not 1<=len(rows)<=MAX_ROWS:
+        raise ValueError("Не удалось получить полный пересчёт.")
+    pos=0;out=[]
+    separator=r"[\s.,;:—–|]*"
+    numeric=re.compile(r"(?<!\d)-?\d+(?:[.,]\d+)?")
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!={"name","actual","system","sold","source"}:
+            raise ValueError("Некорректная структура разбора.")
+        name,source=row["name"],row["source"]
+        if not isinstance(name,str) or not 1<=len(name)<=100 or not isinstance(source,str) or not source or name not in source:
+            raise ValueError("Название не подтверждено исходным текстом.")
+        start=text.find(source,pos)
+        if start<0 or not re.fullmatch(separator,text[pos:start]):
+            raise ValueError("Не все части исходного отчёта учтены.")
+        pos=start+len(source)
+        values={}
+        for key in ("actual","system","sold"):
+            value=row[key]
+            if not isinstance(value,str) or not re.fullmatch(("-?" if key=="system" else "")+Q,value):
+                raise ValueError("Количество отсутствует или некорректно.")
+            values[key]=str(Decimal(value.replace(",",".")))
+        numbers=Counter(Decimal(x.replace(",",".")) for x in numeric.findall(source.replace(name,"",1)))
+        if numbers!=Counter(Decimal(v) for v in values.values()):
+            raise ValueError("Числа модели не совпали с исходными данными.")
+        out.append({"name":name,**values,"extraction":"model_proposal","source_evidence":source})
+    if not re.fullmatch(separator,text[pos:]) or len({norm(r["name"]) for r in out})!=len(out):
+        raise ValueError("Часть отчёта не учтена или позиции повторяются.")
+    return out
+
+def parse_with_fallback(text,extractor=None):
+    try:return parse_count(text)
+    except ValueError:
+        if not callable(extractor) or not isinstance(text,str) or not 1<=len(text)<=4000:raise
+        from .api_budget import BudgetExceeded,denial_text
+        try:return extracted_count(text,extractor(text))
+        except BudgetExceeded as exc:
+            raise ValueError(denial_text(exc.reason)+" Исходный пересчёт сохранён; можно восстановить его позже.") from None
+        except ValueError:raise
+        except Exception:
+            raise ValueError("Смысловой разбор недоступен. Исходный отчёт сохранён.") from None
+
+def resolve_count(text,catalog,stock,org,config,stock_at,observed_at,*,parsed=None,extractor=None):
     """Keep the original numeric evidence even when a SKU cannot be bound."""
-    rows=parse_count(text)
+    rows=parse_with_fallback(text,extractor) if parsed is None else parsed
     resolved=[]
     seen=set()
     for r in rows:
@@ -156,7 +205,8 @@ def render_rows(rows):
         (" (связь БШ требует отдельного подтверждения)" if r.get("candidate_alias_ids") else "")+
         (f"; SKU {r['product_id']}; ед. ID {r['unit_id']}" if r.get("product_id") else "")+
         ("; подбор по началу названия — проверь точную карточку" if r.get("identity")=="prefix_candidate" else "")+
-        ("; "+r["binding_error"] if r.get("binding_error") else "")
+        ("; "+r["binding_error"] if r.get("binding_error") else "")+
+        ("; смысловой разбор, проверь соответствие исходному тексту «"+r["source_evidence"]+"»" if r.get("extraction")=="model_proposal" else "")
         for r in rows)
 
 def project(row,catalog,stock,org,config,stock_at):
@@ -182,6 +232,7 @@ class InventoryLedger:
     def __init__(self,settings,store,iiko):
         self.s,self.store,self.iiko=settings,store,iiko
         self.db=store.conn
+        self.extractor=None
         schema(self.db)
 
     def inputs(self):
@@ -202,9 +253,9 @@ class InventoryLedger:
         observed=observed_at or datetime.now(timezone.utc).isoformat()
         cat_at=at=None;parsed=[];reason=""
         try:
-            parsed=parse_count(text)
+            parsed=parse_with_fallback(text,self.extractor)
             catalog,stock,cat_at,at,config=self.inputs()
-            parsed,reason=resolve_count(text,catalog,stock,self.iiko.org,config,at,observed)
+            parsed,reason=resolve_count(text,catalog,stock,self.iiko.org,config,at,observed,parsed=parsed)
             status="unresolved" if reason else "pending"
         except (ValueError,KeyError,TypeError,OSError) as exc:
             status="unresolved";reason=str(exc)[:240] if isinstance(exc,ValueError) else "нет подтверждённых исходных данных"
@@ -287,7 +338,7 @@ class InventoryLedger:
             # Reprocess the archived source, never fabricate a new count.
             try:
                 catalog,stock,cat_at,at,config=self.inputs()
-                parsed,reason=resolve_count(existing["raw_text"],catalog,stock,self.iiko.org,config,at,existing["observed_at"])
+                parsed,reason=resolve_count(existing["raw_text"],catalog,stock,self.iiko.org,config,at,existing["observed_at"],extractor=self.extractor)
             except (ValueError,TypeError,KeyError,OSError) as exc:
                 return "Повторный разбор не завершён: "+(str(exc)[:240] if isinstance(exc,ValueError) else "нет подтверждённого источника")
             preview=render_rows(parsed)
