@@ -18,12 +18,14 @@ READS=(
     (r"(?:покажи|проверь|выведи) (?:статус|состояние) (?:агента|джека|системы|сервисов|служб)", "health", {}),
     (r"(?:покажи|выведи) остатки(?: на складе)?", "iiko_summary", {"kind":"stock"}),
     (r"(?:покажи|выведи) закупочные цены", "iiko_summary", {"kind":"prices"}),
+    (r"(?:покажи|выведи) (?:финансы|финансовый отч[её]т)", "iiko_summary", {"kind":"finance"}),
+    (r"(?:покажи|сформируй|выведи) (?:ежедневный отч[её]т iiko|отч[её]т iiko за сегодня)", "iiko_summary", {"kind":"daily"}),
     (r"(?:покажи|выведи) (?:операции|задачи) рейтинга", "rating_jobs", {}),
 )
 
 # These existing native routes do not need a model. Do not route "покажи
 # рейтинг за вчера" to a calculation, since that might initiate a job.
-NATIVE_READS=frozenset({"/jc_tournaments","/jc_players","/jc_rating_month","/team_list","/checklist_status","/jackside_purchases","/capabilities"})
+NATIVE_READS=frozenset({"/jc_tournaments","/jc_players","/jc_rating_month","/team_list","/checklist_status","/jackside_purchases"})
 
 def enabled():
     return os.getenv("HJOPS_AGENT_DETERMINISTIC_ENABLED")=="true"
@@ -68,7 +70,7 @@ def resolve_workflow(text,now=None):
     if m:return {"version":VERSION,"kind":"read","tool":"rating_publication","args":{"tournament_id":int(m[1])}}
     m=re.fullmatch(r"(отмени|отметь выполненной)\s+(?:задачу|поручение)\s*#?([1-9]\d{0,8})\s*[:—]\s*(.{1,350})",x,re.I)
     if m:return {"version":VERSION,"kind":"resolve_task","task_id":int(m[2]),"outcome":"cancelled" if m[1].casefold()=="отмени" else "completed","reason":m[3]}
-    m=re.fullmatch(r"(создай|добавь|подготовь)\s+(?:новый\s+)?(?:турнир\s+)?(.+)",x,re.I)
+    m=re.fullmatch(r"(создай|добавь|подготовь)\s+(?:пожалуйста[,\s]+)?(?:новый\s+)?(?:турнир\s+)?(.+)",x,re.I)
     if not m:return None
     verb,tail=m.groups()
     patterns=(
@@ -77,6 +79,8 @@ def resolve_workflow(text,now=None):
     )
     for pattern in patterns:
         p=re.fullmatch(pattern,tail,re.I)
+        if not p and tail.endswith("!"):
+            p=re.fullmatch(pattern,tail[:-1],re.I)
         if not p:continue
         title=p["title"].strip().strip('«»"').strip()
         # Multiple instructions, dates, and proposed overrides need the
