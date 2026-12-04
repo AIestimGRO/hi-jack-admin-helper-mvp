@@ -94,12 +94,26 @@ def bind_rows(rows,catalog,stock,org,config,stock_at,observed_at):
     pairs=config.get("approved_pairs",{})
     suggested=candidate_pairs(catalog.get("products",[]),standalone_ids=config.get("standalone_ids",[]))
     mains={k:p for k,p in products.items() if controlled(p,config) and k not in pairs and _parallel_name(p.get("name")) is None and p.get("amountUnitId")}
+    names=config.get("inventory_name_aliases",{})
+    if not isinstance(names,dict) or any(
+        not isinstance(k,str) or not k or k!=norm(k) or len(k)>100
+        or not isinstance(v,str) or not v for k,v in names.items()
+    ):
+        raise ValueError("Некорректный справочник утверждённых названий пересчёта.")
     seen=set();resolved=[]
     for row in rows:
         wanted=norm(row["name"])
         exact=[k for k,p in mains.items() if k==row["name"] or norm(p.get("name"))==wanted]
-        # A unique prefix is a proposal, never silently accepted identity.
-        ids=exact or [k for k,p in mains.items() if norm(p.get("name")).startswith(wanted+" ")]
+        approved=names.get(wanted)
+        if approved is not None:
+            # Operator-approved wording only; never override a conflicting
+            # active product or use an inactive, excluded or parallel card.
+            if approved not in mains or (exact and exact!=[approved]):
+                raise ValueError("Утверждённое название конфликтует с каталогом: «"+row["name"]+"».")
+            ids=[approved]
+        else:
+            # A unique prefix is a proposal, never silently accepted identity.
+            ids=exact or [k for k,p in mains.items() if norm(p.get("name")).startswith(wanted+" ")]
         if len(ids)!=1:raise ValueError("Неоднозначная позиция «"+row["name"]+"». Укажи точный ID из /stock_catalog.")
         pid=ids[0];p=mains[pid]
         aliases=sorted(k for k,v in pairs.items() if v==pid and controlled(products.get(k),config))
@@ -128,7 +142,7 @@ def bind_rows(rows,catalog,stock,org,config,stock_at,observed_at):
             "unit_id":p["amountUnitId"],"confirmed_alias_ids":aliases,"candidate_alias_ids":candidate_aliases,
             "alias_names":[products[k].get("name",k) for k in sorted(known)],
             "system_minus_sold":str(expected),"difference":str(Decimal(row["actual"])-expected),
-            "identity":"exact" if exact else "prefix_candidate","anchor":anchor})
+            "identity":"exact" if exact else ("approved_name" if approved else "prefix_candidate"),"anchor":anchor})
     return resolved
 
 def extracted_count(text,extraction):
@@ -205,6 +219,7 @@ def render_rows(rows):
         (" (связь БШ требует отдельного подтверждения)" if r.get("candidate_alias_ids") else "")+
         (f"; SKU {r['product_id']}; ед. ID {r['unit_id']}" if r.get("product_id") else "")+
         ("; подбор по началу названия — проверь точную карточку" if r.get("identity")=="prefix_candidate" else "")+
+        ("; утверждённое название: «"+r["name"]+"»" if r.get("identity")=="approved_name" else "")+
         ("; "+r["binding_error"] if r.get("binding_error") else "")+
         ("; смысловой разбор, проверь соответствие исходному тексту «"+r["source_evidence"]+"»" if r.get("extraction")=="model_proposal" else "")
         for r in rows)
