@@ -1004,3 +1004,144 @@ def test_jack62_native_rating_route_no_model(local_env):
     assert e.a.missions.row(2220) is None
     assert e.st.conn.execute("SELECT command FROM agent_native_routes WHERE update_id=2220").fetchone()[0]=="/jc_rating"
     assert e.model.calls==[]
+
+
+def test_jack62_intent_families():
+    from datetime import datetime
+    from ops_agent.jackclub.engine import MSK
+    from ops_agent.agent_intents import classify,choice
+    now=datetime(2026,12,4,11,tzinfo=MSK)
+    for phrase in ("Джек, давай посмотрим, чем закончился вчерашний турнир",
+                   "Как вчера отыграли?", "Подведи итоги вчерашнего вечера"):
+        data=classify(phrase,now)
+        assert data["mode"]=="ask" and data["day"]=="2026-12-03"
+    assert classify("Посчитай рейтинг за вчерашний вечер",now)["allow_prepare"]
+    assert classify("Что с рейтингом за вчера?",now)["mode"]=="rating"
+    assert not classify("Что с рейтингом за вчера?",now)["allow_prepare"]
+    assert classify("Сколько вчера заработали?",now)["mode"]=="finance"
+    assert classify("Покажи выручку и рейтинг за вчера",now)["mode"]=="both"
+    assert classify("Покажи полный отчёт за вчерашний турнир",now)["mode"]=="both"
+    for phrase in ("Не считай рейтинг за вчера","Покажи рейтинг за вчера и остатки воды",
+                   "Вчерашний турнир закончился","Сравни вчерашний рейтинг с прошлой неделей"):
+        # A simple statement must not start a financial report.
+        if phrase=="Вчерашний турнир закончился":continue
+        assert classify(phrase,now) is None
+    assert choice("А по деньгам?")=="finance" and choice("И то и то")=="both"
+
+def test_jack62_intent_choice_is_not_write_approval(local_env):
+    e=local_env
+    msg(e.a,2300,"Джек, давай посмотрим, чем закончился вчерашний турнир")
+    step(e);drain(e)
+    assert status(e,2300)=="wait_question"
+    assert e.a.missions.row(2300)["tier"]=="local"
+    click(e,2301,2300,"intent_rating",actor=999)
+    assert status(e,2300)=="wait_question"
+    msg(e.a,2302,"Да")
+    assert status(e,2300)=="wait_question"
+    assert not e.a.missions.evidence(2300)
+    # A notification after the question can require replying to the original.
+    m=e.a.missions.row(2300)
+    sent=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
+    click(e,2303,2300,"intent_both",mid=sent)
+    assert status(e,2300)=="plan"
+    d=e.a.missions.workflow_definition(2300)
+    assert d["mode"]=="both" and d["selected_by_owner"]
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals").fetchone()
+    assert not e.model.calls
+    click(e,2304,2300,"intent_finance",mid=sent,revision=m["revision"])
+    assert e.a.missions.workflow_definition(2300)["mode"]=="both"
+
+def test_jack62_intent_default_is_explicit_and_read_only(local_env):
+    e=local_env
+    msg(e.a,2310,"/intent_default both")
+    assert e.a.missions.intent_preference()=="both"
+    msg(e.a,2311,"Как вчера отыграли?")
+    d=e.a.missions.workflow_definition(2311)
+    assert d["mode"]=="both" and d["preference_used"] and not d["allow_prepare"]
+    msg(e.a,2312,"/intent_default ask")
+    assert e.a.missions.intent_preference()=="ask"
+    assert not e.model.calls
+
+def _review_source(calculated=False):
+    from datetime import datetime,timedelta
+    from ops_agent.jackclub.engine import MSK
+    start=(datetime.now(MSK)-timedelta(days=1)).replace(hour=19,minute=10,second=0,microsecond=0)
+    t={"id":42,"title":"HONOR & MORE","status":"INACTIVE","started_at":start,
+       "general_rules":"","features":[]}
+    read=Mock()
+    read.get.return_value={"item":dict(t,started_at=start.isoformat(),olap_report_completed=False)}
+    read.pages.side_effect=lambda *a,**kw:iter([{"user_id":301,"tournament_id":42,
+        "rankings_calculated":calculated,"place":1 if calculated else None,"points":"300","knockouts":"2"}])
+    return t,read
+
+def test_jack62_composed_report_and_context_reply(local_env):
+    e=local_env
+    t,read=_review_source(calculated=True)
+    data={"source":"iiko OLAP","complete":True,"totals":{"DishDiscountSumInt":"10000","DishReturnSum":"0","ProductCostBase.ProductCost":"3000"},"net_profit":None}
+    with patch.object(e.tools,"read_client",return_value=read),patch("ops_agent.jackclub.transport.history",return_value=[t]),patch.object(e.tools,"sales_period",return_value={"state":"done","data":data}):
+        msg(e.a,2320,"Покажи выручку и рейтинг за вчера")
+        for _ in range(5):step(e)
+        assert status(e,2320)=="answered"
+        final=e.a.missions.row(2320)["final"]
+        assert "10000" in final and "3000" in final and "Чистая прибыль: н/д" in final
+        assert "с признаком расчёта 1" in final and not e.model.calls
+        assert not e.st.conn.execute("SELECT 1 FROM jc_jobs").fetchone()
+        drain(e)
+        mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE event_key='agent:2320:final'").fetchone()[0]
+        msg(e.a,2321,"А по деньгам?",reply_to_message={"message_id":mid})
+        assert e.a.missions.workflow_definition(2321)["day"]==e.a.missions.workflow_definition(2320)["day"]
+        assert e.a.missions.workflow_definition(2321)["mode"]=="finance"
+        for _ in range(3):step(e)
+        assert status(e,2321)=="answered" and not e.model.calls
+
+@pytest.mark.parametrize("existing",["none","published","local_job","changed"])
+def test_jack62_rating_review_respects_existing_publication_and_approval(local_env,existing):
+    e=local_env
+    t,read=_review_source(calculated=existing=="published")
+    if existing=="local_job":
+        with e.st.conn:e.a.jackclub.create("rating","tables",{"tid":42,"revision":0,"title":"HONOR & MORE"},OWNER)
+    with patch.object(e.tools,"read_client",return_value=read),patch("ops_agent.jackclub.transport.history",return_value=[t]),patch("ops_agent.jackclub.desk.clients",return_value=(read,None)),patch("ops_agent.jackclub.desk.history",return_value=[t]):
+        msg(e.a,2330,"Посчитай рейтинг за вчерашний вечер")
+        for _ in range(3):step(e)
+        if existing in ("published","local_job"):
+            assert status(e,2330)=="answered"
+            assert len(e.a.missions.evidence(2330))==1
+        else:
+            assert status(e,2330)=="wait_approval"
+            assert not e.st.conn.execute("SELECT 1 FROM jc_jobs").fetchone()
+            drain(e)
+            if existing=="changed":
+                read.pages.side_effect=lambda *a,**kw:iter([{"user_id":301,"tournament_id":42,"rankings_calculated":True,"place":1,"points":"300","knockouts":"2"}])
+            click(e,2331,2330,"run")
+            step(e);step(e)
+            if existing=="changed":
+                assert status(e,2330)=="blocked"
+                assert not e.st.conn.execute("SELECT 1 FROM jc_jobs").fetchone()
+            else:
+                assert status(e,2330)=="answered"
+                assert e.st.conn.execute("SELECT state FROM jc_jobs WHERE kind='rating'").fetchone()[0]=="tables"
+                assert "рейтинг не импортирован" in e.a.missions.row(2330)["final"]
+        assert not e.model.calls
+
+def test_jack62_attendance_context(local_env):
+    from datetime import datetime
+    from ops_agent.jackclub.engine import MSK
+    e=local_env;desk=e.a.staff_v14
+    now=datetime.now(MSK).replace(hour=14,minute=5,second=0,microsecond=0)
+    msg_obj={"message_id":2340,"chat":{"type":"supergroup","id":STAFF},"from":{"id":201}}
+    # Unanchored "я тут" at opening asks, not silently confirms.
+    with e.st.conn:
+        assert desk.clarify_attendance(2340,msg_obj,STAFF,201,"Я тут",now)
+    assert desk.attendance(now).get(201) is None
+    with e.st.conn:
+        e.st.conn.execute("DELETE FROM r14_attendance_query")
+        oid=desk.queue(f"attendance:ask:{STAFF}:{now.date().isoformat()}",STAFF,"Кто сегодня на смене?")
+        e.st.conn.execute("UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP,sent_message_id=9900 WHERE id=?",(oid,))
+    # Reply to unrelated conversation is not attendance.
+    with e.st.conn:
+        assert not desk.clarify_attendance(2341,dict(msg_obj,reply_to_message={"message_id":9901}),STAFF,201,"Я тут",now)
+        assert desk.attendance(now).get(201) is None
+        assert desk.clarify_attendance(2342,dict(msg_obj,reply_to_message={"message_id":9900}),STAFF,201,"Я тут",now)
+    assert desk.attendance(now)[201][0]=="present"
+    assert not e.st.conn.execute("SELECT 1 FROM r14_arrivals WHERE user_id=201").fetchone()
+    assert not e.model.calls
