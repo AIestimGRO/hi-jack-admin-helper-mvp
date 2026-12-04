@@ -28,6 +28,9 @@ LOCAL_WRITES=frozenset({"task_resolve","task_resolve_group","knowledge_save","ra
 def write_allowed(name):
     return writes_enabled() or (enabled() and name in LOCAL_WRITES and
                                  os.getenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED")=="true") or (
+                                 enabled() and name=="rating_prepare"
+                                 and os.getenv("HJOPS_AGENT_DETERMINISTIC_ENABLED")=="true"
+                                 and os.getenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED")=="true") or (
                                  enabled() and name=="tournament_create"
                                  and os.getenv("HJOPS_AGENT_SCHEDULE_WRITE_ENABLED")=="true"
                                  and os.getenv("HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED")=="true")
