@@ -50,7 +50,7 @@ class IikoDesk:
         if self.store.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='r22_policy'").fetchone():
             for kind,key,value in self.store.conn.execute("SELECT kind,selector,mode FROM r22_policy WHERE organization_id=?", (self.org,)):
                 maps[kind][key]=value
-        return {**config,"stock_policy":maps}
+        return {**config,"stock_policy":maps,"physical_counts":self.inventory.latest_counts()}
 
     def daily_report(self, db, today, config):
         _,fields=report_profiles.current(self.store.conn)
