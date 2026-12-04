@@ -584,6 +584,14 @@ class OperationsAgent:
                 if capture(self,update_id,message,text): return
                 from .agent_media import text_apply
                 if text_apply(self.missions,self.media_v1,update_id,text,message): return
+                from . import agent_workflows
+                if agent_workflows.enabled() and re.fullmatch(r"/intent_default(?:\s+(?:ask|rating|finance|both))?",text.strip()):
+                    parts=text.strip().split()
+                    with self.store.conn:
+                        if self.store.record_update(update_id):
+                            mode=self.missions.intent_preference(parts[1] if len(parts)==2 else None)
+                            self.store.queue(f"agent-intent-default:{update_id}",sender_id,"Неоднозначные итоги вчерашнего турнира: "+mode+". /intent_default ask|rating|finance|both. Настройка не разрешает запись или импорт рейтинга.")
+                    return
                 if text.strip() in ("/workflow_stats","Статистика автоматизации","статистика автоматизации"):
                     with self.store.conn:
                         if self.store.record_update(update_id):
