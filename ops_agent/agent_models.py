@@ -61,8 +61,11 @@ def catalog():
             if not d.is_finite() or d<0: raise ValueError("Invalid verified rate")
         out[tier]=Profile(tier,m,e,n,rate)
     limit()
+    # Zero is a valid explicit ceiling: ordinary calls must stop while local
+    # automation remains available. The reservation ledger enforces the caps
+    # (including the owner's monthly and mission limits) before provider calls.
     for key in ("HJOPS_API_DAILY_USD","HJOPS_API_MONTHLY_USD"):
-        if api_budget.micro(os.environ[key])<=0: raise ValueError("Positive API limit required")
+        api_budget.micro(os.environ[key])
     return out
 
 def limit():
