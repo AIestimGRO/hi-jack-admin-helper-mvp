@@ -114,6 +114,7 @@ def text_data(tool,data):
         return "Локальное состояние сервисов:\n"+"\n".join(lines)+"\nОчереди: "+str(data.get("queues",{}))[:1600]+"\nДоступность внешних систем этим не проверена."
     if tool=="rating_jobs":
         return "Локальные операции рейтинга:\n"+("\n".join(f"#{r['job_id']} — турнир {r.get('tid','?')}, {r['state']}, {r.get('title','')}" for r in data) or "Нет операций.")+"\nНе является проверкой публикации."
+    if tool=="inventory_observations":return data["text"]
     if tool=="iiko_summary" and isinstance(data,dict):
         import json
         return "\n".join(f"{k}: {v if isinstance(v,str) else json.dumps(v,ensure_ascii=False)}" for k,v in data.items())[:3100]
