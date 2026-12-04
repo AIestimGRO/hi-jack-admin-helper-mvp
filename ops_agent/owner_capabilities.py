@@ -16,7 +16,7 @@ class Capability:
     note: str = ""
 
 CAPABILITIES = (
-    Capability("Турниры и рейтинг", ("/jc_schedule", "/jc_source", "/jc_tournaments", "/jc_players", "/jc_player", "/jc_jobs", "/jc_rating", "/jc_rating_period", "/jc_rating_month", "/jc_excel", "/jc_repost", "/jc_recheck", "/jc_rules", "/jc_adjust"), "Создание: подготовка и согласование; рабочая запись расписания пока недоступна."),
+    Capability("Турниры и рейтинг", ("/jc_schedule", "/jc_source", "/jc_tournaments", "/jc_players", "/jc_player", "/jc_jobs", "/jc_rating", "/jc_rating_period", "/jc_rating_month", "/jc_excel", "/jc_repost", "/jc_recheck", "/jc_rules", "/jc_adjust"), "Создание через личку владельца: точная дата и название, отдельная карточка подтверждения и проверка квитанции. Production-запись доступна только при включённом выделенном разрешении и готовом диспетчере."),
     Capability("Задачи и сотрудники", ("/r14_tasks", "/tasks", "/board", "/task_proposals", "/newtask", "/assign", "/due", "/history", "/approve", "/reject", "/done", "/ask", "/team_list", "/team_setup", "/team_add", "/onshift", "/repeat", "/repeats", "/repeat_stop", "/mytasks")),
     Capability("Смены и склад", ("/checklist_template", "/checklist_set", "/checklist_confirm", "/checklist_cancel", "/checklist_status", "/checklist_reopen", "/stock_policy", "/stock_catalog", "/stock_mode", "/stock_confirm", "/stock_cancel", "/tournament_day", "/tournament_days", "/perish_status")),
     Capability("iiko", ("/iiko", "/iiko_stock", "/iiko_stock_raw", "/iiko_prices", "/iiko_finance", "/report_profile", "/report_profile_set", "/report_profile_reset", "/report_profile_undo"), "Чтение; изменение параметров отчёта, но не проведение закупок или оплат."),
