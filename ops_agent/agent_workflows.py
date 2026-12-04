@@ -36,7 +36,8 @@ def clean(text):
 def native_command(text):
     from .owner_capabilities import resolve
     x=clean(text)
-    if re.fullmatch(r"(?:посчитай|рассчитай) рейтинг за вчера",x,re.I):return "/jc_rating"
+    # Yesterday requests go through the contextual review workflow first,
+    # with a pinned date and publication precheck.
     m=re.fullmatch(r"(?:посчитай|рассчитай) рейтинг турнира\s*#?([1-9]\d{0,8})",x,re.I)
     if m:return "/jc_rating "+m[1]
     m=re.fullmatch(r"(?:перепроверь|пересчитай) рейтинг турнира\s*#?([1-9]\d{0,8})",x,re.I)
@@ -61,6 +62,9 @@ def parse_day(raw,today):
 def resolve_workflow(text,now=None):
     if not isinstance(text,str) or not text.strip() or len(text)>800 or "\n" in text:return None
     x=clean(text)
+    from .agent_intents import classify
+    intent=classify(x,now)
+    if intent:return {"version":VERSION,"kind":"review",**intent}
     for pattern,tool,args in READS:
         if re.fullmatch(pattern,x,re.I):
             return {"version":VERSION,"kind":"read","tool":tool,"args":dict(args)}
