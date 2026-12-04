@@ -77,7 +77,19 @@ class DeveloperDesk:
         if explicit_control: cmd,tail=explicit_control,""
         natural=bool(NATURAL.search(text.strip()))
         if cmd not in COMMANDS and not natural: return None
-        if not enabled(): return "Разработка из Telegram ещё не включена."
+        if not enabled():
+            if cmd=="/dev_status":
+                state=control(self.root)
+                return "Разработка и обновления через Telegram отключены. Технические задачи — в ChatGPT. Старый контур: "+str(state["action"])+". /health — рабочие сервисы."
+            if cmd=="/dev_stop":
+                if tail: return "Используй /dev_stop без параметров."
+                current=control(self.root)
+                if current["epoch"]<0: return "Флаг старого контура повреждён; передай в ChatGPT."
+                if current["action"]!="stop":
+                    try: atomic(self.root/"control"/"state.json",{"epoch":current["epoch"]+1,"action":"stop","update":update},mode=0o640)
+                    except (OSError,ValueError): return "Не удалось записать аварийный флаг старого контура; передай в ChatGPT."
+                return "Старый контур разработки заблокирован. Это не остановка рабочих сервисов JACK или GitHub Runner."
+            return "Разработка через Telegram отключена. Передай техническую задачу в ChatGPT. /dev_status · /health"
         if cmd in CONTROL_COMMANDS: return self.emergency(cmd,tail,update)
         current=control(self.root)
         if not active_epoch(self.root,current["epoch"]) and cmd not in {"/dev_status","/dev_model"}:
