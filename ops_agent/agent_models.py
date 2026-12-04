@@ -23,7 +23,7 @@ def enabled():
 def writes_enabled():
     return enabled() and os.getenv("HJOPS_AGENT_WRITE_ENABLED")=="true"
 
-LOCAL_WRITES=frozenset({"task_resolve","task_resolve_group","knowledge_save"})
+LOCAL_WRITES=frozenset({"task_resolve","task_resolve_group","knowledge_save","rating_abandon_local"})
 
 def write_allowed(name):
     return writes_enabled() or (enabled() and name in LOCAL_WRITES and
