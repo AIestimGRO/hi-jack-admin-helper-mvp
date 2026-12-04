@@ -447,7 +447,9 @@ class MissionDesk:
             cid=self.db.execute("INSERT INTO agent_calls(mission_id,phase,tier,model,effort,estimate,state,created) VALUES(?,?,?,?,?,?,'running',?)",(m["id"],phase,profile.tier,profile.model,profile.effort,estimate,time.time())).lastrowid
             self.db.execute("UPDATE agent_missions SET calls=calls+1,status='thinking',updated=? WHERE id=?",(time.time(),m["id"]))
         try:
-            with api_budget.mission_scope(f"jack6:{m['actor']}:{m['id']}",m["budget"]):
+            # Missions are admitted only from authenticated private owner
+            # requests; run_one rechecks the owner and current configuration.
+            with api_budget.request_scope(owner_private=m["actor"]==self.s.owner_user_id), api_budget.mission_scope(f"jack6:{m['actor']}:{m['id']}",m["budget"]):
                 response=client.with_options(timeout=120,max_retries=0).responses.create(**kw)
             try:data=json.loads(response.output_text)
             except (TypeError,ValueError,AttributeError):raise InvalidModelDecision("response_json") from None
@@ -829,5 +831,6 @@ class MissionDesk:
         except Exception as exc:
             log.warning("JACK6 mission %s interrupted: %s",m["id"],type(exc).__name__)
             with self.db:
-                self.terminal(m["id"],"blocked",str(exc)[:500] if isinstance(exc,ToolBlocked) else "Модель, бюджет, источник или проверка недоступны ("+type(exc).__name__+"). Нет подтверждения выполнения цели.")
+                reason=api_budget.denial_text(exc.reason,owner=True)+" Нет подтверждения выполнения цели." if isinstance(exc,api_budget.BudgetExceeded) else str(exc)[:500] if isinstance(exc,ToolBlocked) else "Модель, бюджет, источник или проверка недоступны ("+type(exc).__name__+"). Нет подтверждения выполнения цели."
+                self.terminal(m["id"],"blocked",reason)
         return True
