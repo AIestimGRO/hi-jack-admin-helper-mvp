@@ -5,7 +5,7 @@ import logging
 import re
 import time
 from datetime import datetime
-from . import agent_models as models,api_budget,owner_capabilities as cap
+from . import agent_models as models,api_budget,owner_capabilities as cap,agent_workflows as workflows
 from .agent_tools import DomainTools,REGISTRY,schemas,safe_text,ToolBlocked
 from .jackclub.engine import MSK
 
@@ -68,7 +68,7 @@ PLAN_SCHEMA={"type":"object","properties":{
 
 def pack(v): return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
 def hash_value(v): return hashlib.sha256(pack(v).encode()).hexdigest()
-def config_hash(p): return hash_value({"profiles":models.options(p),"cap":models.limit(),"write":models.writes_enabled(),"local_write":models.write_allowed("task_resolve"),"auto_reasoning":models.auto_reasoning(),"review":models.review_enabled()})
+def config_hash(p): return hash_value({"profiles":models.options(p),"cap":models.limit(),"write":models.writes_enabled(),"local_write":models.write_allowed("task_resolve"),"auto_reasoning":models.auto_reasoning(),"review":models.review_enabled(),"deterministic":workflows.enabled(),"schedule_write":models.write_allowed("tournament_create")})
 def schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_missions(
         id INTEGER PRIMARY KEY, actor INTEGER NOT NULL, goal TEXT NOT NULL,
@@ -97,6 +97,8 @@ def schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_schedule_writes(
         step_id INTEGER PRIMARY KEY,preview_step INTEGER NOT NULL,operation_key TEXT NOT NULL UNIQUE,
         status TEXT NOT NULL,tournament_id INTEGER,updated REAL NOT NULL,checks INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_workflows(mission_id INTEGER PRIMARY KEY,definition TEXT NOT NULL,digest TEXT NOT NULL,created REAL NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_native_routes(update_id INTEGER PRIMARY KEY,command TEXT NOT NULL,created REAL NOT NULL)""")
     from .agent_skills import schema as skill_schema
     skill_schema(db)
     from .agent_documents import schema as document_schema
@@ -130,7 +132,9 @@ class MissionDesk:
         self.set(i,status,final=text[:3400],prompt_id=None,prompt_hash=None)
         # Telegram's ordinary sendMessage path is plain text, not Markdown.
         visible=re.sub(r"\*\*([^*\n]+)\*\*",r"\1",text[:3400])
-        if models.review_enabled() or models.auto_reasoning():
+        if self.db.execute("SELECT 1 FROM agent_workflows WHERE mission_id=?",(i,)).fetchone():
+            visible+="\n\nГотовый сценарий: 0 вызовов модели." if self.row(i)["calls"]==0 else "\n\nВнимание: обнаружены вызовы модели; нужна сверка."
+        elif models.review_enabled() or models.auto_reasoning():
             try:
                 settled,reserved=api_budget.mission_cost(f"jack6:{self.s.owner_user_id}:{i}")
                 visible+=f"\n\nAPI: {settled/1e6:.4f} USD (по настроенным тарифам)."
@@ -142,9 +146,10 @@ class MissionDesk:
         if not models.enabled() or not cap.authenticated(self.s,message): return False
         with self.db:
             if not self.store.record_update(update): return True
-            self.admit(update,text)
+            local=workflows.resolve_workflow(text) if workflows.enabled() and not message.get("reply_to_message") else None
+            self.admit(update,text,local=local)
         return True
-    def admit(self,update,text):
+    def admit(self,update,text,*,local=None):
             """Caller owns authentication, update deduplication and transaction."""
             if type(update) is not int or not 0<update<2**63 or not isinstance(text,str) or not safe_text(text.strip(),2400):
                 self.notify(update,"invalid","Поручение пустое, слишком длинное или содержит секрет. Ничего не запущено.")
@@ -159,8 +164,18 @@ class MissionDesk:
                 self.notify(update,"config","Agent Core не запущен: проверь утверждённые модели, усилия и лимиты API. Ничего не выполнено.");return True
             now=time.time()
             self.db.execute("INSERT INTO agent_missions(id,actor,goal,status,config_hash,budget,created,updated) VALUES(?,?,?,'route',?,?,?,?)",(update,self.s.owner_user_id,text.strip(),h,budget,now,now))
-            self.notify(update,"accepted",f"Принял цель, миссия #{update}. Определю необходимые инструменты и уровень рассуждения.")
+            if local:
+                self.db.execute("INSERT INTO agent_workflows VALUES(?,?,?,?)",(update,pack(local),hash_value(local),now))
+                self.set(update,"plan",tier="local")
+                self.notify(update,"accepted",f"Принял, миссия #{update}. Запускаю готовый сценарий без обращения к модели.")
+            else:self.notify(update,"accepted",f"Принял цель, миссия #{update}. Определю необходимые инструменты и уровень рассуждения.")
             return True
+    def workflow_stats(self):
+        rows=self.db.execute("SELECT m.status,COUNT(*) AS n FROM agent_workflows w JOIN agent_missions m ON m.id=w.mission_id GROUP BY m.status").fetchall()
+        native=self.db.execute("SELECT COUNT(*) FROM agent_native_routes").fetchone()[0]
+        calls=self.db.execute("SELECT COUNT(*) FROM agent_calls c JOIN agent_workflows w ON w.mission_id=c.mission_id").fetchone()[0]
+        total=self.db.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0]
+        return "Готовые сценарии: "+str(sum(r["n"] for r in rows))+" из "+str(total)+" миссий.\n"+", ".join(f"{r['status']}: {r['n']}" for r in rows)+f"\nНативные маршруты: {native}.\nВызовы модели из готовых миссий: {calls}.\nНативный маршрут учитывает передачу запроса штатному обработчику, не факт выполнения."
     def list(self):
         rows=self.db.execute("SELECT id,status,tier,goal FROM agent_missions WHERE actor=? ORDER BY id DESC LIMIT 12",(self.s.owner_user_id,)).fetchall()
         return "Миссии JACK:\n"+("\n".join(f"#{r[0]} · {r[1]} · {r[2] or 'подбор модели'} — {r[3][:100]}" for r in rows) or "Пока нет миссий.")
@@ -299,6 +314,10 @@ class MissionDesk:
                 return True
             if reply is None and m["status"]!="wait_question" and not re.match(r"^(?:нет[, ]|да[, ]+только|только|уточнение|измени|поменяй)",text,re.I): return False
             if not self.store.record_update(update): return True
+            if self.db.execute("SELECT 1 FROM agent_workflows WHERE mission_id=?",(m["id"],)).fetchone():
+                self.decide(m,"cancel")
+                self.notify(m["id"],f"local-change:{update}","Старое согласование отменено. Для изменения параметров пришли новый точный запрос. Ничего не записано.")
+                return True
             context=json.loads(m["context"])
             if len(context)>=8:
                 self.terminal(m["id"],"blocked","Лимит уточнений. Нужна новая итоговая цель.");return True
@@ -508,11 +527,14 @@ class MissionDesk:
                 if any(x["tool"]=="schedule_preview" and x["state"]=="done" for x in ev) and not any(x["tool"]=="tournament_create" and x["state"]=="done" for x in ev):
                     suffix+="\nПодготовка расписания не создаёт турнир в рабочем Mini App."
                 self.terminal(m["id"],"blocked" if failed else "verified" if receipts else "answered",(message or "Готово.")+suffix);return
+            self.propose_tool(m,ev,data.get("tool"),json.loads(data.get("arguments","")))
+    def propose_tool(self,m,ev,name,args):
+        with self.db:
             if len(ev)>=MAX_STEPS: raise ToolBlocked("Лимит шагов")
-            name=data.get("tool");tool=REGISTRY.get(name)
+            tool=REGISTRY.get(name)
             if not tool: raise ToolBlocked("Неизвестный инструмент")
             if tool.effect=="write" and not models.write_allowed(name):raise ToolBlocked("Запись в агентном ядре выключена; доступно чтение")
-            args=json.loads(data.get("arguments",""));tool.validate(args)
+            tool.validate(args)
             if name=="skill_create":
                 from .agent_skills import validate
                 validate(args)
@@ -527,6 +549,53 @@ class MissionDesk:
                 fresh=self.row(m["id"])
                 body=self.approval_text(fresh,step).split("\n",1)[1]
                 self.prompt(fresh,"wait_approval",body,[("run","Подтвердить действие"),("cancel","Отмена")])
+    def local_plan(self,m,definition):
+        if not workflows.enabled() or definition.get("version")!=workflows.VERSION:raise ToolBlocked("Готовый сценарий отключён или изменился")
+        ev=self.evidence(m["id"])
+        kind=definition["kind"]
+        if any(x["state"]!="done" for x in ev):
+            error=next((x.get("result") for x in ev if x["state"]!="done"),None)
+            with self.db:self.terminal(m["id"],"blocked","Готовый сценарий остановлен. Неподтверждённое действие не повторяю. "+pack(error)[:650])
+            return
+        if not ev:
+            name,args=(definition["tool"],definition["args"]) if kind=="read" else ("schedule_preview",definition["args"]) if kind=="schedule" else ("task_snapshot",{"task_id":definition["task_id"]}) if kind=="resolve_task" else (None,{})
+            self.propose_tool(m,ev,name,args);return
+        first=ev[0];data=first["result"]["data"]
+        if kind=="read" and len(ev)==1 and first["tool"]==definition["tool"]:
+            with self.db:self.terminal(m["id"],"answered",workflows.text_data(first["tool"],data))
+            return
+        if kind=="schedule" and first["tool"]=="schedule_preview":
+            d=data["draft"]
+            if len(ev)==1:
+                if d.get("status") in ("already_exists","needs_information"):
+                    text="Турнир на указанную дату уже существует." if d["status"]=="already_exists" else "Точный образец турнира не найден. Укажи название из Mini App."
+                    with self.db:self.terminal(m["id"],"blocked",text+" Ничего не создано.")
+                    return
+                fields=d.get("fields",{})
+                summary=f"Образец #{d.get('source_id')}: {fields.get('title','?')}. Начало: {data.get('requested_start',d.get('started_at'))}. Иконка, правила и особенности — из образца."
+                if not definition["publish"]:
+                    with self.db:self.terminal(m["id"],"answered",summary+" Черновик; турнир не создан.")
+                    return
+                if data.get("production_write_available") is not True or not models.write_allowed("tournament_create") or data.get("preview_step")!=first["id"]:
+                    with self.db:self.terminal(m["id"],"blocked",summary+" Запись расписания недоступна или диспетчер не готов. Турнир не создан.")
+                    return
+                self.propose_tool(m,ev,"tournament_create",{"preview_step":first["id"]});return
+            if len(ev)==2 and ev[1]["tool"]=="tournament_create":
+                receipt=ev[1]["result"]["data"]
+                if receipt.get("created") is not True or receipt.get("parameters_verified") is not True or type(receipt.get("tournament_id")) is not int:
+                    raise ToolBlocked("Нет проверенной квитанции создания турнира")
+                with self.db:self.terminal(m["id"],"verified",f"Создан турнир #{receipt['tournament_id']} — {d['fields']['title']}, {d['started_at']}. Параметры сверены, включая иконку. Диспетчер: "+pack(receipt.get("dispatch"))+". Будущий запуск игры отдельно не проверен.")
+                return
+        if kind=="resolve_task" and first["tool"]=="task_snapshot":
+            if len(ev)==1:
+                if data.get("task_id")!=definition["task_id"]:raise ToolBlocked("Не совпадает карточка поручения")
+                self.propose_tool(m,ev,"task_resolve",{"task_id":definition["task_id"],"fingerprint":data["fingerprint"],"outcome":definition["outcome"],"reason":definition["reason"]});return
+            if len(ev)==2 and ev[1]["tool"]=="task_resolve":
+                receipt=ev[1]["result"]["data"]
+                if receipt.get("task_id")!=definition["task_id"] or receipt.get("outcome")!=definition["outcome"]:raise ToolBlocked("Не совпадает результат закрытия")
+                with self.db:self.terminal(m["id"],"verified",f"Поручение #{definition['task_id']} — "+("отменено" if definition["outcome"]=="cancelled" else "отмечено выполненным по решению владельца")+". История и аудит сохранены.")
+                return
+        raise ToolBlocked("Состояние готового сценария не соответствует ожидаемому")
     def execute(self,m,tools):
         with self.db:
             row=self.db.execute("SELECT * FROM agent_steps WHERE id=? AND mission_id=? AND state='approved'",(m["active_step"],m["id"])).fetchone()
@@ -621,7 +690,15 @@ class MissionDesk:
             profiles=models.catalog()
             if m["actor"]!=self.s.owner_user_id or not self.s.sending_enabled or not self.s.ai_enabled or config_hash(profiles)!=m["config_hash"]:
                 raise ToolBlocked("Конфигурация/полномочия изменились; запусти новую миссию")
-            if m["status"]=="route": self.route(client,m,profiles)
+            local=self.db.execute("SELECT definition,digest FROM agent_workflows WHERE mission_id=?",(m["id"],)).fetchone()
+            if local:
+                definition=json.loads(local["definition"])
+                if hash_value(definition)!=local["digest"] or m["tier"]!="local" or not workflows.enabled():
+                    raise ToolBlocked("Готовый сценарий изменился или выключен")
+                if m["status"]=="plan":self.local_plan(m,definition)
+                elif m["status"]=="execute":self.execute(m,tools)
+                else:raise ToolBlocked("Неподдерживаемая фаза готового сценария")
+            elif m["status"]=="route": self.route(client,m,profiles)
             elif m["status"]=="plan": self.plan(client,m,profiles)
             else: self.execute(m,tools)
         except Exception as exc:
