@@ -201,6 +201,8 @@ class StaffDesk:
           item_id INTEGER PRIMARY KEY,chat_id INTEGER NOT NULL,author_id INTEGER);
         CREATE TABLE IF NOT EXISTS r14_scope_migration(version INTEGER PRIMARY KEY);
         """)
+        from .group_workflows import schema as group_schema
+        group_schema(self.db)
         if not self.db.execute("SELECT 1 FROM r14_scope_migration WHERE version=1").fetchone():
             with self.db:
                 # Do not deliver old mirrored cards/boards, stale report prompts
@@ -576,6 +578,21 @@ class StaffDesk:
                 f"Ответственный: {label}\nНазначил/согласовал: {actor}\n"
                 f"Срок: {esc(_show_date(row['due_at_utc']))}\n"
                 f"Приоритет: {'высокий' if row['priority']=='high' else 'обычный'}")
+        from .group_workflows import amendments
+        updates=amendments(self.db,n)
+        if updates:
+            total=sum(len(a["body"]) for a in updates)
+            if total<=1800:
+                text+="\nУточнения руководства (применены):"+"".join("\n"+str(i)+". "+esc(a["body"]) for i,a in enumerate(updates,1))
+            else:
+                text+=f"\nУточнения руководства: {len(updates)}. Полные тексты в отдельных сообщениях согласования и истории задачи; последнее: "+esc(updates[-1]["body"][:500])
+        read=self.db.execute("SELECT status,outgoing_ids FROM group_workflows WHERE task_id=? ORDER BY update_id DESC LIMIT 1",(n,)).fetchone()
+        if read:
+            if read["status"]=="blocked":text+="\nСписок JACK: не подготовлен, требуется сверка."
+            else:
+                ids=json.loads(read["outgoing_ids"])
+                delivered=bool(ids) and all(self.db.execute("SELECT 1 FROM outgoing WHERE id=? AND sent_message_id IS NOT NULL",(i,)).fetchone() for i in ids)
+                text+="\nСписок JACK: "+("отправлен в исходный чат" if delivered else "подготовлен, доставка ещё не подтверждена")+"."
         if private or compact():
             if row["report"]: text += "\nОтчёт: "+esc(row["report"][:1000])
             if row["issue"]: text += "\nПроблема: "+esc(row["issue"][:350])
