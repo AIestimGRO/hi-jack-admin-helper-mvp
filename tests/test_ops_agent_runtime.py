@@ -1357,3 +1357,69 @@ def test_jack62_contextual_analyzer_has_constrained_task_id_schema():
     assert finding.relation=="amendment" and finding.related_task_id==17
     a.client.responses.create.assert_called_once()
     assert a.client.responses.create.call_args.kwargs["text"]["format"]["schema"]["properties"]["related_task_id"]["enum"]==[0,17]
+
+
+def test_jack621_live_staff_arrival_and_direct_rudeness(local_env):
+    from datetime import datetime
+    from ops_agent.jackclub.engine import MSK
+    e=local_env
+    day=datetime.now(MSK).date()
+    class Clock(datetime):
+        hour_value=12
+        minute_value=56
+        @classmethod
+        def now(cls,tz=None):
+            d=datetime.combine(day,datetime.min.time(),MSK).replace(hour=cls.hour_value,minute=cls.minute_value)
+            return d.astimezone(tz) if tz else d.replace(tzinfo=None)
+    with patch("ops_agent.staff_v14.datetime",Clock),patch.object(e.a.analyzer,"analyze") as classify:
+        msg(e.a,2490,"джек и все кто в группе, я после перелета, немного опоздаю, до 15;00 буду на работе",actor=202,chat=STAFF)
+        assert e.a.staff_v14.attendance()[202]==("late","до 15:00")
+        assert "до 15:00" in e.st.conn.execute("SELECT text FROM outgoing WHERE event_key='r14:attendance:recorded:2490'").fetchone()[0]
+        Clock.hour_value=14;Clock.minute_value=0
+        with e.st.conn:e.a.staff_v14.remind(Clock.now(MSK))
+        r=e.st.conn.execute("SELECT id,text FROM outgoing WHERE event_key=?",(f"r14:attendance:ask:{STAFF}:{day.isoformat()}",)).fetchone()
+        assert "Артём" in r["text"] and "Илья" not in r["text"]
+        drain(e)
+        mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(r["id"],)).fetchone()[0]
+        Clock.minute_value=1
+        msg(e.a,2491,"пришел 13:55",actor=201,chat=STAFF)
+        msg(e.a,2491,"пришел 13:55",actor=201,chat=STAFF)
+        assert e.a.staff_v14.attendance()[201]==("present","")
+        assert e.st.conn.execute("SELECT clock FROM r14_arrivals WHERE day=? AND user_id=201",(day.isoformat(),)).fetchone()[0]=="13:55"
+        assert e.st.conn.execute("SELECT COUNT(*) FROM outgoing WHERE event_key='r14:attendance:present:2491'").fetchone()[0]==1
+        assert "13:55" in e.a.staff_v14.shift_text()
+        Clock.minute_value=2
+        msg(e.a,2492,"сказал же тебе бля",actor=202,chat=STAFF,reply_to_message={"message_id":mid})
+        assert e.a.staff_v14.attendance()[202]==("late","до 15:00")
+        ans=e.st.conn.execute("SELECT text FROM outgoing WHERE event_key='r14:attendance:conduct:2492'").fetchone()[0]
+        assert "без грубости" in ans and "до 15:00" in ans
+        assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
+        classify.assert_not_called()
+    assert not e.model.calls
+
+def test_jack621_reject_invalid_or_conflicting_arrival_clock(local_env):
+    from datetime import datetime
+    from ops_agent.jackclub.engine import MSK
+    e=local_env;desk=e.a.staff_v14
+    now=datetime.now(MSK).replace(hour=14,minute=1,second=0,microsecond=0)
+    msg_obj={"message_id":2500,"chat":{"type":"supergroup","id":STAFF},"from":{"id":201}}
+    with e.st.conn:
+        assert desk.clarify_attendance(2500,msg_obj,STAFF,201,"пришел 15:55",now)
+        assert desk.attendance(now).get(201) is None
+        assert desk.clarify_attendance(2501,msg_obj,STAFF,201,"пришёл 13:55",now)
+        assert desk.clarify_attendance(2502,msg_obj,STAFF,201,"пришёл 13:45",now)
+    assert desk.attendance(now)[201][0]=="present"
+    assert desk.arrival_label(201,now).startswith(", прибытие 13:55")
+    assert e.st.conn.execute("SELECT 1 FROM outgoing WHERE event_key='r14:attendance:correction:2502'").fetchone()
+
+def test_jack621_not_every_profanity_is_direct_disrespect(local_env):
+    from ops_agent.staff_v14 import DIRECT_RUDENESS
+    assert DIRECT_RUDENESS.fullmatch("сказал же тебе бля")
+    assert DIRECT_RUDENESS.fullmatch("Джек, ты тупой")
+    assert not DIRECT_RUDENESS.fullmatch("Бля, поставщик опять задерживается")
+    assert not DIRECT_RUDENESS.fullmatch("Клиент сказал «ты тупой»")
+    e=local_env
+    msg(e.a,2510,"Бля, поставщик опять задерживается",actor=201,chat=STAFF)
+    msg(e.a,2511,"сказал же тебе бля",actor=201,chat=STAFF,reply_to_message={"message_id":99999})
+    msg(e.a,2512,"Джек, ты тупой",actor=201,chat=STAFF,forward_origin={"type":"user"})
+    assert not e.st.conn.execute("SELECT 1 FROM outgoing WHERE event_key LIKE 'r14:attendance:conduct:%'").fetchone()
