@@ -598,3 +598,64 @@ def test_referential_pending_multiple_missions_never_guesses(env):
     assert e.a.missions.row(982) is None
     assert status(e,980)==status(e,981)=="wait_model"
     assert not last_step(e,980) and not last_step(e,981)
+
+
+def test_jack61a_temporal_evidence():
+    from datetime import datetime
+    from ops_agent.operational_context import attendance_evidence, deadline_evidence, is_test_source
+    before=datetime.fromisoformat("2026-12-04T10:04:00+03:00")
+    after=datetime.fromisoformat("2026-12-04T14:00:00+03:00")
+    assert attendance_evidence(None,before)["confirmation_state"]=="not_due"
+    assert attendance_evidence(None,after)["confirmation_state"]=="not_confirmed"
+    assert attendance_evidence(None,after)["physical_absence_verified"] is False
+    assert attendance_evidence("present",before)["confirmation_state"]=="present"
+    assert is_test_source("/test@Example_bot поручение")
+    assert not is_test_source("Проверить /test@Example_bot")
+    assert not is_test_source("/testing")
+    d=deadline_evidence(None,"Доставить завтра до 18:00","2026-12-01 10:30:30",before)
+    assert d["candidate_moscow"]=="2026-12-02T18:00:00+03:00"
+    assert d["overdue"] is None
+    assert deadline_evidence("2026-12-02T15:00:00+00:00","","",before)["overdue"] is True
+    assert deadline_evidence(None,"завтра до 99:00","2026-12-01 10:30:30",before)["kind"]=="not_recorded"
+    # Relative date is based on Moscow day, not the UTC date of creation.
+    d=deadline_evidence(None,"завтра до 18:00","2026-12-01 22:30:30",before)
+    assert d["candidate_moscow"]=="2026-12-03T18:00:00+03:00"
+
+
+def test_jack61a_task_view_includes_native_issue_excludes_explicit_tests(env):
+    e=env
+    db=e.st.conn
+    for uid,source,status in [(901,"/test@Example_bot Доставить два ящика воды","approved"),
+                              (902,"Не принимать ящик по накладной","approved"),
+                              (903,"Закрытая задача","done")]:
+        db.execute("""INSERT INTO work_items(update_id,source_chat_id,source_message_id,
+            source_type,source_text,summary,category,priority,status)
+            VALUES(?,?,?,?,?,?,?,?,?)""",(uid,STAFF,uid,"operations",source,source,"operations","normal",status))
+    tid=db.execute("SELECT id FROM work_items WHERE update_id=902").fetchone()[0]
+    db.execute("INSERT INTO r14_tasks(item_id,user_id,issue) VALUES(?,?,?)",(tid,201,"Уже принят за вычетом 4 бутылок"))
+    data=e.tools.tasks({}, {})["data"]
+    assert data["excluded_explicit_tests"]==1
+    assert len(data["items"])==1
+    item=data["items"][0]
+    assert item["id"]==tid and item["status"]=="approved"
+    assert item["operational_status"]=="Есть проблема"
+    assert item["issue"]=="Уже принят за вычетом 4 бутылок"
+    assert item["deadline"]["overdue"] is None
+    assert item["source_message_id"]==902
+    assert db.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==3
+    assert db.execute("SELECT status FROM work_items WHERE update_id=901").fetchone()[0]=="approved"
+
+
+def test_jack61a_plan_receives_clock(env):
+    e=env
+    msg(e.a,904,"Проверь текущее состояние сотрудников")
+    route(e)
+    step(e,action("staff"))
+    context=json.loads(e.model.calls[-1]["input"])
+    assert context["now_moscow"].endswith("+03:00")
+    assert context["today_moscow"]==context["now_moscow"][:10]
+    step(e)
+    employees=json.loads(last_step(e,904)["result"])["data"]["employees"]
+    assert len(employees)==2
+    assert all(x["confirmation_state"] in ("not_due","not_confirmed") for x in employees)
+    assert all(x["physical_absence_verified"] is False for x in employees)
