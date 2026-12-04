@@ -617,7 +617,7 @@ class DomainTools:
     def staff_checklist_message(self,a,s):
         from .agent_models import staff_send_targets
         from .operational_context import is_test_source
-        from .shift_checklist import LABELS
+        from .shift_checklist import active_template,render_template
         day=date.fromisoformat(a["day"])
         if day!=datetime.now(MSK).date():raise ToolBlocked("Чек-лист только на текущий день МСК")
         targets=staff_send_targets(self.s)
@@ -627,7 +627,7 @@ class DomainTools:
         staff=domain.staff_v14
         uid=staff.team().get(a["employee"])
         if not uid:raise ToolBlocked("Сотрудник не настроен")
-        row=domain.shift_checklist.template()
+        row=active_template(self.db)
         if not row:raise ToolBlocked("Чек-лист смены не утверждён; ничего не отправлено")
         schedule=self.tournaments({"start":day.isoformat(),"end":(day+timedelta(days=1)).isoformat()},s)["data"]
         games=[x for x in schedule["items"] if x["status"] in ("IN_QUEUE","ACTIVE")]
@@ -643,18 +643,17 @@ class DomainTools:
                    "Персональных поручений в учёте сейчас нет." if not uncertain else "Наличие старых персональных поручений требует сверки.")
         rows=json.loads(row["body"])
         # Render the full approved template rather than silently truncating.
-        sections=[]
-        for stage,label in LABELS.items():
-            items=[body for k,body in rows if k==stage]
-            if items:sections.append(label+":\n"+"\n".join("• "+x for x in items))
-        text=staff.name(uid)+", сегодня по расписанию "+", ".join(x["title"]+" в "+datetime.fromisoformat(x["started_at"]).astimezone(MSK).strftime("%H:%M") for x in games)+". Нужно подготовиться. "+task_text+"\n\n"+ "\n\n".join(sections)
+        body=render_template(rows)
+        text=staff.name(uid)+", сегодня по расписанию "+", ".join(x["title"]+" в "+datetime.fromisoformat(x["started_at"]).astimezone(MSK).strftime("%H:%M") for x in games)+". Нужно подготовиться. "+task_text+"\n\n"+body
         if not safe_text(text,1200):raise ToolBlocked("Полный утверждённый чек-лист не помещается в одну карточку отправки или содержит недопустимые данные; нужен отдельный документ")
         return result({"chat":str(c),"text":text,"template_id":row["id"],"employee":a["employee"],"day":str(day)})
     def shift_checklist(self,a,s):
-        desk=self.domain().shift_checklist
-        row=desk.template()
+        from .shift_checklist import active_template,render_template
+        row=active_template(self.db)
         if not row:raise ToolBlocked("Чек-лист смены не утверждён")
-        return result({"template_id":row["id"],"text":desk.show_template(json.loads(row["body"]))})
+        text=render_template(json.loads(row["body"]))
+        if len(text)>2000:raise ToolBlocked("Полный шаблон слишком длинный для одного результата инструмента; используй штатный чек-лист")
+        return result({"template_id":row["id"],"text":text})
     def send_chat(self,a,s):
         c=self.chat(a["chat"])
         from .agent_models import send_allowed
