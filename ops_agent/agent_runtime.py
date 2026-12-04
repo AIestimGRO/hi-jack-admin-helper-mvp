@@ -69,7 +69,7 @@ PLAN_SCHEMA={"type":"object","properties":{
 
 def pack(v): return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
 def hash_value(v): return hashlib.sha256(pack(v).encode()).hexdigest()
-def config_hash(p): return hash_value({"profiles":models.options(p),"cap":models.limit(),"write":models.writes_enabled(),"local_write":models.write_allowed("task_resolve"),"auto_reasoning":models.auto_reasoning(),"review":models.review_enabled(),"deterministic":workflows.enabled(),"schedule_write":models.write_allowed("tournament_create")})
+def config_hash(p): return hash_value({"profiles":models.options(p),"cap":models.limit(),"write":models.writes_enabled(),"local_write":models.write_allowed("task_resolve"),"auto_reasoning":models.auto_reasoning(),"review":models.review_enabled(),"deterministic":workflows.enabled(),"schedule_write":models.write_allowed("tournament_create"),"staff_send":models.write_allowed("send_chat")})
 def schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_missions(
         id INTEGER PRIMARY KEY, actor INTEGER NOT NULL, goal TEXT NOT NULL,
@@ -550,6 +550,8 @@ class MissionDesk:
                  "available_tools":[x for x in schemas() if x["effect"]!="write" or models.write_allowed(x["name"])],"prior_steps":ev,"remaining_steps":MAX_STEPS-len(ev),"current_tier":m["tier"]}
         from .agent_documents import sources
         context["recent_owner_attachments"]=sources(self.db,m["actor"])
+        context["staff_send_targets"]=[str(c) for c in sorted(models.staff_send_targets(self.s))]
+        context["staff_send_rule"]="При поручении отправить чек-лист используй shift_checklist и staff/tasks, проверь расписание через tournaments; send_chat в согласованный STAFF. Если адресат неоднозначен, уточни. Отправка только после карточки подтверждения."
         # Approved business knowledge is shared with the legacy dialogue,
         # not copied into a second store or treated as access authority.
         rules=self.db.execute("SELECT key,value,updated_at FROM knowledge ORDER BY updated_at DESC,key LIMIT 31").fetchall()
