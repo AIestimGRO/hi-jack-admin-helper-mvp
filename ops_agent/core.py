@@ -474,6 +474,7 @@ class OperationsAgent:
         self.owner_intents = OwnerIntents(settings, store)
         self.missions = MissionDesk(settings, store)
         self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
+        self.staff_v14.inventory = self.iiko.inventory
         self.dialogue.staff = self.staff_v14
         self.stock_v22 = StockDesk(settings, store, self.iiko, self.staff_v14)
         self.memory_v2 = MemoryDesk(settings, store)
