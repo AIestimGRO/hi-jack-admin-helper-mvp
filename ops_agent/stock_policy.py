@@ -77,3 +77,27 @@ def counts(products,config=None):
         if not p.get("isDeleted"):
             result[mode(p,config)]+=1
     return result
+
+
+def observation_labels(products,config=None):
+    """Same last-approved observation for all stock reports. Historical
+    physical counts are explicitly distinguished from accounting balances."""
+    import json
+    from datetime import datetime
+    from .iiko import MSK
+    config=config or {}
+    index={p["productId"]:p for p in products if not p.get("isDeleted")}
+    pairs=config.get("approved_pairs",{})
+    labels={}
+    for r in config.get("physical_counts",[]):
+        pid,sid=r["product_id"],r["store_id"]
+        p=index.get(pid)
+        if not controlled(p,config) or p.get("amountUnitId")!=r["unit_id"]:continue
+        stamp=datetime.fromisoformat(r["observed_at"]).astimezone(MSK)
+        label=f"последний утверждённый пересчёт {p.get('name',pid)}: {r['actual']} на {stamp:%d.%m %H:%M} МСК (время сообщения; не текущий остаток)"
+        labels[sid,pid]=label
+        for alias in json.loads(r["alias_ids"]):
+            q=index.get(alias)
+            if pairs.get(alias)==pid and controlled(q,config) and q.get("amountUnitId")==r["unit_id"]:
+                labels[sid,alias]=label
+    return labels
