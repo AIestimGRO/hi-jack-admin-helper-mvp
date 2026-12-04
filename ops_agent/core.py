@@ -1013,6 +1013,9 @@ class OperationsAgent:
             if command=="/events":
                 from .foundation_runtime import status
                 new_answer=status(self.store.conn)
+        if command=="/attendance_recover":
+            from .attendance_recovery import recover
+            new_answer=recover(self.staff_v14,text.strip().partition(" ")[2],owner_id)
         if command=="/api_budget":
             from .api_budget import report
             new_answer=report()
