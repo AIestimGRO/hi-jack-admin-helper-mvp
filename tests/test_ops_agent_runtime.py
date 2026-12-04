@@ -1176,3 +1176,130 @@ def test_jack62_fast_classification_does_not_override_explicit_complex_scope(loc
     step(e,{"tier":"fast","reason":"Сравнение","intent":"review_yesterday_both"})
     assert e.a.missions.workflow_definition(2360) is None
     assert status(e,2360)=="plan"
+
+
+def _seed_group_task(e,uid,summary="Пересчитать остатки",status="approved",actor=OWNER,chat=STAFF):
+    with e.st.conn:
+        e.st.conn.execute("""INSERT INTO work_items(update_id,source_chat_id,source_message_id,source_type,source_text,summary,category,priority,status)
+            VALUES(?,?,?,?,?,?,?,?,?)""",(uid,chat,uid,"operations",summary,summary,"operations","normal",status))
+        n=e.st.conn.execute("SELECT id FROM work_items WHERE update_id=?",(uid,)).fetchone()[0]
+        e.a.staff_v14.remember_origin(n,chat,actor)
+        if status=="approved":e.a.staff_v14.assign(n,201,actor)
+    return n
+
+def _group_click(e,update,amendment,action="apply",actor=OWNER,chat=STAFF,mid=None):
+    if mid is None:
+        mid=e.st.conn.execute("SELECT o.sent_message_id FROM task_amendments a JOIN outgoing o ON o.id=a.prompt_id WHERE a.id=?",(amendment,)).fetchone()[0]
+    e.a.process({"update_id":update,"callback_query":{"data":f"g62:{action}:{amendment}","from":{"id":actor},"message":{"chat":{"type":"supergroup","id":chat},"message_id":mid}}})
+
+def test_jack62_stock_pair_both_directions_and_unmatched():
+    from ops_agent.group_workflows import stock_rows
+    def p(i,name,unit="piece"):
+        return {"productId":i,"name":name,"amountUnitId":unit,"type":"GOODS","isDeleted":False}
+    catalog={"products":[p("a","Spaten"),p("b","Spaten БШ"),p("c","Corona"),p("d","Corona БШ"),p("e","Other"),p("f","Other БШ","kg")],
+             "stores":[{"id":"s","name":"Бар"},{"id":"t","name":"Склад"}]}
+    stock={"stock":[{"organizationId":"org","storeId":sid,"productId":pid,"quantity":q} for sid,pid,q in
+        [("s","a",-8),("s","b",20),("s","c",12),("s","d",-4),("s","e",-3),("s","f",7),("t","a",10)]]}
+    rows=stock_rows(catalog,stock,"org",{"approved_pairs":{"b":"a"}})
+    assert len(rows)==3
+    assert any("Spaten -8" in x and "Spaten БШ +20" in x and "подтверждённая" in x for x in rows)
+    assert any("Corona БШ -4" in x and "Corona +12" in x and "не подтверждена" in x for x in rows)
+    assert any("Other -3" in x and "не найден" in x for x in rows)
+    assert not any("Other БШ +7" in x for x in rows)
+
+def test_jack62_staff_mixed_instruction_runs_both_branches(local_env):
+    from ops_agent.ai import Finding
+    e=local_env
+    message=("Всем привет! Артем, как придешь на смену сделай пожалуйста по быстрому следующее: нужно по позициям отрицательным, которые сейчас даст Джек посчитать фактическое количество. "
+        "Я объяснил ему проблематику таких позиций. что это связано с тем что Qr не бьется и поэтому мы создали дубль с припиской БШ.\n"
+        "Джек дай раскладку по позициям с отрицательными остатками сюда в чат. Только вместе с позицией с отрицательными остатками выведи ее дубль с положительным остатком.")
+    with patch.object(e.a.analyzer,"analyze",return_value=Finding(True,"Артёму пересчитать фактические остатки","procurement")) as model,patch("ops_agent.group_workflows.stock_report",return_value=("Снимок iiko",["Бар: Spaten -8 → Spaten БШ +20"])) as stock:
+        msg(e.a,2400,message,chat=STAFF)
+        msg(e.a,2400,message,chat=STAFF)
+        assert model.call_count==1 and stock.call_count==1
+        assert "Джек дай раскладку" not in model.call_args.args[0]
+    row=e.st.conn.execute("SELECT id,source_text FROM work_items WHERE update_id=2400").fetchone()
+    assert "Джек дай раскладку" in row["source_text"]
+    assert e.st.conn.execute("SELECT 1 FROM task_proposals WHERE item_id=?",(row["id"],)).fetchone()
+    r=e.st.conn.execute("SELECT * FROM group_workflows WHERE update_id=2400").fetchone()
+    assert r["task_id"]==row["id"] and r["status"]=="queued"
+    out=e.st.conn.execute("SELECT * FROM outgoing WHERE id=?",(json.loads(r["outgoing_ids"])[0],)).fetchone()
+    assert out["target_chat_id"]==STAFF and out["reply_message_id"]==2400
+    assert "Spaten -8" in out["text"] and "БШ +20" in out["text"]
+
+def test_jack62_standalone_group_read_links_existing_task_without_new_task(local_env):
+    e=local_env;n=_seed_group_task(e,2410)
+    with patch("ops_agent.group_workflows.stock_report",return_value=("Снимок",["Бар: товар -1 → товар БШ +5"])),patch.object(e.a.analyzer,"analyze") as model:
+        msg(e.a,2411,f"Джек, дай список отрицательных остатков с положительными дублями БШ по задаче #{n}",chat=STAFF)
+        model.assert_not_called()
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
+    assert e.st.conn.execute("SELECT task_id FROM group_workflows WHERE update_id=2411").fetchone()[0]==n
+    assert not e.model.calls
+
+def test_jack62_stock_branch_failure_explicit_and_task_preserved(local_env):
+    from ops_agent.ai import Finding
+    e=local_env
+    with patch.object(e.a.analyzer,"analyze",return_value=Finding(True,"Пересчитать остатки","procurement")),patch("ops_agent.group_workflows.stock_report",side_effect=ValueError("нет полного снимка")):
+        msg(e.a,2420,"Артём, нужно проверить фактические остатки. Джек, покажи отрицательные остатки и дубли БШ.",chat=STAFF)
+    r=e.st.conn.execute("SELECT * FROM group_workflows WHERE update_id=2420").fetchone()
+    assert r["status"]=="blocked" and r["task_id"]
+    assert e.st.get_item(r["task_id"])["status"]=="pending"
+    assert "Список не подготовлен" in e.st.conn.execute("SELECT text FROM outgoing WHERE id=?",(json.loads(r["outgoing_ids"])[0],)).fetchone()[0]
+
+def test_jack62_recent_followup_amends_existing_task_after_exact_approval(local_env):
+    from ops_agent.group_workflows import amendments
+    e=local_env;n=_seed_group_task(e,2430)
+    with e.st.conn:
+        e.st.conn.execute("UPDATE r14_tasks SET accepted_at=CURRENT_TIMESTAMP WHERE item_id=?",(n,))
+        e.a.staff_v14.refresh()
+    old=e.a.staff_v14.task(n)
+    with patch.object(e.a.analyzer,"analyze") as model:
+        msg(e.a,2431,"Артём, и ещё зафиксируй количество отдельно по каждой позиции.",chat=STAFF)
+        model.assert_not_called()
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
+    assert not amendments(e.st.conn,n)
+    drain(e)
+    _group_click(e,2432,2431,actor=201)
+    assert not amendments(e.st.conn,n)
+    _group_click(e,2433,2431)
+    _group_click(e,2434,2431)
+    rows=amendments(e.st.conn,n)
+    assert len(rows)==1 and "отдельно" in rows[0]["body"]
+    new=e.a.staff_v14.task(n)
+    assert new["revision"]==old["revision"]+1 and new["accepted_at"] is None
+    assert new["summary"]==old["summary"]
+    assert "отдельно" in e.a.staff_v14.card(new)[0]
+    assert e.st.conn.execute("SELECT COUNT(*) FROM task_history WHERE item_id=? AND action='owner_task_amended'",(n,)).fetchone()[0]==1
+    assert e.tools.task_record(n)["approved_amendments"][0]["id"]==2431
+
+def test_jack62_multiple_tasks_require_anchor_and_closed_not_reopened(local_env):
+    e=local_env;n=_seed_group_task(e,2440);m=_seed_group_task(e,2441,"Проверить поставку")
+    msg(e.a,2442,"Дополнение: проверь еще коробки.",chat=STAFF)
+    assert not e.st.conn.execute("SELECT 1 FROM task_amendments").fetchone()
+    assert "несколько" in e.st.conn.execute("SELECT text FROM outgoing WHERE event_key='group-amend-choice:2442'").fetchone()[0]
+    msg(e.a,2443,"Дополнение: считай поштучно.",chat=STAFF,reply_to_message={"message_id":2440})
+    assert e.st.conn.execute("SELECT item_id FROM task_amendments WHERE id=2443").fetchone()[0]==n
+    drain(e)
+    with e.st.conn:e.st.review(n,"approved","done",OWNER)
+    _group_click(e,2444,2443)
+    assert e.st.conn.execute("SELECT status FROM task_amendments WHERE id=2443").fetchone()[0]=="stale"
+    assert e.st.get_item(n)["status"]=="done" and e.st.get_item(m)["status"]=="approved"
+
+def test_jack62_amendment_to_pending_task_keeps_original_proposal(local_env):
+    e=local_env;n=_seed_group_task(e,2450,status="pending")
+    msg(e.a,2451,"Уточнение: посчитай до турнира.",chat=STAFF,reply_to_message={"message_id":2450})
+    drain(e)
+    _group_click(e,2452,2451)
+    assert e.st.conn.execute("SELECT status FROM task_amendments WHERE id=2451").fetchone()[0]=="applied"
+    assert e.st.get_item(n)["status"]=="pending"
+    with e.st.conn:
+        e.st.review(n,"pending","approved",OWNER)
+        e.a.staff_v14.assign(n,201,OWNER)
+    assert "до турнира" in e.a.staff_v14.card(e.a.staff_v14.task(n))[0]
+
+def test_jack62_forwarded_or_other_chat_cannot_amend_task(local_env):
+    e=local_env;n=_seed_group_task(e,2460)
+    msg(e.a,2461,f"Уточнение к задаче #{n}: текст",chat=STAFF,forward_origin={"type":"user"})
+    msg(e.a,2462,f"Уточнение к задаче #{n}: текст",chat=EXPRESS)
+    msg(e.a,2463,f"Уточнение к задаче #{n}: текст",actor=201,chat=STAFF)
+    assert not e.st.conn.execute("SELECT 1 FROM task_amendments").fetchone()
