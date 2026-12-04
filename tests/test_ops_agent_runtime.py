@@ -998,7 +998,8 @@ def test_jack62_deterministic_production_schedule(local_env,mode,monkeypatch):
         if mode!="success":assert "/schedule/publish/" not in calls
         assert e.model.calls==[]
         assert not agent_models.writes_enabled()
-        assert not agent_models.write_allowed("send_chat")
+        assert agent_models.send_allowed(e.s,STAFF)
+        assert not agent_models.send_allowed(e.s,EXPRESS)
 
 def test_jack62_native_rating_route_no_model(local_env):
     e=local_env
@@ -1761,3 +1762,60 @@ def test_live_inventory_retry_preserves_rows_and_marks_missing_sku(local_env):
         assert e.st.conn.execute("SELECT COUNT(*) FROM physical_inventory_recovery").fetchone()[0]==1
         msg(e.a,2723,"/inventory_confirm 2721")
         assert not e.st.conn.execute("SELECT 1 FROM physical_inventory_counts").fetchone()
+
+
+@pytest.mark.parametrize("target",[STAFF,EXPRESS])
+def test_scoped_staff_send_checks_execution_and_delivery(local_env,target):
+    e=local_env
+    assert not agent_models.writes_enabled()
+    assert agent_models.write_allowed("send_chat")
+    assert agent_models.send_allowed(e.s,STAFF)
+    assert not agent_models.send_allowed(e.s,EXPRESS)
+    msg(e.a,2730,"Отправь рабочее сообщение");route(e)
+    step(e,action("send_chat",{"chat":str(target),"text":"Проверьте склад"}))
+    drain(e)
+    click(e,2731,2730,"run");step(e)
+    if target==STAFF:
+        assert status(e,2730)=="waiting_delivery"
+        drain(e);e.a.missions.reconcile()
+        assert last_step(e,2730)["state"]=="done"
+        assert json.loads(last_step(e,2730)["result"])["data"]["message_id"]>0
+    else:
+        assert last_step(e,2730)["state"]=="failed"
+        assert not e.st.conn.execute("SELECT 1 FROM agent_delivery WHERE step_id=?",(last_step(e,2730)["id"],)).fetchone()
+    assert not any(x[1]["chat_id"]==EXPRESS for x in e.tg.calls)
+
+def test_staff_checklist_zero_model_uses_template_schedule_and_receipt(local_env):
+    from datetime import datetime
+    from ops_agent.jackclub.engine import MSK
+    e=local_env;now=datetime.now(MSK);game=now.replace(hour=19,minute=10,second=0,microsecond=0)
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO rshift_template(body,status,actor) VALUES(?,'active',?)",(json.dumps([["open","Проверить чистоту посуды"],["pre","Проверить готовность зала"]],ensure_ascii=False),OWNER))
+    with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[{"id":44,"title":"HONOR & MORE","status":"IN_QUEUE","started_at":game}]):
+        msg(e.a,2740,"Отправь Илье в STAFF чек-лист турнирного дня")
+        assert e.a.missions.row(2740)["tier"]=="local"
+        step(e);step(e);step(e)
+        assert status(e,2740)=="wait_approval"
+        drain(e)
+        args=json.loads(last_step(e,2740)["args"])
+        assert args["chat"]==str(STAFF)
+        assert "Проверить чистоту посуды" in args["text"] and "HONOR & MORE" in args["text"]
+        assert "Персональных поручений в учёте сейчас нет" in args["text"]
+        assert not any(x[1]["chat_id"]==STAFF for x in e.tg.calls)
+        click(e,2741,2740,"run");step(e)
+        assert status(e,2740)=="waiting_delivery"
+        drain(e);e.a.missions.reconcile();step(e)
+        assert status(e,2740)=="verified"
+        assert not e.model.calls
+        assert len([x for x in e.tg.calls if x[1]["chat_id"]==STAFF])==1
+
+def test_staff_checklist_not_sent_without_today_tournament(local_env):
+    e=local_env
+    with e.st.conn:e.st.conn.execute("INSERT INTO rshift_template(body,status,actor) VALUES(?,'active',?)",(json.dumps([["open","Проверить посуду"]],ensure_ascii=False),OWNER))
+    with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[]):
+        msg(e.a,2750,"Отправь Илье в STAFF чек-лист турнирного дня")
+        step(e);step(e);step(e)
+        assert status(e,2750)=="blocked"
+        assert "турнир" in e.a.missions.row(2750)["final"]
+        assert not e.model.calls
+        assert not e.st.conn.execute("SELECT 1 FROM agent_delivery").fetchone()
