@@ -7,7 +7,7 @@ APP=/opt/hi-jack-ops-agent-test
 DATA=/var/lib/hi-jack-ops-agent-test
 SERVICE=hi-jack-ops-agent-test.service
 ENVFILE=/etc/hi-jack-ops-agent-test.env
-[[ -f "$ENVFILE" && ! -L "$ENVFILE" ]]
+[[ -f "$ENVFILE" && ! -L "$ENVFILE" && $(stat -c %u "$ENVFILE") == 0 ]]
 TARGET="$1"
 [[ $EUID -eq 0 && $TARGET =~ ^[0-9a-f]{40}$ ]]
 cd "$APP"
@@ -58,7 +58,6 @@ BACKUP=/root/hjops-backups/pre-jack6-$STAMP
 CHECK=/opt/hjops-jack6-check-$STAMP
 install -d -m 0700 "$BACKUP"
 cp -a -- "$ENVFILE" "$BACKUP/runtime.env"
-chmod 0600 "$BACKUP/runtime.env"
 printf '%s\n' "$PREVIOUS" > "$BACKUP/previous-revision"
 printf '%s\n' "$TARGET" > "$BACKUP/target-revision"
 NAMES=("$SERVICE")
@@ -98,7 +97,8 @@ rollback() {
     for ((i=${#NAMES[@]}-1;i>=0;i--)); do systemctl stop "${NAMES[i]}"; done
     cd "$APP"
     if [[ $ENV_CHANGED -eq 1 ]]; then
-      if ! cp -a -- "$BACKUP/runtime.env" "$ENVFILE.rollback.$" || ! mv -fT -- "$ENVFILE.rollback.$" "$ENVFILE"; then
+      RESTORE=$(mktemp /etc/.jack61-restore-XXXXXX) || exit "$rc"
+      if ! cp -a -- "$BACKUP/runtime.env" "$RESTORE" || ! mv -fT -- "$RESTORE" "$ENVFILE"; then
         echo "CRITICAL: environment restore failed; services left stopped; backup $BACKUP" >&2
         exit "$rc"
       fi
@@ -116,6 +116,7 @@ for name in "${TIMERS[@]}"; do systemctl stop "$name"; done
 for name in hi-jack-ops-updater.service hi-jack-ops-dev-installer.service hi-jack-ops-developer.service; do
   if systemctl is-active --quiet "$name"; then echo "Stop: $name active"; exit 1; fi
 done
+cmp -s "$ENVFILE" "$BACKUP/runtime.env"
 STOPPED=1
 for ((i=${#NAMES[@]}-1;i>=0;i--)); do systemctl stop "${NAMES[i]}"; done
 # After stopping, refuse switching code if a mission appeared during rehearsal.
@@ -149,7 +150,6 @@ for p in src.rglob("*"):
 print("Local OPS data backup verified")
 PY
 git -c core.hooksPath=/dev/null checkout --detach "$TARGET"
-ENV_CHANGED=1
 python3 - "$ENVFILE" "$BACKUP/runtime.env" <<'PY'
 import os,re,sys,tempfile
 from pathlib import Path
@@ -175,8 +175,9 @@ try:
     os.replace(tmp,p)
 finally:
     if os.path.exists(tmp):os.unlink(tmp)
-print("Scoped local actions, routing and independent review enabled")
 PY
+ENV_CHANGED=1
+echo "Scoped local actions, routing and independent review enabled"
 SINCE=$(date +%s)
 for name in "${NAMES[@]}"; do systemctl start "$name"; done
 for name in "${NAMES[@]}"; do systemctl is-active --quiet "$name"; done
