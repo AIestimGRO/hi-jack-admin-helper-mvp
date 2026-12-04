@@ -21,7 +21,7 @@ Q=r"\d{1,7}(?:[.,]\d{1,3})?"
 ENTRY=re.compile(
     rf"(?P<name>[^0-9\n|;]{{1,100}}?)\s+фактическ(?:ое|ий)\s+(?:количество|остаток)\s*[:=]?\s*"
     rf"(?P<actual>{Q})\s*(?:шт\.?\s*)?в\s+системе\s*[:=]?\s*(?P<system>-?{Q})\s*(?:шт\.?\s*)?"
-    rf"(?:(?:количество\s+)?продано(?:\s+позиций)?|количество\s+проданных\s+позиций)\s*"
+    rf"(?:(?:количество\s+)?продано(?:\s+позиций)?|количество\s+продан{{1,2}}ых\s+позиций)\s*"
     rf"[«\"“]?\s*бш\s*[»\"”]?\s*[:=]?\s*(?P<sold>{Q})\s*(?:шт\.?)?",re.I)
 FORMAT=re.compile(rf"(?P<name>[^|\n]{{1,100}})\|\s*(?P<actual>{Q})\s*\|\s*(?P<system>-?{Q})\s*\|\s*(?P<sold>{Q})")
 MAX_ROWS=24
@@ -72,6 +72,11 @@ def schema(db):
         unit_id TEXT NOT NULL, actual TEXT NOT NULL, system_reported TEXT NOT NULL,
         bsh_sold TEXT NOT NULL, alias_ids TEXT NOT NULL, anchor_json TEXT,
         PRIMARY KEY(report_id,store_id,product_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS physical_inventory_recovery(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER NOT NULL,
+        actor INTEGER NOT NULL, previous_rows TEXT NOT NULL, previous_reason TEXT NOT NULL,
+        new_rows TEXT NOT NULL, new_reason TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
     db.execute("CREATE INDEX IF NOT EXISTS physical_inventory_lookup ON physical_inventory_counts(organization_id,store_id,product_id,report_id)")
 
 def balances(catalog,stock,org,config):
@@ -126,6 +131,23 @@ def bind_rows(rows,catalog,stock,org,config,stock_at,observed_at):
             "identity":"exact" if exact else "prefix_candidate","anchor":anchor})
     return resolved
 
+def resolve_count(text,catalog,stock,org,config,stock_at,observed_at):
+    """Keep the original numeric evidence even when a SKU cannot be bound."""
+    rows=parse_count(text)
+    resolved=[]
+    seen=set()
+    for r in rows:
+        try:
+            bound=bind_rows([r],catalog,stock,org,config,stock_at,observed_at)[0]
+            key=(bound["store_id"],bound["product_id"])
+            if key in seen:raise ValueError("Повторная привязка товара и склада")
+            seen.add(key)
+            resolved.append(bound)
+        except ValueError as exc:
+            resolved.append({**r,"binding_error":str(exc)[:240]})
+    failed=[r["name"] for r in resolved if "binding_error" in r]
+    return resolved,("Нужно уточнить карточки iiko: "+", ".join(failed) if failed else "")
+
 def render_rows(rows):
     return "\n".join(f"{r.get('catalog_name',r['name'])}"+(f" · {r['store_name']}" if r.get("store_name") else "")+
         f": факт {r['actual']}; система {r['system']}; продано БШ {r['sold']}"+
@@ -133,7 +155,8 @@ def render_rows(rows):
         ("; БШ: "+", ".join(r["alias_names"]) if r.get("alias_names") else "")+
         (" (связь БШ требует отдельного подтверждения)" if r.get("candidate_alias_ids") else "")+
         (f"; SKU {r['product_id']}; ед. ID {r['unit_id']}" if r.get("product_id") else "")+
-        ("; подбор по началу названия — проверь точную карточку" if r.get("identity")=="prefix_candidate" else "")
+        ("; подбор по началу названия — проверь точную карточку" if r.get("identity")=="prefix_candidate" else "")+
+        ("; "+r["binding_error"] if r.get("binding_error") else "")
         for r in rows)
 
 def project(row,catalog,stock,org,config,stock_at):
@@ -181,8 +204,8 @@ class InventoryLedger:
         try:
             parsed=parse_count(text)
             catalog,stock,cat_at,at,config=self.inputs()
-            parsed=bind_rows(parsed,catalog,stock,self.iiko.org,config,at,observed)
-            status="pending"
+            parsed,reason=resolve_count(text,catalog,stock,self.iiko.org,config,at,observed)
+            status="unresolved" if reason else "pending"
         except (ValueError,KeyError,TypeError,OSError) as exc:
             status="unresolved";reason=str(exc)[:240] if isinstance(exc,ValueError) else "нет подтверждённых исходных данных"
         except Exception:
@@ -217,7 +240,7 @@ class InventoryLedger:
         if cmd=="/inventory":
             return self.status(tail.strip())
         if cmd=="/inventory_recover":
-            return self.recover(tail.strip())
+            return self.recover(tail.strip(),actor=actor)
         if not tail.strip().isdigit() or len(tail.strip())>18:return "Укажи ID пересчёта."
         n=int(tail)
         row=self.db.execute("SELECT * FROM physical_inventory_reports WHERE id=? AND organization_id=? AND status IN ('pending','unresolved')",(n,self.iiko.org)).fetchone()
@@ -245,7 +268,7 @@ class InventoryLedger:
         self.db.execute("UPDATE physical_inventory_reports SET status='approved',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'",(actor,n))
         return f"Пересчёт #{n} принят: {len(original)} позиций. История сохранена. iiko не изменена. /inventory — актуальные наблюдения."
 
-    def recover(self,tail):
+    def recover(self,tail,*,actor=None):
         # Recover an existing exact task comment; never replay Telegram or
         # fabricate an observation timestamp from the recovery time.
         if not tail.isdecimal() or len(tail)>9:return "Формат: /inventory_recover НОМЕР_ЗАДАЧИ"
@@ -255,8 +278,27 @@ class InventoryLedger:
         c=self.db.execute("SELECT * FROM r14_task_comments WHERE item_id=?",(item_id,)).fetchone()
         if not row or not c or row["source_chat_id"] not in task_groups(self.s) or c["sender"]!=row["user_id"] or not looks_like_count(c["body"]):
             return "В последнем сохранённом комментарии нет подходящего отчёта назначенного исполнителя. Нужен исходный пересчёт."
-        if self.db.execute("SELECT 1 FROM physical_inventory_reports WHERE id=?",(c["update_id"],)).fetchone():
-            return "Этот пересчёт уже сохранён. /inventory_pending или /inventory."
+        existing=self.db.execute("SELECT * FROM physical_inventory_reports WHERE id=? AND organization_id=?",(c["update_id"],self.iiko.org)).fetchone()
+        if existing:
+            if existing["status"]!="unresolved":
+                return "Этот пересчёт уже сохранён. /inventory_pending или /inventory."
+            if existing["actor"]!=row["user_id"] or existing["item_id"]!=item_id or existing["raw_text"]!=c["body"]:
+                return "Исходные данные пересчёта отличаются; запись не изменена."
+            # Reprocess the archived source, never fabricate a new count.
+            try:
+                catalog,stock,cat_at,at,config=self.inputs()
+                parsed,reason=resolve_count(existing["raw_text"],catalog,stock,self.iiko.org,config,at,existing["observed_at"])
+            except (ValueError,TypeError,KeyError,OSError) as exc:
+                return "Повторный разбор не завершён: "+(str(exc)[:240] if isinstance(exc,ValueError) else "нет подтверждённого источника")
+            preview=render_rows(parsed)
+            if len(preview)>3000:reason="Карточка слишком велика для полного согласования."
+            status="unresolved" if reason else "pending"
+            self.db.execute("INSERT INTO physical_inventory_recovery(report_id,actor,previous_rows,previous_reason,new_rows,new_reason) VALUES(?,?,?,?,?,?)",
+                (existing["id"],actor or self.s.owner_user_id,existing["rows_json"],existing["reason"],pack(parsed),reason))
+            self.db.execute("UPDATE physical_inventory_reports SET rows_json=?,reason=?,status=?,catalog_at=?,stock_at=? WHERE id=? AND status='unresolved'",
+                (pack(parsed),reason,status,cat_at,at,existing["id"]))
+            suffix=("Уточни только спорные позиции. Исходный пересчёт сохранён." if reason else f"Проверь SKU, склад, единицы и количества. /inventory_confirm {existing['id']} — сохранить факт.")
+            return f"Пересчёт #{existing['id']} — повторный разбор исходного сообщения.\n"+preview[:3000]+"\n"+reason+"\n"+suffix
         history=self.db.execute("SELECT created_at FROM task_history WHERE item_id=? AND actor_user_id=? AND action IN ('r14_comment','r14_progress') AND detail=? ORDER BY id DESC",(item_id,c["sender"],c["body"])).fetchall()
         if len(history)!=1:return "Не удалось однозначно определить время исходного отчёта."
         observed=datetime.fromisoformat(history[0][0]).replace(tzinfo=timezone.utc).isoformat()
