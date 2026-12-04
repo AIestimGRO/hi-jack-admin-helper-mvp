@@ -41,10 +41,18 @@ def authenticated(settings, message):
             and not message.get("sender_chat")
             and not any(message.get(k) for k in ("forward_origin","forward_date","forward_from","forward_from_chat","is_automatic_forward","via_bot")))
 
-def catalog():
-    return "OWNER CONTROL — доступ из личного чата\n" + "\n".join(
-        c.name+": "+", ".join(c.commands)+("\n"+c.note if c.note else "") for c in CAPABILITIES
-    )+"\n/owner КОМАНДА — единый вход. Действуют проверки и подтверждения соответствующего модуля."
+def catalog(*, legacy_development=True, legacy_updates=True):
+    hidden=set()
+    if not legacy_development: hidden.update({"/dev","/dev_model","/dev_models","/dev_publish","/dev_resume","/dev_rollback"})
+    if not legacy_updates: hidden.add("/update")
+    lines=[]
+    for c in CAPABILITIES:
+        commands=[cmd for cmd in c.commands if cmd not in hidden]
+        note=c.note
+        if c.name=="Разработка и диагностика" and (not legacy_development or not legacy_updates):
+            note="Технические изменения — через ChatGPT; /health — диагностика. /dev_stop касается только старого контура."
+        lines.append(c.name+": "+", ".join(commands)+("\n"+note if note else ""))
+    return "OWNER CONTROL — доступ из личного чата\n" + "\n".join(lines)+"\n/owner КОМАНДА — единый вход. Действуют проверки и подтверждения соответствующего модуля."
 
 # Exact, anchored aliases avoid accidentally interpreting a quoted instruction or
 # an ambiguous conversational request as a mutation.
