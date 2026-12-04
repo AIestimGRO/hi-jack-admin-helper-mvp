@@ -198,6 +198,9 @@ class StockDesk:
         return "Подтверждённые турниры (МСК):\n"+("\n".join(f"{r['day']} {r['start']}" for r in rows) or "Нет. /tournament_day ДАТА ВРЕМЯ")
 
     def owner_command(self,text,actor,now=None):
+        if getattr(self.iiko,"inventory",None):
+            answer=self.iiko.inventory.owner_command(text,actor)
+            if answer is not None:return answer
         cmd=_cmd(text)
         if cmd not in OWNER_COMMANDS: return None
         if actor!=self.s.owner_user_id: return "Доступно только владельцу."
