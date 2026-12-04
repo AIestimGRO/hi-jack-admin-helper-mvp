@@ -543,3 +543,58 @@ def test_all_existing_document_formats_render_and_read(env,monkeypatch,ext):
     data=e.st.conn.execute("SELECT data,name FROM agent_artifacts WHERE id=900").fetchone()
     assert "125" in read_document(data["name"],data["data"])[0]
     assert v["data"]["readback"]=="nonempty"
+
+
+def test_referential_followup_before_model_choice_keeps_mission_and_card(env):
+    e=env;msg(e.a,940,"Проверь состояние клуба");route(e,"deep");drain(e)
+    before=e.a.missions.row(940)
+    msg(e.a,941,"А какие из этих проблем ты считаешь наиболее критичными и почему?")
+    assert e.a.missions.row(941) is None
+    m=e.a.missions.row(940)
+    assert m["status"]=="wait_model" and m["revision"]==before["revision"]
+    assert m["prompt_hash"]==before["prompt_hash"] and m["updated"]==before["updated"]
+    assert "критичными" in json.loads(m["context"])[0]["owner_answer"]
+    drain(e);click(e,942,940,"standard")
+    assert status(e,940)=="plan"
+    step(e,action("health"));step(e)
+    step(e,action(kind="finish",message="Проверено",evidence=[last_step(e,940)["id"]]))
+    assert status(e,940)=="answered"
+
+def test_unanchored_referential_after_delivered_report(env):
+    e=env;msg(e.a,950,"Проверь задачи");route(e)
+    step(e,action("tasks"));step(e)
+    step(e,action(kind="finish",message="Задачи проверены",evidence=[last_step(e,950)["id"]]));drain(e)
+    msg(e.a,951,"А какие из этих проблем самые критичные?")
+    m=e.a.missions.row(951)
+    assert m["status"]=="route" and m["active_step"] is None
+    assert json.loads(m["context"])[0]["previous_mission"]==950
+
+def test_invalid_model_decision_corrected_once_same_budget(env):
+    e=env;msg(e.a,960,"Проверь состояние");route(e)
+    e.model.answers.extend([action("health",message="a"*2001),action("health")])
+    step(e)
+    assert status(e,960)=="execute"
+    assert json.loads(e.model.calls[-1]["input"])["validation_error"]=="message_length_or_safety"
+    assert e.st.conn.execute("SELECT COUNT(*) FROM agent_calls WHERE mission_id=960 AND state='invalid'").fetchone()[0]==1
+    assert e.st.conn.execute("SELECT COUNT(*) FROM agent_steps WHERE mission_id=960").fetchone()[0]==1
+    with connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM api_mission_usage WHERE mission='jack6:456:960'").fetchone()[0]==3
+    step(e)
+    assert last_step(e,960)["state"]=="done"
+
+def test_invalid_model_decision_stops_after_one_correction(env):
+    e=env;msg(e.a,970,"Проверь состояние");route(e)
+    e.model.answers.extend([action("health",message="a"*2001),action("health",message="a"*2001)])
+    step(e)
+    assert status(e,970)=="blocked"
+    assert "дважды" in e.a.missions.row(970)["final"]
+    assert not last_step(e,970)
+
+def test_referential_pending_multiple_missions_never_guesses(env):
+    e=env
+    for i in (980,981):
+        msg(e.a,i,"Проверь сложный вопрос");route(e,"deep");drain(e)
+    msg(e.a,982,"А какие из этих проблем самые критичные?")
+    assert e.a.missions.row(982) is None
+    assert status(e,980)==status(e,981)=="wait_model"
+    assert not last_step(e,980) and not last_step(e,981)

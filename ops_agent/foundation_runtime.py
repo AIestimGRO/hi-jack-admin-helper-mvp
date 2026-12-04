@@ -2,6 +2,7 @@
 import os
 import time
 import json
+import hashlib
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from . import event_bus
@@ -107,7 +108,12 @@ def risks(db):
         if n: findings.append(f"Просроченные утверждённые задачи: {n}. Проверить /board.")
     if "delivery_failures" in tables:
         n=count("SELECT COUNT(*) FROM delivery_failures f JOIN outgoing o ON o.id=f.outgoing_id WHERE f.terminal=1 AND o.sent_at IS NULL")
-        if n: findings.append(f"Неподтверждённые доставки с исчерпанными попытками: {n}.")
+        if n:
+            findings.append(f"Неподтверждённые доставки: {n}. Не отправлять повторно без сверки.")
+            for r in db.execute("""SELECT o.id,o.target_chat_id,f.category,f.http_code,f.attempts
+                FROM delivery_failures f JOIN outgoing o ON o.id=f.outgoing_id
+                WHERE f.terminal=1 AND o.sent_at IS NULL ORDER BY o.id DESC LIMIT 5"""):
+                findings.append(f"Доставка #{r[0]} · чат {r[1]} · {r[2]} · HTTP {r[3] if r[3] is not None else 'нет ответа'} · попыток {r[4]}.")
     n=count("SELECT COUNT(*) FROM foundation_deliveries WHERE state='dead'")
     if n: findings.append(f"События в dead-letter: {n}.")
     return findings
@@ -208,6 +214,26 @@ def capture_snapshots(agent):
             key="snapshot:"+hashlib.sha256((service+":"+stamp).encode()).hexdigest()
             event_bus.publish(agent.store.conn,key,"integration.snapshot",0,{"service":service,"state":"ok"})
 
+def notify_risk_changes(store,owner,problems):
+    """Persist the latest risk state across restarts. Never clear failures.
+    API spend counters fluctuate; only threshold/category changes are alerts."""
+    db=store.conn
+    db.execute("""CREATE TABLE IF NOT EXISTS foundation_risk_notice(
+       owner INTEGER PRIMARY KEY,fingerprint TEXT NOT NULL,revision INTEGER NOT NULL,
+       active INTEGER NOT NULL,updated REAL NOT NULL)""")
+    stable=sorted(x.split(" — ",1)[0] if x.startswith("API:") else x for x in problems)
+    fingerprint=hashlib.sha256(json.dumps(stable,ensure_ascii=False).encode()).hexdigest()
+    prior=db.execute("SELECT fingerprint,revision,active FROM foundation_risk_notice WHERE owner=?",(owner,)).fetchone()
+    if prior and prior[0]==fingerprint:return
+    rev=(prior[1] if prior else 0)+1
+    if problems:
+        store.queue(f"foundation-risk-change:{owner}:{rev}",owner,"JACK • изменение рисков\n"+"\n".join(problems)[:3000]+"\nНеизменившиеся риски — в ежедневной сводке.")
+    elif prior and prior[2]:
+        store.queue(f"foundation-risk-change:{owner}:{rev}",owner,"JACK • контроль рисков\nРанее обнаруженные риски больше не выявляются. Это не подтверждает доставку ранее неотправленных сообщений.")
+    db.execute("""INSERT INTO foundation_risk_notice VALUES(?,?,?,?,?)
+      ON CONFLICT(owner) DO UPDATE SET fingerprint=excluded.fingerprint,revision=excluded.revision,
+      active=excluded.active,updated=excluded.updated""",(owner,fingerprint,rev,int(bool(problems)),time.time()))
+
 def tick(agent):
     if os.getenv("HJOPS_FOUNDATION_ENABLED")!="true": return
     db=agent.store.conn
@@ -218,13 +244,12 @@ def tick(agent):
         agent._last_foundation_snapshot=time.monotonic()
     drain(agent.store)
     if os.getenv("HJOPS_PROACTIVE_ENABLED")!="true" or not agent.settings.sending_enabled: return
-    now=datetime.now(timezone.utc);bucket=int(now.timestamp()//3600)
+    now=datetime.now(timezone.utc)
     with db:
         problems=risks(db)
         from .api_budget import risk_summary
         problems.extend(risk_summary())
-        if problems:
-            agent.store.queue(f"foundation-risk:{bucket}",agent.settings.owner_user_id,"JACK • контроль рисков\n"+"\n".join(problems))
+        notify_risk_changes(agent.store,agent.settings.owner_user_id,problems)
     day=now.astimezone(ZoneInfo("Europe/Moscow")).date().isoformat()
     key="foundation-business:"+day
     if now.astimezone(ZoneInfo("Europe/Moscow")).hour<13 or db.execute("SELECT 1 FROM outgoing WHERE event_key=?",(key,)).fetchone(): return
@@ -233,5 +258,6 @@ def tick(agent):
         lines=["Бизнес-аналитика: данные недоступны; выводы не формируются."]
     except Exception:
         lines=["Бизнес-аналитика: ошибка чтения/проверки данных; выводы не формируются."]
+    if problems:lines=list(lines)+["Нерешённые риски:"]+problems
     if lines:
-        with db: agent.store.queue(key,agent.settings.owner_user_id,"JACK • аналитика\n"+"\n".join(lines))
+        with db: agent.store.queue(key,agent.settings.owner_user_id,"JACK • аналитика\n"+"\n".join(lines)[:3500])

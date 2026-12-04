@@ -211,3 +211,36 @@ def test_learning_requires_unchanged_source(tmp_path,monkeypatch):
         db.execute("UPDATE observations SET body='Edited'")
         answer=agent.multichat.review(1,True,456)
         assert "Источник" in answer and db.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]==0
+
+
+def test_risk_change_dedup_persists_and_preserves_delivery(tmp_path):
+    from ops_agent.bot import delivery_schema,record_delivery_failure,TelegramError
+    s=Store(tmp_path/"risk.sqlite")
+    with s.conn:
+        foundation_runtime.install(s.conn)
+        delivery_schema(s)
+        oid=s.queue("original",-100,"PRIVATE MESSAGE")
+        row=s.conn.execute("SELECT * FROM outgoing WHERE id=?",(oid,)).fetchone()
+        record_delivery_failure(s,row,TelegramError("error",code=400,category="missing_reply"))
+        problems=foundation_runtime.risks(s.conn)
+        assert any("Доставка #"+str(oid) in x and "missing_reply" in x for x in problems)
+        assert "PRIVATE MESSAGE" not in repr(problems)
+        foundation_runtime.notify_risk_changes(s,123,problems)
+    s.conn.close()
+    s=Store(tmp_path/"risk.sqlite")
+    with s.conn:
+        foundation_runtime.notify_risk_changes(s,123,foundation_runtime.risks(s.conn))
+        assert s.conn.execute("SELECT COUNT(*) FROM outgoing WHERE event_key LIKE 'foundation-risk-change:%'").fetchone()[0]==1
+        assert s.conn.execute("SELECT terminal FROM delivery_failures WHERE outgoing_id=?",(oid,)).fetchone()[0]==1
+        s.sent(oid,777)
+        foundation_runtime.notify_risk_changes(s,123,foundation_runtime.risks(s.conn))
+        assert s.conn.execute("SELECT COUNT(*) FROM outgoing WHERE event_key LIKE 'foundation-risk-change:%'").fetchone()[0]==2
+    s.conn.close()
+
+def test_risk_budget_fluctuations_do_not_spam(tmp_path):
+    s=Store(tmp_path/"risk.sqlite")
+    with s.conn:
+        foundation_runtime.notify_risk_changes(s,123,["API: дневной бюджет — 0.8100/1.0000 USD (локальная оценка)."])
+        foundation_runtime.notify_risk_changes(s,123,["API: дневной бюджет — 0.9900/1.0000 USD (локальная оценка)."])
+        assert s.conn.execute("SELECT COUNT(*) FROM outgoing WHERE event_key LIKE 'foundation-risk-change:%'").fetchone()[0]==1
+    s.conn.close()
