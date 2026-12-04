@@ -107,12 +107,12 @@ def risks(db):
             AND julianday(t.due_at_utc)<julianday('now')""")
         if n: findings.append(f"Просроченные утверждённые задачи: {n}. Проверить /board.")
     if "delivery_failures" in tables:
-        n=count("SELECT COUNT(*) FROM delivery_failures f JOIN outgoing o ON o.id=f.outgoing_id WHERE f.terminal=1 AND o.sent_at IS NULL")
+        n=count("SELECT COUNT(*) FROM delivery_failures f JOIN outgoing o ON o.id=f.outgoing_id WHERE f.terminal=1 AND o.sent_at IS NULL AND o.event_key NOT LIKE 'foundation-risk%'")
         if n:
             findings.append(f"Неподтверждённые доставки: {n}. Не отправлять повторно без сверки.")
             for r in db.execute("""SELECT o.id,o.target_chat_id,f.category,f.http_code,f.attempts
                 FROM delivery_failures f JOIN outgoing o ON o.id=f.outgoing_id
-                WHERE f.terminal=1 AND o.sent_at IS NULL ORDER BY o.id DESC LIMIT 5"""):
+                WHERE f.terminal=1 AND o.sent_at IS NULL AND o.event_key NOT LIKE 'foundation-risk%' ORDER BY o.id DESC LIMIT 5"""):
                 findings.append(f"Доставка #{r[0]} · чат {r[1]} · {r[2]} · HTTP {r[3] if r[3] is not None else 'нет ответа'} · попыток {r[4]}.")
     n=count("SELECT COUNT(*) FROM foundation_deliveries WHERE state='dead'")
     if n: findings.append(f"События в dead-letter: {n}.")

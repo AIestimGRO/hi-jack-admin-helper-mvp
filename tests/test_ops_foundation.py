@@ -244,3 +244,17 @@ def test_risk_budget_fluctuations_do_not_spam(tmp_path):
         foundation_runtime.notify_risk_changes(s,123,["API: дневной бюджет — 0.9900/1.0000 USD (локальная оценка)."])
         assert s.conn.execute("SELECT COUNT(*) FROM outgoing WHERE event_key LIKE 'foundation-risk-change:%'").fetchone()[0]==1
     s.conn.close()
+
+
+def test_failed_risk_notification_does_not_generate_alert_loop(tmp_path):
+    from ops_agent.bot import delivery_schema,record_delivery_failure,TelegramError
+    s=Store(tmp_path/"risk.sqlite")
+    with s.conn:
+        foundation_runtime.install(s.conn)
+        delivery_schema(s)
+        oid=s.queue("foundation-risk:old",123,"Old notice")
+        row=s.conn.execute("SELECT * FROM outgoing WHERE id=?",(oid,)).fetchone()
+        record_delivery_failure(s,row,TelegramError("error",code=403,category="blocked"))
+        assert not any("Доставка #"+str(oid) in x for x in foundation_runtime.risks(s.conn))
+        assert s.conn.execute("SELECT terminal FROM delivery_failures WHERE outgoing_id=?",(oid,)).fetchone()[0]==1
+    s.conn.close()
