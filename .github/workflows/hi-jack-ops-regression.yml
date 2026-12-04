@@ -10,6 +10,7 @@ on:
       - feature/hj-ops-r40-jackclub-reliability
       - feature/hj-ops-production-foundation
       - feature/jack6-agent-runtime
+      - feature/jack62-deterministic-schedule
   pull_request:
     paths:
       - 'ops_agent/**'
@@ -39,6 +40,7 @@ jobs:
           python -m compileall -q ops_agent
           python -m py_compile deploy/jack6-preflight.py deploy/jack-dev-installer.py
           bash -n deploy/jack6-stage-code.sh
+          bash -n deploy/jack62-activate.sh
       - name: Full R1 and R2.1 regression
         run: python -m pytest -q -p no:cacheprovider tests/test_ops_*.py
       - name: JACK CLUB regression
