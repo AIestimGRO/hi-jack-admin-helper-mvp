@@ -15,12 +15,7 @@ def norm(value):
 DEFAULT_NAMES = {
     **{name:"simplified" for name in PERISHABLES},
     "вода фильтрованная":"excluded", "фильтрованная вода":"excluded",
-    "entry":"excluded", "re-entry":"excluded", "reentry":"excluded",
-    "add-on":"excluded", "addon":"excluded", "free entry":"excluded",
-    "free re-entry":"excluded", "free reentry":"excluded",
-    "free add-on":"excluded", "free addon":"excluded",
-    "энтри":"excluded", "реэнтри":"excluded", "аддон":"excluded",
-    "фриэнтри":"excluded", "фриреэнтри":"excluded", "фриаддон":"excluded",
+
 }
 
 
