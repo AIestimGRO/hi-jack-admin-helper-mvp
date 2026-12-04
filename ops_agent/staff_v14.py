@@ -498,7 +498,8 @@ class StaffDesk:
         self.queue(f"owner-progress:{n}:{code}:{token}",author,text,
                    _markup([_button(f"Открыть #{n}",f"r14:open:{n}")]))
  
-    def note(self,row,sender,text,update,explicit=False):
+    def note(self,row,sender,text,update,explicit=False,*,chat=None):
+        if chat is not None and getattr(self,'inventory',None):self.inventory.capture(row,sender,text,update,chat)
         value=clean(text,500)
         if not value:return
         n=row["id"]
@@ -739,6 +740,7 @@ class StaffDesk:
             {"inline_keyboard":[[_button(f"Открыть #{r['id']}",f"r14:open:{r['id']}")] for r in rows[:16]]},raw=True)
 
     def report(self,row,sender,text,photo,update,chat):
+        if getattr(self,'inventory',None):self.inventory.capture(row,sender,text,update,chat)
         text=clean(text,1000)
         if not text and not photo: return False
         n=row["id"]
@@ -781,7 +783,7 @@ class StaffDesk:
         value=clean(text,500)
         if not value: return
         if action=="progress" and compact():
-            self.note(row,sender,value,update,explicit=True)
+            self.note(row,sender,text,update,explicit=True,chat=chat)
             return
         if action=="due":
             parsed=as_utc(value)
@@ -1051,8 +1053,8 @@ class StaffDesk:
                 if row["source_message_id"]==mid or (anchor and anchor[0]==mid): found.append(row)
             if len(found)==1 and not (pending and pending["sent_message_id"]==mid):
                 if self.store.record_update(update):
-                    row=found[0];value=clean(text,500)
-                    self.note(row,sender,value,update)
+                    row=found[0]
+                    self.note(row,sender,text,update,chat=chat)
                     self.refresh()
                 return True
         if pending and (private or (pending["sent_message_id"] and reply.get("message_id")==pending["sent_message_id"])) and not text.startswith("/"):
