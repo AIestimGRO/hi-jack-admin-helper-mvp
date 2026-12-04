@@ -228,7 +228,17 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
         (f.terminal=0 AND f.next_at<=?)) ORDER BY o.id LIMIT 20""", (now,)).fetchall()
     for row in rows:
         target = int(row["target_chat_id"])
-        if str(row["event_key"]).startswith("agent-send:"):
+        # Retire pending legacy reminders whose destination is no longer
+        # operational. A stale test-chat reminder must not leak on upgrade.
+        from .manager import routine_targets
+        key=str(row["event_key"])
+        if key.startswith("routine:"):
+            scope=routine_targets(settings,store.conn)
+            old_open=re.fullmatch(r"routine:opening-no-report:(-?\d+):\d{4}-\d{2}-\d{2}",key)
+            if (target!=settings.owner_user_id and target not in scope) or (old_open and int(old_open[1]) not in scope):
+                store.sent(row["id"])
+                continue
+        if key.startswith("agent-send:"):
             step=agent_delivery.claim(settings,store,row)
             if step is None: continue
             payload={"chat_id":target,"text":row["text"]}
