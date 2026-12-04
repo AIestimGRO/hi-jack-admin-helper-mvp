@@ -118,3 +118,29 @@ def text_data(tool,data):
         return "\n".join(f"{k}: {v if isinstance(v,str) else json.dumps(v,ensure_ascii=False)}" for k,v in data.items())[:3100]
     import json
     return json.dumps(data,ensure_ascii=False,indent=2)[:3000]
+
+
+# A single FAST routing call may identify an unfamiliar wording of a known
+# READ workflow. The model supplies only an enum, never executable arguments,
+# a date, an approval, or a mutation. More complex goals retain the planner.
+MODEL_READS={"tasks":("tasks",{}),"staff":("staff",{}),"stock":("iiko_summary",{"kind":"stock"}),"health":("health",{})}
+MODEL_INTENTS=("none","review_yesterday_ask","review_yesterday_rating","review_yesterday_finance","review_yesterday_both",*MODEL_READS)
+
+def from_model_intent(name,goal,now=None):
+    if name not in MODEL_INTENTS or name=="none" or not isinstance(goal,str) or len(goal)>280:
+        return None
+    from .agent_intents import normalize,YESTERDAY,BLOCK
+    x=normalize(goal)
+    if any(c in goal for c in ('\n',';','"','«','»','/')) or BLOCK.search(x):
+        return None
+    if name.startswith("review_yesterday_") and YESTERDAY.search(x):
+        mode=name.removeprefix("review_yesterday_")
+        return {"version":VERSION,"kind":"review","mode":mode,
+                "day":((now or datetime.now(MSK)).astimezone(MSK).date()-timedelta(days=1)).isoformat(),
+                "allow_prepare":False,"intent":"yesterday_tournament_review","source":"model_route"}
+    # A model-proposed ordinary read must not silently ignore explicit dates,
+    # numbers or scope. The deterministic tool receives only fixed arguments.
+    if name in MODEL_READS and not re.search(r"\d|\b(?:вчера|вчерашн\w*|утром|вечером|сегодняшн\w*|завтра|прошл\w*|период\w*|только|отдельно)\b",x):
+        tool,args=MODEL_READS[name]
+        return {"version":VERSION,"kind":"read","tool":tool,"args":dict(args),"source":"model_route"}
+    return None
