@@ -322,6 +322,36 @@ class StaffDesk:
                     if self.store.record_update(update):
                         self.queue(f"attendance:clock:{update}",chat,"Во сколько пришёл? Ответь «Да, в ЧЧ:ММ».",reply=message["message_id"])
                     return True
+        from .agent_workflows import enabled as local_intents_enabled
+        from .agent_intents import short_arrival
+        if local_intents_enabled() and short_arrival(value):
+            if any(message.get(k) for k in ("forward_origin","forward_date","forward_from","forward_from_chat","is_automatic_forward","via_bot","sender_chat")) or (message.get("from") or {}).get("is_bot"):
+                return False
+            if self.attendance(now).get(sender,("",""))[0]=="present":
+                return False
+            local=now.astimezone(MSK)
+            # Only a delivered, same-chat, same-day question from JACK can
+            # turn this ambiguous phrase into direct employee confirmation.
+            anchored=False
+            if reply:
+                anchor=self.db.execute("SELECT event_key FROM outgoing WHERE target_chat_id=? AND sent_message_id=? AND sent_at>=datetime('now','-2 hours') ORDER BY id DESC LIMIT 1",(chat,reply)).fetchone()
+                anchored=bool(anchor and str(anchor[0])==f"r14:attendance:ask:{chat}:{day}")
+                if not anchored:return False
+            if anchored:
+                if self.store.record_update(update):
+                    self.mark_attendance(sender,"На смене",now)
+                    self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=? AND chat_id=?",(sender,chat))
+                    self.queue(f"attendance:present:{update}",chat,f"{self.name(sender)}: явка подтверждена со слов сотрудника ({local:%H:%M} МСК — время сообщения, не время прибытия).",reply=message["message_id"])
+                    self.sync(now)
+                return True
+            if not (13<=local.hour<16):
+                return False
+            # During opening, ask a short question rather than treating an
+            # unanchored conversational "я тут" as attendance.
+            if self.store.record_update(update) and not q:
+                oid=self.queue(f"attendance:clarify:{update}",chat,f"{self.name(sender)}, ты уже в клубе, на смене? Во сколько пришёл? Ответь «Да, в ЧЧ:ММ» или «Нет».",reply=message["message_id"])
+                if oid:self.db.execute("INSERT OR REPLACE INTO r14_attendance_query(user_id,chat_id,day,prompt_id) VALUES(?,?,?,?)",(sender,chat,day,oid))
+            return True
         if reply and not q:
             original=self.db.execute("SELECT event_key FROM outgoing WHERE target_chat_id=? AND sent_message_id=? ORDER BY id DESC LIMIT 1",(chat,reply)).fetchone()
             original_text=str((message.get("reply_to_message") or {}).get("text",""))[:300]
