@@ -394,7 +394,7 @@ class StaffDesk:
         if not self.role(sender):
             return None
         text = clean(text, 300)
-        if re.search(r"\b(?:не\s+(?:на|приш\w*|явил\w*)|если|завтра|вчера)\b", text, re.I):
+        if re.search(r"\b(?:не\s+(?:на|приш\w*|явил\w*|опозда\w*|опаздыва\w*|задерж\w*)|если|завтра|вчера)\b", text, re.I):
             return None
         now = now or datetime.now(timezone.utc)
         previous=self.attendance(now).get(sender,("",""))[0]
@@ -1013,6 +1013,21 @@ class StaffDesk:
         elif chat not in task_groups(self.s):
             return False
         elif not employee and not ismanager: return False
+        from .agent_workflows import enabled as local_intents_enabled
+        if local_intents_enabled() and not private and employee and DIRECT_RUDENESS.fullmatch(text.strip()):
+            # Only direct speech to JACK, not swearing about a situation,
+            # quoted material or an ordinary complaint to a colleague.
+            mid=(message.get("reply_to_message") or {}).get("message_id")
+            anchored=bool(type(mid) is int and self.db.execute("SELECT 1 FROM outgoing WHERE target_chat_id=? AND sent_message_id=?",(chat,mid)).fetchone())
+            named=bool(re.match(r"^джек[, !:]",text.strip(),re.I))
+            untrusted=any(message.get(k) for k in ("forward_origin","forward_date","forward_from","forward_from_chat","is_automatic_forward","via_bot","sender_chat")) or (message.get("from") or {}).get("is_bot")
+            if not untrusted and (anchored or named):
+                if self.store.record_update(update):
+                    state,eta=self.attendance().get(sender,("",""))
+                    attendance_reply=bool(anchored and self.db.execute("SELECT 1 FROM outgoing WHERE target_chat_id=? AND sent_message_id=? AND event_key LIKE 'r14:attendance:%'",(chat,mid)).fetchone())
+                    fact=f" Время, которое ты сообщил, уже зафиксировано: {eta}. По прибытии подтверди явку." if attendance_reply and state=="late" and eta else ""
+                    self.queue(f"attendance:conduct:{update}",chat,f"{self.name(sender)}, давай без грубости. Рабочие вопросы обсуждаем уважительно."+fact,reply=message["message_id"])
+                return True
         pending=self.db.execute("""SELECT i.*,o.sent_message_id FROM r14_inputs i JOIN outgoing o ON o.id=i.prompt_id
             WHERE i.user_id=? AND i.chat_id=? AND i.created_at>=datetime('now','-30 minutes')""",(sender,chat)).fetchone()
         reply=message.get("reply_to_message") or {}
@@ -1052,16 +1067,6 @@ class StaffDesk:
             from .agent_workflows import enabled as local_intents_enabled
             untrusted=any(message.get(k) for k in ("forward_origin","forward_date","forward_from","forward_from_chat","is_automatic_forward","via_bot","sender_chat")) or (message.get("from") or {}).get("is_bot")
             if not (local_intents_enabled() and untrusted):
-                if local_intents_enabled() and DIRECT_RUDENESS.fullmatch(text.strip()):
-                    mid=reply.get("message_id")
-                    anchored=bool(type(mid) is int and self.db.execute("SELECT 1 FROM outgoing WHERE target_chat_id=? AND sent_message_id=? AND event_key LIKE 'r14:attendance:%'",(chat,mid)).fetchone())
-                    named=bool(re.match(r"^джек[, !:]",text.strip(),re.I))
-                    if anchored or named:
-                        if self.store.record_update(update):
-                            state,eta=self.attendance().get(sender,("",""))
-                            fact=f" Время, которое ты сообщил, уже зафиксировано: {eta} МСК. По прибытии подтверди явку." if state=="late" and eta else ""
-                            self.queue(f"attendance:conduct:{update}",chat,f"{self.name(sender)}, давай без грубости. Рабочие вопросы обсуждаем уважительно."+fact,reply=message["message_id"])
-                        return True
                 if self.clarify_attendance(update,message,chat,sender,text): return True
                 result=self.mark_attendance(sender,text)
             else:result=None
