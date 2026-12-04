@@ -39,11 +39,41 @@ def policy_maps(config=None):
     return result
 
 
+def gaming_name(value):
+    """Reuse the actual rating classifier; exact aliases only, no broad substrings."""
+    from .jackclub.engine import classify
+    name=norm(value)
+    compact=re.sub(r"[\s_\-–—]+","",name)
+    return bool(classify(name)[0] or compact in {
+        "entry","reentry","addon","freeentry","freereentry","freeaddon",
+        "энтри","реэнтри","аддон","адон","фриэнтри","фриреэнтри","фриаддон","фриадон",
+        "финишгейм","finishgame","ко","ko","баунтигрин","баунтиблю","баунтиред","баунтиголд"
+    })
+
+def catalog_config(products,config=None):
+    """Resolve named gaming groups and descendants from the same catalog."""
+    config=dict(config or {})
+    groups={p.get("productId"):p for p in products if not p.get("isDeleted")}
+    game_groups={k for k,p in groups.items() if k and norm(p.get("name")) in {
+        "игровые позиции","игровые услуги","игровые товары","покерные позиции"}}
+    descendants=set(game_groups)
+    for _ in range(len(groups)):
+        more={k for k,p in groups.items() if k and p.get("parentGroupId") in descendants}
+        if more<=descendants:break
+        descendants.update(more)
+    config["gaming_catalog_ids"]=descendants
+    return config
+
 def mode(product, config=None):
     maps=policy_maps(config)
+    if gaming_name(product.get("name")) or product.get("productId") in (config or {}).get("gaming_catalog_ids",()):
+        return "excluded"
     return maps["products"].get(product.get("productId"),
         maps["groups"].get(product.get("parentGroupId"),
         DEFAULT_NAMES.get(norm(product.get("name")),"standard")))
+
+def controlled(product,config=None):
+    return bool(product and not product.get("isDeleted") and product.get("type")!="OUTER" and mode(product,config)=="standard")
 
 
 def counts(products,config=None):
