@@ -632,12 +632,20 @@ class MissionDesk:
             with self.db:self.terminal(m["id"],"blocked","Готовый сценарий остановлен. Неподтверждённое действие не повторяю. "+pack(error)[:650])
             return
         if not ev:
-            name,args=(definition["tool"],definition["args"]) if kind=="read" else ("schedule_preview",definition["args"]) if kind=="schedule" else ("task_snapshot",{"task_id":definition["task_id"]}) if kind=="resolve_task" else (None,{})
+            name,args=(definition["tool"],definition["args"]) if kind=="read" else ("schedule_preview",definition["args"]) if kind=="schedule" else ("staff_checklist_message",definition["args"]) if kind=="staff_brief" else ("task_snapshot",{"task_id":definition["task_id"]}) if kind=="resolve_task" else (None,{})
             self.propose_tool(m,ev,name,args);return
         first=ev[0];data=first["result"]["data"]
         if kind=="read" and len(ev)==1 and first["tool"]==definition["tool"]:
             with self.db:self.terminal(m["id"],"answered",workflows.text_data(first["tool"],data))
             return
+        if kind=="staff_brief" and first["tool"]=="staff_checklist_message":
+            if len(ev)==1:
+                self.propose_tool(m,ev,"send_chat",{"chat":data["chat"],"text":data["text"]});return
+            if len(ev)==2 and ev[1]["tool"]=="send_chat":
+                receipt=ev[1]["result"]["data"]
+                if receipt.get("delivery")!="delivered" or type(receipt.get("message_id")) is not int:raise ToolBlocked("Нет квитанции Telegram")
+                with self.db:self.terminal(m["id"],"verified","Чек-лист отправлен в STAFF. Telegram подтвердил сообщение #"+str(receipt["message_id"])+".")
+                return
         if kind=="schedule" and first["tool"]=="schedule_preview":
             d=data["draft"]
             if len(ev)==1:
