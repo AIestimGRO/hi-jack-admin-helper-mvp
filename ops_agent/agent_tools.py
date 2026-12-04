@@ -296,7 +296,7 @@ class DomainTools:
                         "current_miniapp_publication":"not_checked",
                         **{k:v for k,v in json.loads(r[2]).items() if k in ("tid","title","revision","start","end")}} for r in rows])
     def schedule_preview(self,a,s):
-        from .jackclub.schedule import ScheduleItem,prepare
+        from .jackclub.schedule import ScheduleItem,prepare,legacy_buy_in
         from .jackclub.transport import history,schedule_writer
         day=date.fromisoformat(a["day"]);now=datetime.now(MSK)
         if not now.date()<=day<=now.date()+timedelta(days=60): raise ToolBlocked("Дата вне будущих 60 дней")
@@ -314,7 +314,17 @@ class DomainTools:
         writer=schedule_writer()
         if not writer:
             return result({"draft":d,"requested_overrides":overrides,"requested_start":start.isoformat(),"production_write_available":False,"note":"Подготовка, не создание. Рабочий API записи расписания не настроен."})
-        p=writer.post("/schedule/preview/",request)
+        if "buy_in" not in overrides and d["fields"].get("buy_in") is None:
+            amount=legacy_buy_in(d["fields"])
+            if amount is None:raise ToolBlocked("В образце #"+str(d["source_id"])+" отсутствует цена. Укажи бай-ин явно; турнир не создан.")
+            overrides["buy_in"]=amount
+        from .jackclub.client import ApiError
+        try:p=writer.post("/schedule/preview/",request)
+        except ApiError as exc:
+            detail=str(exc)
+            # Do not expose arbitrary response content or credentials.
+            if not re.fullmatch(r"HTTP [1-5]\d\d|circuit open|schema mismatch|invalid API response or connection",detail):detail="ошибка протокола или соединения"
+            raise ToolBlocked("Mini App отклонил подготовку турнира: "+detail+". Публикация не запрошена.") from None
         draft=p.get("draft");ph=p.get("preview_hash")
         if p.get("production") is not True or not isinstance(draft,dict) or draft.get("source_id")!=d["source_id"] or not isinstance(ph,str) or not re.fullmatch(r"[a-f0-9]{64}",ph):
             raise ToolBlocked("Сервер не подтвердил точный preview")
@@ -492,6 +502,8 @@ class DomainTools:
         read=self.read_client()
         rows=[r for r in history(read) if r["started_at"].date()==day]
         candidates=[{"id":r["id"],"title":r["title"],"status":r["status"],"start":r["started_at"].isoformat()} for r in rows]
+        if not rows:
+            return result({"day":a["day"],"candidates":[],"can_prepare":False,"no_tournament":True,"reason":"В расписании Mini App на эту дату турниров нет; рейтинг не требуется"})
         if len(rows)!=1 or rows[0]["status"]!="INACTIVE":
             return result({"day":a["day"],"candidates":candidates,"can_prepare":False,"reason":"Нужен один завершённый турнир; расчёт не запущен"})
         t=rows[0];tid=t["id"]
