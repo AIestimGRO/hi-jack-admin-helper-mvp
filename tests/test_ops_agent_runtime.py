@@ -923,6 +923,10 @@ def test_jack62_local_reads_zero_model_calls(local_env):
     assert "Открытых реальных поручений" in e.a.missions.row(2200)["final"]
     assert e.model.calls==[]
     assert "Вызовы модели из готовых миссий: 0" in e.a.missions.workflow_stats()
+    msg(e.a,2209,"/workflow_stats")
+    report=e.st.conn.execute("SELECT text FROM outgoing WHERE event_key='agent-workflow-stats:2209'").fetchone()[0]
+    assert "Вызовы модели из готовых миссий: 0" in report
+    assert not e.model.calls
 
 def test_jack62_unknown_goal_preserves_model_routing(local_env):
     e=local_env
