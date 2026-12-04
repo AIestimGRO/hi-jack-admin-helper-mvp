@@ -85,6 +85,7 @@ TOOLS=(
  Tool("task_create","Создать поручение на сотрудника или смену. Подтверждение владельца обязательно; задача остаётся в штатном процессе согласования","write",{"assignee":T(40),"summary":T(350)},"task_create"),
  Tool("task_snapshot","Точная карточка одного поручения, история, состояние и отпечаток для согласования закрытия; включая закрытые","read",{"task_id":I()},"task_snapshot"),
  Tool("task_resolve","Закрыть конкретное поручение как выполненное либо отменённое по явному решению владельца. Сначала task_snapshot; fingerprint из свежей карточки. Отмена не означает выполнение. Требуется отдельное подтверждение","write",{"task_id":I(),"fingerprint":T(64),"outcome":E("completed","cancelled"),"reason":T(350)},"task_resolve"),
+ Tool("task_resolve_group","Одним согласованием закрыть связанные задачи с индивидуальными итогами. decisions — JSON массива 2–5 объектов task_id,fingerprint,outcome,reason из свежих task_snapshot. Все переходы атомарны; не отмечай отменённое выполненным","write",{"decisions":T(1700)},"task_resolve_group"),
  Tool("knowledge_entry","Точное утверждённое правило по ключу и отпечаток текущего состояния; отсутствие правила тоже фиксируется","read",{"key":T(45)},"knowledge_entry"),
  Tool("knowledge_save","Сохранить или изменить постоянное правило только по явной просьбе владельца, после knowledge_entry и отдельного подтверждения. Не хранить разовые события как нормативы и не менять полномочия","write",{"key":T(45),"fingerprint":T(64),"value":T(1500)},"knowledge_save"),
  Tool("rating_publication","Текущая публикация рейтинга конкретного турнира в Mini App: агрегированные признаки расчёта, без данных игроков; не проверка правильности очков","read",{"tournament_id":I()},"rating_publication"),
@@ -393,27 +394,46 @@ class DomainTools:
                 "fingerprint":self.state_hash(state)}
     def task_snapshot(self,a,s):
         return result(self.task_record(a["task_id"]))
-    def task_resolve(self,a,s):
+    def _resolve_tasks(self,decisions,actor):
         desk=self.domain().staff_v14
+        if not 1<=len(decisions)<=5:raise ToolBlocked("Нужно от 1 до 5 поручений")
+        ids=[a["task_id"] for a in decisions]
+        if len(set(ids))!=len(ids):raise ToolBlocked("Поручение указано повторно")
+        receipts=[]
         with self.db:
-            # Acquire a write lock before reading the approval-bound snapshot.
-            self.db.execute("UPDATE work_items SET status=status WHERE id=?",(a["task_id"],))
-            current=self.task_record(a["task_id"])
-            if current["fingerprint"]!=a["fingerprint"]:
-                raise ToolBlocked("Поручение изменилось после проверки; нужно новое согласование")
-            if current["explicit_test"] and a["outcome"]=="completed":
-                raise ToolBlocked("Тестовое поручение нельзя подтверждать как выполненную работу клуба")
-            old=current["status"]
-            target="done" if a["outcome"]=="completed" else "rejected"
-            if old not in ("approved","pending") or (target=="done" and old!="approved"):
-                raise ToolBlocked("Недопустимый переход состояния")
-            if not self.store.review(a["task_id"],old,target,s["actor"]):
-                raise ToolBlocked("Статус изменился; нужна сверка")
-            desk.manager._history(a["task_id"],"owner_completed" if target=="done" else "owner_cancelled",s["actor"],a["reason"])
-            self.db.execute("UPDATE r14_tasks SET revision=revision+1 WHERE item_id=?",(a["task_id"],))
-            return result({"task_id":a["task_id"],"status":target,"outcome":a["outcome"],
-                           "reason":a["reason"],"previous_status":old,
-                           "physical_completion_independently_verified":False})
+            # Acquire the write lock before reading approval-bound snapshots.
+            self.db.execute("UPDATE work_items SET status=status WHERE id=?",(ids[0],))
+            # Validate the whole group before applying any transition.
+            planned=[]
+            for a in decisions:
+                current=self.task_record(a["task_id"])
+                if current["fingerprint"]!=a["fingerprint"]:
+                    raise ToolBlocked("Поручение изменилось после проверки; нужно новое согласование")
+                if current["explicit_test"] and a["outcome"]=="completed":
+                    raise ToolBlocked("Тестовое поручение нельзя подтверждать как выполненную работу клуба")
+                old=current["status"]
+                target="done" if a["outcome"]=="completed" else "rejected"
+                if old not in ("approved","pending") or (target=="done" and old!="approved"):
+                    raise ToolBlocked("Недопустимый переход состояния")
+                planned.append((a,old,target))
+            for a,old,target in planned:
+                if not self.store.review(a["task_id"],old,target,actor):
+                    raise ToolBlocked("Статус изменился; нужна сверка")
+                desk.manager._history(a["task_id"],"owner_completed" if target=="done" else "owner_cancelled",actor,a["reason"])
+                self.db.execute("UPDATE r14_tasks SET revision=revision+1 WHERE item_id=?",(a["task_id"],))
+                receipts.append({"task_id":a["task_id"],"status":target,"outcome":a["outcome"],
+                                 "reason":a["reason"],"previous_status":old,
+                                 "physical_completion_independently_verified":False})
+        return receipts
+    def task_resolve(self,a,s):
+        return result(self._resolve_tasks([a],s["actor"])[0])
+    def task_resolve_group(self,a,s):
+        try:decisions=json.loads(a["decisions"])
+        except (ValueError,TypeError):raise ToolBlocked("Некорректный список поручений") from None
+        if not isinstance(decisions,list) or not 2<=len(decisions)<=5:
+            raise ToolBlocked("Укажи от 2 до 5 поручений")
+        for item in decisions:REGISTRY["task_resolve"].validate(item)
+        return result({"items":self._resolve_tasks(decisions,s["actor"]),"atomic":True})
     def knowledge_record(self,key):
         from .manager import _KEY
         if not _KEY.fullmatch(key):raise ToolBlocked("Недопустимый ключ правила")
