@@ -194,6 +194,11 @@ class DomainTools:
                              "request_due":native["request_due"]})
             else:
                 item["operational_status"]="legacy_task"
+            item["recent_history"]=[{"action":h["action"],"detail":(h["detail"] or "")[:220],
+                                     "created_at":h["created_at"]} for h in self.db.execute(
+                "SELECT action,detail,created_at FROM task_history WHERE item_id=? ORDER BY id DESC LIMIT 4",
+                (row["id"],))]
+            item["history_coverage"]="latest_four_events_only"
             # Stay under the existing tool size ceiling, mark incomplete results.
             if len(json.dumps(bounded(items+[item]),ensure_ascii=False))>15000:
                 truncated=True
@@ -268,7 +273,10 @@ class DomainTools:
         return result({"source":"Mini App","basis":a["basis"],"items":[{k:r[k] for k in ("nickname","points","knockouts") if k in r} for r in data["items"][:40]],"top_limit":40,"historical_coverage":"not_verified"})
     def rating_jobs(self,a,s):
         rows=self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' ORDER BY id DESC LIMIT 30").fetchall()
-        return result([{"job_id":r[0],"state":r[1],**{k:v for k,v in json.loads(r[2]).items() if k in ("tid","title","revision","start","end")}} for r in rows])
+        return result([{"job_id":r[0],"state":r[1],
+                        "state_scope":"local_workflow_only",
+                        "current_miniapp_publication":"not_checked",
+                        **{k:v for k,v in json.loads(r[2]).items() if k in ("tid","title","revision","start","end")}} for r in rows])
     def schedule_preview(self,a,s):
         from .jackclub.schedule import ScheduleItem,prepare
         from .jackclub.transport import history,schedule_writer
