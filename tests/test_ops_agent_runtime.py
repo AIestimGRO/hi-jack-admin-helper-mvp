@@ -1513,3 +1513,26 @@ def test_jack621_owner_still_gets_clear_monthly_limit_in_mission(local_env,monke
     assert status(e,2550)=="blocked"
     assert not e.model.calls
     assert "Месячного бюджета" in e.a.missions.row(2550)["final"]
+
+
+def test_jack621_express_budget_notice_is_deliverable_and_scoped(local_env,monkeypatch):
+    from ops_agent.ai import Finding
+    from ops_agent.operational_context import local_now
+    e=local_env
+    monkeypatch.setenv("HJOPS_API_DAILY_USD","0")
+    def classify(*args,**kwargs):
+        e.client.responses.create(model="test-standard",input="test",max_output_tokens=16)
+        return Finding(False,"")
+    with patch.object(e.a.strategy_analyzer,"analyze",side_effect=classify):
+        msg(e.a,2560,"Джек, что думаешь о стратегии клуба?",chat=EXPRESS)
+    day=local_now().date().isoformat()
+    key=f"api-budget-notice:daily:{EXPRESS}:{day}"
+    assert e.st.conn.execute("SELECT target_chat_id FROM outgoing WHERE event_key=?",(key,)).fetchone()[0]==EXPRESS
+    with e.st.conn:
+        wrong=e.st.queue(f"api-budget-notice:daily:-99999:{day}",-99999,"not authorized")
+        stale=e.st.queue(f"api-budget-notice:daily:{EXPRESS}:2000-01-01",EXPRESS,"stale")
+    drain(e)
+    assert e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE event_key=?",(key,)).fetchone()[0] is not None
+    for oid in (wrong,stale):
+        assert e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(oid,)).fetchone()[0] is None
+    assert not e.model.calls
