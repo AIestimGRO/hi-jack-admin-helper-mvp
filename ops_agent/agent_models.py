@@ -23,6 +23,18 @@ def enabled():
 def writes_enabled():
     return enabled() and os.getenv("HJOPS_AGENT_WRITE_ENABLED")=="true"
 
+LOCAL_WRITES=frozenset({"task_resolve","knowledge_save"})
+
+def write_allowed(name):
+    return writes_enabled() or (enabled() and name in LOCAL_WRITES and
+                                 os.getenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED")=="true")
+
+def auto_reasoning():
+    return os.getenv("HJOPS_AGENT_AUTO_REASONING")=="true"
+
+def review_enabled():
+    return os.getenv("HJOPS_AGENT_REVIEW_ENABLED")=="true"
+
 def catalog():
     """Only configured exact model IDs and explicit supported effort combinations."""
     if os.getenv("HJOPS_API_BUDGET_ENABLED")!="true":
