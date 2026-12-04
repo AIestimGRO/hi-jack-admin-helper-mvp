@@ -634,9 +634,11 @@ class DomainTools:
         if not games or schedule["truncated"]:raise ToolBlocked("Не подтверждён предстоящий или активный турнир на сегодня; ничего не отправлено")
         tasks=[r for r in staff.task_rows(uid,include_pending=True) if not is_test_source(r["source_text"])]
         # Old legacy assignments without a numeric ID cannot establish absence.
-        uncertain=self.db.execute("""SELECT 1 FROM work_items w JOIN task_details t ON w.id=t.item_id
+        legacy=self.db.execute("""SELECT t.assignee,w.source_text FROM work_items w JOIN task_details t ON w.id=t.item_id
             LEFT JOIN r14_tasks r ON r.item_id=w.id WHERE w.status IN ('pending','approved')
-            AND (r.user_id IS NULL) AND lower(t.assignee) LIKE ? LIMIT 1""",("%"+staff.name(uid).lower()+"%",)).fetchone()
+            AND r.user_id IS NULL""").fetchall()
+        uncertain=any(staff.name(uid).casefold() in str(r["assignee"] or "").casefold()
+                      and not is_test_source(r["source_text"]) for r in legacy)
         task_text=("По локальному списку персональных поручений: "+", ".join("#"+str(r["id"]) for r in tasks)+". Проверь карточки." if tasks else
                    "Персональных поручений в учёте сейчас нет." if not uncertain else "Наличие старых персональных поручений требует сверки.")
         rows=json.loads(row["body"])
