@@ -1322,3 +1322,38 @@ def test_jack62_successive_followups_merge_without_duplicate_task(local_env):
     assert len(amendments(e.st.conn,n))==1
     assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
     assert not e.model.calls
+
+
+@pytest.mark.parametrize("relation",["amendment","ambiguous","invalid","new"])
+def test_jack62_contextual_classifier_reuses_one_classification_and_checks_task_scope(local_env,relation):
+    from ops_agent.ai import Finding
+    e=local_env;n=_seed_group_task(e,2480)
+    target=n if relation=="amendment" else 99999 if relation=="invalid" else 0
+    decision=Finding(True,"Проверить также банки",relation="amendment" if relation=="invalid" else relation,related_task_id=target)
+    with patch.object(e.a.analyzer,"analyze_with_tasks",create=True,return_value=decision) as model,patch.object(e.a.analyzer,"analyze") as ordinary:
+        msg(e.a,2481,"Банки надо посчитать поштучно.",chat=STAFF)
+        model.assert_called_once()
+        ordinary.assert_not_called()
+        assert model.call_args.args[1][0]["id"]==n
+    if relation=="amendment":
+        assert e.st.conn.execute("SELECT item_id,status FROM task_amendments WHERE id=2481").fetchone()[0]==n
+        assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
+    elif relation=="new":
+        assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==2
+    else:
+        assert not e.st.conn.execute("SELECT 1 FROM task_amendments").fetchone()
+        assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
+        assert e.st.conn.execute("SELECT 1 FROM outgoing WHERE event_key='group-amend-choice:2481'").fetchone()
+
+def test_jack62_contextual_analyzer_has_constrained_task_id_schema():
+    from ops_agent.ai import OpenAIAnalyzer
+    a=OpenAIAnalyzer.__new__(OpenAIAnalyzer)
+    a.model="mock"
+    a.client=Mock()
+    a.client.responses.create.return_value=SimpleNamespace(output_text=json.dumps({
+        "actionable":True,"summary":"Добавить коробки","kind":"operations","priority":"normal","clarification_question":"",
+        "assignee":"","due_at_msk":"","relation":"amendment","related_task_id":17}))
+    finding=a.analyze_with_tasks("Коробки тоже.",[{"id":17,"summary":"Пересчитать остатки","status":"approved","clarifications":[]}])
+    assert finding.relation=="amendment" and finding.related_task_id==17
+    a.client.responses.create.assert_called_once()
+    assert a.client.responses.create.call_args.kwargs["text"]["format"]["schema"]["properties"]["related_task_id"]["enum"]==[0,17]
