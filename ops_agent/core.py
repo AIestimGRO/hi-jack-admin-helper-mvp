@@ -652,6 +652,8 @@ class OperationsAgent:
                         answer=self.developer.command(text,update_id,message=message)
                         if answer: self.store.queue(f"owner-response:{update_id}",sender_id,answer)
             return
+        from . import group_workflows
+        group_kind=None;group_direct=None;staff_text=text
         if event_type == "message" and not message.get("sender_chat"):
             with self.store.conn:
                 if role in {"operations","strategy","staff","dealer"} and not self.store.conn.execute(
@@ -659,6 +661,17 @@ class OperationsAgent:
                     self.memory_v2.observe(chat_id, role, message)
                     if chat_id in permitted_chats(self.settings):
                         self.multichat.record(message, role, update_id)
+                if role in {"operations","staff"} and group_workflows.authorized(self,message,chat_id,sender_id):
+                    staff_text,group_direct,group_kind=group_workflows.split_request(self,text)
+                    if group_kind and not staff_text:
+                        if self.store.record_update(update_id):
+                            group_workflows.publish_read(self,update_id,message,chat_id,sender_id,group_kind,group_direct)
+                        return
+                    if group_workflows.followup(self,update_id,message,chat_id,sender_id,staff_text):
+                        if group_kind:
+                            amendment=self.store.conn.execute("SELECT item_id FROM task_amendments WHERE id=?",(update_id,)).fetchone()
+                            group_workflows.publish_read(self,update_id,message,chat_id,sender_id,group_kind,group_direct,amendment[0] if amendment else None)
+                        return
                 if self.jackclub.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return
                 if self.shift_checklist.handle(update_id, message, chat_id, sender_id, text):
@@ -726,15 +739,16 @@ class OperationsAgent:
                     set_context = getattr(analyzer, "set_context", None)
                     if callable(set_context):
                         set_context(self.manager.knowledge_context())
-                finding = analyzer.analyze(text, strategic=strategic)
+                finding = analyzer.analyze(staff_text, strategic=strategic)
             except Exception as exc:
                 # Never turn AI failures into permissions to act.
                 log.warning("Classification failed: %s", type(exc).__name__)
-                finding = RuleAnalyzer().analyze(text, strategic=strategic)
+                finding = RuleAnalyzer().analyze(staff_text, strategic=strategic)
         with self.store.conn:
             if (private_owner or not self.settings.multichat_enabled) and not self.store.record_update(update_id):
                 return
             proposed_task = False
+            item_id = None
             if private_owner:
                 self._owner_command(update_id, text, message=message)
             elif finding and finding.actionable and finding.summary and (
@@ -751,14 +765,21 @@ class OperationsAgent:
                 self.manager.capture(item_id, finding, text)
                 proposed_task = self.dialogue.suggest(
                     item_id=item_id, role=source_type, chat_id=chat_id,
-                    message_id=message_id, text=text, finding=finding,
+                    message_id=message_id, text=staff_text, finding=finding,
                 )
                 from .staff_v14 import compact
                 if self._may_auto_question(chat_id) and not (compact() and proposed_task and self.staff_v14.active()):
                     question = _safe_question(finding.clarification_question)
                     if question:
                         self.store.queue_auto_question(item_id, question, reply_to=message_id)
-            if not private_owner and not proposed_task:
+            if group_kind:
+                group_workflows.publish_read(self,update_id,message,chat_id,sender_id,group_kind,group_direct,item_id)
+            elif proposed_task and group_direct:
+                # The task does not discharge a separate direct request to JACK.
+                # Until a tool is registered for the second clause, acknowledge
+                # explicitly rather than imply execution or invent tool results.
+                self.store.queue(f"group-unresolved:{update_id}",chat_id,"Поручение сотруднику выделено отдельно. Обращение к JACK также замечено, но самостоятельный сценарий для него не распознан. Действие JACK не выполнено; уточни его отдельным запросом.",reply_to=message_id)
+            elif not private_owner and not proposed_task:
                 dialogue_model = (self.dialogue_analyzer if self.dialogue_analyzer is not None
                                   else self.strategy_analyzer if strategic else self.analyzer)
                 if (self.settings.management_enabled and self.settings.dialogue_enabled
@@ -793,6 +814,10 @@ class OperationsAgent:
         if isinstance(data,str) and data.startswith("agvoice:"):
             from .agent_media import callback as voice_callback
             voice_callback(self.missions,self.media_v1,update_id,callback)
+            return
+        if isinstance(data,str) and data.startswith("g62:"):
+            from . import group_workflows
+            group_workflows.callback(self,update_id,callback)
             return
         if isinstance(data,str) and data.startswith("ag6:"):
             self.missions.callback(update_id,callback)
