@@ -128,7 +128,9 @@ def render_rows(rows):
         f": факт {r['actual']}; система {r['system']}; продано БШ {r['sold']}"+
         (f"; отклонение от «система − продано БШ» {r['difference']}" if "difference" in r else "")+
         ("; БШ: "+", ".join(r["alias_names"]) if r.get("alias_names") else "")+
-        (" (связь БШ требует отдельного подтверждения)" if r.get("candidate_alias_ids") else "")
+        (" (связь БШ требует отдельного подтверждения)" if r.get("candidate_alias_ids") else "")+
+        (f"; SKU {r['product_id']}; ед. ID {r['unit_id']}" if r.get("product_id") else "")+
+        ("; подбор по началу названия — проверь точную карточку" if r.get("identity")=="prefix_candidate" else "")
         for r in rows)
 
 def project(row,catalog,stock,org,config,stock_at):
@@ -188,6 +190,13 @@ class InventoryLedger:
                  +render_rows(parsed)+"\n"+(f"Проверь товар, склад, единицу и количество. /inventory_confirm {update} — сохранить факт; /inventory_cancel {update} — отклонить. "
                  "Это отчёт сотрудника, не исправление iiko. Ориентир по движениям возможен только при согласованном близком снимке." if status=="pending"
                  else "Отчёт сохранён, но не введён в складской реестр. "+reason+"\nНужен уточнённый отчёт с точным ID: название или ID | факт | в системе | продано БШ."))
+        # A long review may not be silently truncated by Telegram outbox.
+        # Fail closed for oversized approval previews; keep raw source and
+        # typed rows, ask the employee to split the report.
+        if len(preview)>3700 and status=="pending":
+            status="unresolved";reason="Слишком много данных для одной проверяемой карточки; раздели пересчёт."
+            self.db.execute("UPDATE physical_inventory_reports SET status=?,reason=? WHERE id=?",(status,reason,update))
+            preview=f"Пересчёт #{update} (задача #{row['id']}) сохранён, но не введён в реестр: "+reason
         self.store.queue(f"inventory:review:{update}",self.s.owner_user_id,preview)
         if not recovered and chat!=self.s.owner_user_id:
             from html import escape
@@ -250,13 +259,15 @@ class InventoryLedger:
         observed=datetime.fromisoformat(history[0][0]).replace(tzinfo=timezone.utc).isoformat()
         status=self.capture(row,c["sender"],c["body"],c["update_id"],row["source_chat_id"],observed_at=observed,recovered=True)
         return ("Исторический пересчёт сохранён с исходным временем; проверь карточку руководителя." if status else "Подходящего пересчёта нет.")
-    def status(self,query=""):
-        rows=self.db.execute("""SELECT c.*,r.observed_at,r.actor FROM physical_inventory_counts c JOIN physical_inventory_reports r ON r.id=c.report_id
+    def latest_counts(self):
+        return [dict(row) for row in self.db.execute("""SELECT c.*,r.observed_at,r.actor FROM physical_inventory_counts c JOIN physical_inventory_reports r ON r.id=c.report_id
           WHERE c.organization_id=? AND r.status='approved' AND NOT EXISTS (
             SELECT 1 FROM physical_inventory_counts x JOIN physical_inventory_reports y ON y.id=x.report_id
             WHERE x.organization_id=c.organization_id AND x.store_id=c.store_id AND x.product_id=c.product_id AND y.status='approved'
             AND (y.observed_at>r.observed_at OR (y.observed_at=r.observed_at AND y.id>r.id)))
-          ORDER BY r.observed_at DESC,c.product_id LIMIT 100""",(self.iiko.org,)).fetchall()
+          ORDER BY r.observed_at DESC,c.product_id""",(self.iiko.org,))]
+    def status(self,query=""):
+        rows=self.latest_counts()
         if not rows:return "Нет утверждённых фактических пересчётов. /inventory_pending — на сверке."
         try:catalog,stock,cat_at,at,config=self.inputs()
         except Exception:catalog={};stock={};at=None;config={}
