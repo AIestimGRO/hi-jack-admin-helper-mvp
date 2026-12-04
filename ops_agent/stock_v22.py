@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from .iiko import MSK
 from .iiko_analytics import latest, open_readonly
 from .staff_v14 import esc, clean, managers
-from .stock_policy import MODES, LABELS, PERISHABLES, mode, norm
+from .stock_policy import MODES, LABELS, PERISHABLES, mode, norm, catalog_config, gaming_name
 
 MODE_WORDS = {**{k:k for k in MODES}, "стандартный":"standard",
               "упрощённый":"simplified", "упрощенный":"simplified",
@@ -86,7 +86,7 @@ class StockDesk:
 
     def catalog(self,query):
         products=self.products()
-        config=self.iiko.audit_config()
+        config=catalog_config(products,self.iiko.audit_config())
         # A query may be a partial name, exact ID, or group ID; only preview.
         query=norm(query)
         groups={}
@@ -111,7 +111,7 @@ class StockDesk:
 
     def policy(self):
         products=self.products()
-        config=self.iiko.audit_config()
+        config=catalog_config(products,self.iiko.audit_config())
         lines=["Режимы складского контроля (история и продажи сохранены)."]
         for key in ("standard","simplified","excluded"):
             rows=[p for p in products if mode(p,config)==key]
@@ -142,6 +142,9 @@ class StockDesk:
             kind,key="products",matches[0]["productId"]
         if not matches or not key:
             return "В актуальном каталоге нет такой позиции или прямой группы."
+        config=catalog_config(products,self.iiko.audit_config())
+        if target!="excluded" and any(gaming_name(p.get("name")) or p["productId"] in config["gaming_catalog_ids"] for p in matches):
+            return "Игровые позиции исключены из физического складского контроля по правилу клуба. Продажи и рейтинг не изменяются."
         names=sorted((p["productId"],str(p.get("name",""))) for p in matches)
         n=self.db.execute("INSERT INTO r22_policy_proposals(organization_id,kind,selector,mode,preview,actor) VALUES(?,?,?,?,?,?)",
             (self.iiko.org,kind,key,target,json.dumps(names,ensure_ascii=False),actor)).lastrowid
