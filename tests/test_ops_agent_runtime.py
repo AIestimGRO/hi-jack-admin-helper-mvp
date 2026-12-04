@@ -758,3 +758,44 @@ def test_jack61_auto_reasoning_and_independent_review(env,monkeypatch):
     assert "Физическое отсутствие сотрудников не подтверждено" in e.a.missions.row(1910)["final"]
     assert e.st.conn.execute("SELECT COUNT(*) FROM agent_calls WHERE mission_id=1910 AND phase='review'").fetchone()[0]==1
     assert not e.model.answers
+
+
+def test_jack61_group_resolution_is_atomic(env):
+    e=env
+    first=_seed_jack61_task(e,1920,"Отложить повреждённый ящик")
+    second=_seed_jack61_task(e,1921,"Не принимать ящик по накладной")
+    def decision(tid,outcome):
+        return {"task_id":tid,"fingerprint":e.tools.task_snapshot({"task_id":tid},{})["data"]["fingerprint"],
+                "outcome":outcome,"reason":"Решение владельца"}
+    a,b=decision(first,"completed"),decision(second,"cancelled")
+    with e.st.conn:
+        e.st.conn.execute("UPDATE r14_tasks SET issue='Новое сообщение' WHERE item_id=?",(second,))
+    with pytest.raises(ToolBlocked):
+        e.tools.task_resolve_group({"decisions":json.dumps([a,b],ensure_ascii=False)},{"actor":OWNER})
+    assert e.st.get_item(first)["status"]==e.st.get_item(second)["status"]=="approved"
+    b=decision(second,"cancelled")
+    d=e.tools.task_resolve_group({"decisions":json.dumps([a,b],ensure_ascii=False)},{"actor":OWNER})["data"]
+    assert d["atomic"] is True
+    assert e.st.get_item(first)["status"]=="done"
+    assert e.st.get_item(second)["status"]=="rejected"
+    assert e.st.conn.execute("SELECT COUNT(*) FROM task_history WHERE action IN ('owner_completed','owner_cancelled')").fetchone()[0]==2
+
+
+def test_jack61_explicit_test_does_not_enter_live_context(env):
+    e=env
+    msg(e.a,1930,"/test@Example_bot Артём, доставь два ящика воды",actor=OWNER,chat=STAFF)
+    assert e.st.conn.execute("SELECT 1 FROM processed_updates WHERE update_id=1930").fetchone()
+    assert not e.st.conn.execute("SELECT 1 FROM work_items WHERE update_id=1930").fetchone()
+    assert not e.st.conn.execute("SELECT 1 FROM observations WHERE message_id=1930 AND chat_id=?",(STAFF,)).fetchone()
+
+
+def test_jack61_approved_knowledge_present_in_new_mission(env):
+    e=env
+    key="evidence_rule"
+    e.tools.knowledge_save({"key":key,"fingerprint":e.tools.knowledge_entry({"key":key},{})["data"]["fingerprint"],
+                            "value":"Разовое поручение не является нормативом."},{"actor":OWNER})
+    msg(e.a,1940,"Проверь состояние клуба")
+    route(e)
+    step(e,action("tasks"))
+    ctx=json.loads(e.model.calls[-1]["input"])
+    assert any(r["key"]==key for r in ctx["approved_business_knowledge"])
