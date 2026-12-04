@@ -164,8 +164,8 @@ class DomainTools:
         if not tool: raise ToolBlocked("Неизвестный инструмент")
         tool.validate(args)
         if step["actor"]!=self.s.owner_user_id or not self.s.sending_enabled: raise ToolBlocked("Нет полномочий")
-        from .agent_models import writes_enabled
-        if tool.effect=="write" and not writes_enabled():raise ToolBlocked("Запись в агентном ядре выключена")
+        from .agent_models import write_allowed
+        if tool.effect=="write" and not write_allowed(name):raise ToolBlocked("Запись в агентном ядре выключена")
         return getattr(self,tool.handler)(args,step)
     def health(self,a,s):
         from .foundation_health import snapshot
