@@ -122,10 +122,15 @@ def test_default_exact_policy_preserves_bottled_water_and_limonade():
     assert len(STOCK["stock"])==10
 
 
-def test_product_override_precedes_group_and_default():
+def test_product_override_precedes_group_except_mandatory_game_exclusion():
     config={"stock_policy":{"groups":{"game":"excluded","water-group":"excluded"},"products":{"bottle":"standard","entry":"standard"}}}
     controlled={r[1] for r in stock_issues(CAT,STOCK,include_low=True,audit_config=config)}
-    assert controlled=={"entry","bottle","cocktail","beer"}
+    # Owner's clarified business rule: gaming positions are never physical
+    # inventory. Ordinary individual SKU overrides still beat group policy.
+    assert controlled=={"bottle","cocktail","beer"}
+    from ops_agent.stock_policy import mode
+    entry=next(p for p in CAT["products"] if p["productId"]=="entry")
+    assert mode(entry,config)=="excluded"
 
 
 def test_group_preview_owner_confirmation_and_raw_query(env):
