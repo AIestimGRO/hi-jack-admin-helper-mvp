@@ -28,6 +28,8 @@ class IikoDesk:
         self.org = os.getenv("HJOPS_IIKO_ORGANIZATION", "")
         self.audit_path = os.getenv("HJOPS_IIKO_AUDIT_CONFIG", "/var/lib/hi-jack-ops-iiko-test/audit.json")
         self.target = None
+        from .inventory_ledger import InventoryLedger
+        self.inventory=InventoryLedger(settings,store,self)
         report_profiles.schema(store.conn)
         if self.enabled:
             if not self.org:
