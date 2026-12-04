@@ -74,6 +74,7 @@ TOOLS=(
  Tool("chats","Разрешённые внутренние чаты с ролями и ID. Данные комментариев по умолчанию отключены","read",{},"chats"),
  Tool("chat_history","Последние сохранённые сообщения конкретного разрешённого чата, не полный Telegram архив","read",{"chat":T(24),"limit":I(20,True)},"chat_history"),
  Tool("iiko_summary","Сводка iiko с отметками полноты и свежести, склад, закупочные цены или проводки; не чистая прибыль","read",{"kind":E("daily","stock","stock_raw","prices","finance"),"query":T(150,True)},"iiko_summary"),
+ Tool("inventory_observations","Последние утверждённые физические пересчёты и условный ориентир по снимкам iiko; не текущий фактический остаток и не основание для автоматической закупки","read",{"query":T(150,True)},"inventory_observations"),
  Tool("sales_period","Детерминированные агрегаты продаж iiko за период, конец исключён; при неполном покрытии только частичные данные","read",{"start":D,"end":D},"sales_period"),
  Tool("jackside_summary","Агрегаты покупок и погашений JC, не подтверждение фактической выдачи","read",{},"jackside_summary"),
  Tool("tournaments","Турниры Mini App за период по фактической дате МСК, конец исключён","read",{"start":D,"end":D,"title":T(64,True)},"tournaments"),
@@ -251,6 +252,8 @@ class DomainTools:
             if a["kind"]=="daily": text=desk.daily_report(db,datetime.now(MSK).date(),desk.audit_config())
             else: text=report(db,desk.org,datetime.now(MSK).date(),a["kind"],desk.audit_config(),a.get("query",""))
         return result({"source":"iiko cache","report":text})
+    def inventory_observations(self,a,s):
+        return result({"text":self.domain().iiko.inventory.status(a.get("query","")),"purchase_authorized":False})
     def sales_period(self,a,s):
         desk=self.domain().iiko
         if not desk.enabled: raise ToolBlocked("iiko отключена")
