@@ -14,9 +14,45 @@ from contextvars import ContextVar
 from zoneinfo import ZoneInfo
 from .resilience import connection, guarded
 
-class BudgetExceeded(RuntimeError): pass
+class BudgetExceeded(RuntimeError):
+    def __init__(self,message,*,reason=None):
+        super().__init__(message)
+        self.reason=reason
 
 _mission=ContextVar("jack_mission_budget",default=None)
+_request=ContextVar("jack_request_budget",default=None)
+
+@contextmanager
+def request_scope(*,owner_private=False):
+    """Trusted application entrypoints only; never inferred from user/model text.
+
+    The exception is for model responses to the authenticated owner. Every
+    reservation is still counted in the shared daily and monthly ledger.
+    """
+    state={"owner_private":owner_private is True,"denial":None}
+    token=_request.set(state)
+    try:yield state
+    finally:_request.reset(token)
+
+def _deny(reason,message):
+    scope=_request.get()
+    if scope is not None:scope["denial"]=reason
+    raise BudgetExceeded(message,reason=reason)
+
+def owner_daily_exempt(endpoint):
+    scope=_request.get()
+    return bool(endpoint=="responses" and scope and scope["owner_private"])
+
+def denial_text(reason,*,owner=False):
+    if reason=="daily":
+        return ("Дневного бюджета JACK недостаточно для следующего запроса к модели. "
+                "До обновления лимита (00:00 МСК) или его увеличения доступны базовые функции, локальные сценарии и расчёты без платной модели.")
+    if reason=="monthly":
+        return ("Месячного бюджета JACK недостаточно для следующего запроса к модели. "
+                "Доступны базовые функции и локальные расчёты без платной модели.")
+    if reason=="mission":
+        return "Лимит этой миссии не позволяет выполнить ещё один вызов модели. Уже выполненные действия не повторяю."
+    return "Платная модель недоступна; подтверждения выполнения нет."
 
 @contextmanager
 def mission_scope(key,limit):
@@ -70,15 +106,19 @@ def reserve(model,endpoint,amount):
         db.execute("BEGIN IMMEDIATE")
         d=db.execute("SELECT COALESCE(SUM(charged),0) FROM api_usage WHERE day=?",(day,)).fetchone()[0]
         m=db.execute("SELECT COALESCE(SUM(charged),0) FROM api_usage WHERE month=?",(month,)).fetchone()[0]
-        if d+amount>daily or m+amount>monthly:
-            db.rollback();raise BudgetExceeded("API spending limit reached")
+        # Monthly ceiling is always enforced, including the owner's chat.
+        # Daily use includes all model calls, even exempt owner responses.
+        if m+amount>monthly:
+            db.rollback();_deny("monthly","API spending limit reached")
+        if d+amount>daily and not owner_daily_exempt(endpoint):
+            db.rollback();_deny("daily","API spending limit reached")
         i=db.execute("INSERT INTO api_usage(day,month,model,endpoint,reserved,charged,status,created) VALUES(?,?,?,?,?,?,'reserved',?)",(day,month,model,endpoint,amount,amount,time.time())).lastrowid
         scope=_mission.get()
         if scope:
             key,cap=scope
             used=db.execute("SELECT COALESCE(SUM(u.charged),0) FROM api_usage u JOIN api_mission_usage m ON m.usage_id=u.id WHERE m.mission=?",(key,)).fetchone()[0]
             if used+amount>cap:
-                db.rollback();raise BudgetExceeded("Mission spending limit reached")
+                db.rollback();_deny("mission","Mission spending limit reached")
             db.execute("INSERT INTO api_mission_usage VALUES(?,?)",(i,key))
         db.commit();return i
 
@@ -107,7 +147,10 @@ def report():
         d=db.execute("SELECT COALESCE(SUM(charged),0),COUNT(*) FROM api_usage WHERE day=?",(day,)).fetchone()
         m=db.execute("SELECT COALESCE(SUM(charged),0),COUNT(*) FROM api_usage WHERE month=?",(day[:7],)).fetchone()
         pending=db.execute("SELECT COUNT(*) FROM api_usage WHERE status='reserved' AND month=?",(day[:7],)).fetchone()[0]
-        return f"API (локальная оценка, USD):\nСегодня: {d[0]/1000000:.4f}, вызовов {d[1]}.\nМесяц: {m[0]/1000000:.4f}, вызовов {m[1]}.\nБез подтверждённого usage: {pending}. Лимиты задаются в конфигурации."
+        daily=micro(os.environ["HJOPS_API_DAILY_USD"]);monthly=micro(os.environ["HJOPS_API_MONTHLY_USD"])
+        return (f"API (локальная оценка, USD):\nСегодня: {d[0]/1000000:.4f}, вызовов {d[1]}. Дневной лимит: {daily/1000000:.2f}.\n"
+                f"Месяц: {m[0]/1000000:.4f}, вызовов {m[1]}. Месячный лимит: {monthly/1000000:.2f}.\n"
+                f"Без подтверждённого usage: {pending}. В личке владельца ответы модели не ограничены дневным лимитом; месячный и лимит миссии сохраняются. Все расходы учитываются.")
 
 def risk_summary():
     messages=[]
