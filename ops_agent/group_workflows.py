@@ -16,8 +16,8 @@ STOCK=re.compile(r"\b(?:остат\w*|позиц\w*)\b",re.I)
 NEG=re.compile(r"\bотрицательн\w*\b",re.I)
 PAIR=re.compile(r"\b(?:дубл\w*|бш|без штрихкода)\b",re.I)
 ASK=re.compile(r"\b(?:дай|выведи|покажи|пришли|скинь|сформируй|подготовь)\b",re.I)
-FOLLOW=re.compile(r"^(?:(?:джек|арт[её]м|илья)[, ]+)?(?:а\s+)?(?:и\s+ещ[её]|ещ[её]\s+|также\s+|дополнени[ея]|добав(?:лю|ь)|уточн(?:ю|ение|яю)|поясн(?:ю|ение|яю)|имею\s+в\s+виду|забыл\s+добавить|по\s+(?:этой|той|предыдущей)\s+задаче|только\s+|плюс\s+|да,\s+и\s+)",re.I)
-TASK_ID=re.compile(r"(?:задач[аеуи]?\s*#?\s*|поручени[еяю]\s*#?\s*|#)([1-9]\d{0,8})\b",re.I)
+FOLLOW=re.compile(r"^(?:(?:джек|арт[её]м|илья)[, ]+)?(?:а\s+)?(?:и\s+ещ[её]|ещ[её]\s+|также\s+|дополнени[ея]|добав(?:лю|ь)|уточн(?:ю|ение|яю)|поясн(?:ю|ение|яю)|имею\s+в\s+виду|забыл\s+добавить|по\s+(?:этой|той|предыдущей)\s+задаче|только\s+|плюс\s+|да,\s+и\s+|важный\s+момент|не\s+забудь|прич[её]м\s+|в\s+дополнение)",re.I)
+TASK_ID=re.compile(r"(?:задач[аеуи]?\s*[#№]?\s*|поручени[еяю]\s*[#№]?\s*|[#№])([1-9]\d{0,8})\b",re.I)
 CALLBACK=re.compile(r"^g62:(apply|cancel):([1-9]\d{0,18})$")
 TTL=900
 
@@ -51,12 +51,12 @@ def split_request(agent,text):
     executed as commands. Do not ignore qualifiers requesting mutations.
     """
     matches=[m for m in DIRECT.finditer(text) if m.group().strip().casefold().startswith("джек")
-             or m.group().strip().split(",")[0].strip("!: ").casefold()=="@"+agent.settings.bot_username.lstrip("@").casefold()]
+             or m.group().strip().rstrip(",:! ").casefold()=="@"+agent.settings.bot_username.lstrip("@").casefold()]
     if not matches:return text,None,None
     m=matches[-1]
     direct=text[m.start():].strip()
     staff=text[:m.start()].strip()
-    if (STOCK.search(direct) and NEG.search(direct) and PAIR.search(direct) and ASK.search(direct)
+    if (safe_text(direct,1800) and STOCK.search(direct) and NEG.search(direct) and PAIR.search(direct) and ASK.search(direct)
         and not re.search(r"\b(?:не\s+(?:дай|покажи|выведи|пришли)|спиши\w*|удали\w*|объедини\w*|закаж\w*|оплати\w*|исправь|поменяй|обнови\w*\s+(?:остатки|уч[её]т)|вместо|если)\b",direct,re.I)):
         return staff,direct,"negative_pairs"
     return text,direct,None
@@ -179,7 +179,7 @@ def candidates(agent,message,chat,actor,text):
         # Only the same author's recent task in this exact chat; no guessing
         # across simultaneous assignments. Original author recorded by STAFF.
         ids={r[0] for r in db.execute("""SELECT w.id FROM work_items w JOIN r14_origins o ON o.item_id=w.id
-                WHERE o.chat_id=? AND o.author_id=? AND w.status IN ('pending','approved')
+                WHERE o.chat_id=? AND o.author_id=?
                   AND (w.created_at>=datetime('now','-15 minutes') OR EXISTS(
                       SELECT 1 FROM task_amendments a WHERE a.item_id=w.id AND a.actor=? AND a.status IN ('proposed','applied') AND a.created_at>=datetime('now','-15 minutes')))""",(chat,actor,actor))}
     return sorted(n for n in ids if task_in_chat(agent,n,chat))
@@ -218,7 +218,7 @@ def followup(agent,update,message,chat,actor,text):
     # accepted change invalidates any stale proposal for the same task.
     db.execute("INSERT INTO task_amendments(id,item_id,chat_id,actor,message_id,body,fingerprint,status) VALUES(?,?,?,?,?,?,?,'proposed')",(update,n,chat,actor,message["message_id"],body,digest))
     markup={"inline_keyboard":[[{"text":"Применить уточнение","callback_data":f"g62:apply:{update}"},{"text":"Отмена","callback_data":f"g62:cancel:{update}"}]]}
-    oid=agent.store.queue(f"group-amend:{update}",chat,f"Уточнение к задаче #{n}:\n{row['summary']}\n\nДополнение: {body}\n\nИсходное поручение и история сохраняются. После применения потребуется подтвердить актуальную редакцию; исполнитель и формальный срок автоматически не меняются.",reply_to=message["message_id"],markup=markup)
+    oid=agent.store.queue(f"group-amend:{update}",chat,f"Уточнение к задаче #{n}:\n{row['summary']}\n\nДополнение: {body}\n\nИсходное поручение и история сохраняются. Подтверждённое уточнение имеет приоритет при противоречии в содержании; исполнитель и формальный срок автоматически не меняются. Потребуется ознакомиться с новой редакцией.",reply_to=message["message_id"],markup=markup)
     db.execute("UPDATE task_amendments SET prompt_id=? WHERE id=?",(oid,update))
     return True
 
