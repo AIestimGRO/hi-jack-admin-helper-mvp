@@ -28,7 +28,13 @@ from pathlib import Path
 from contextlib import closing
 p=Path("/proc")/sys.argv[1]/"environ"
 e=dict(x.decode().split("=",1) for x in p.read_bytes().split(b"\0") if b"=" in x)
-if e.get("HJOPS_AGENT_ENABLED")!="true" or e.get("HJOPS_API_BUDGET_ENABLED")!="true" or e.get("HJOPS_API_DAILY_USD")!="1":raise SystemExit("Stop: expected active JACK6 $1 configuration")
+if e.get("HJOPS_AGENT_ENABLED")!="true" or e.get("HJOPS_API_BUDGET_ENABLED")!="true":raise SystemExit("Stop: expected active JACK6 budget control")
+from decimal import Decimal
+try:
+    daily=Decimal(e["HJOPS_API_DAILY_USD"]);monthly=Decimal(e["HJOPS_API_MONTHLY_USD"])
+    if not daily.is_finite() or not monthly.is_finite() or daily<0 or monthly<=0:raise ValueError()
+except (KeyError,ValueError,ArithmeticError):raise SystemExit("Stop: invalid explicit API budget")
+print("Existing budget policy verified: daily "+str(daily)+" USD, monthly "+str(monthly)+" USD; configuration unchanged")
 for key in ("HJOPS_AGENT_WRITE_ENABLED","HJOPS_JACKCLUB_STAGE_WRITE_ENABLED"):
     if e.get(key)=="true":raise SystemExit("Stop: unexpected write capability: "+key)
 if e.get("HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED")=="true" and (e.get("HJOPS_AGENT_SCHEDULE_WRITE_ENABLED")!="true" or e.get("HJOPS_AGENT_DETERMINISTIC_ENABLED")!="true"):
