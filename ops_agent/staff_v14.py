@@ -997,8 +997,12 @@ class StaffDesk:
         if not private and chat in self.s.task_suggestion_chat_ids and employee and text.strip():
             if self.db.execute("SELECT 1 FROM processed_updates WHERE update_id=?",(update,)).fetchone():
                 return True
-            if self.clarify_attendance(update,message,chat,sender,text): return True
-            result=self.mark_attendance(sender,text)
+            from .agent_workflows import enabled as local_intents_enabled
+            untrusted=any(message.get(k) for k in ("forward_origin","forward_date","forward_from","forward_from_chat","is_automatic_forward","via_bot","sender_chat")) or (message.get("from") or {}).get("is_bot")
+            if not (local_intents_enabled() and untrusted):
+                if self.clarify_attendance(update,message,chat,sender,text): return True
+                result=self.mark_attendance(sender,text)
+            else:result=None
             if result is not None:
                 if self.store.record_update(update):
                     state,eta=result
