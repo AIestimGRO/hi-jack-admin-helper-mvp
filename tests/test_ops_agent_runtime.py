@@ -49,7 +49,7 @@ def env(tmp_path,monkeypatch):
         "HJOPS_JACKCLUB_STAFF_CHAT_ID":str(STAFF),"HJOPS_JACKCLUB_ARTEM_ID":"201",
         "HJOPS_JACKCLUB_SCHEDULE_APPROVERS":str(OWNER),"HJOPS_RATING_WORKER_ENABLED":"true"}
     for k,v in values.items(): monkeypatch.setenv(k,v)
-    for k in ("HJOPS_AGENT_AUTO_REASONING","HJOPS_AGENT_REVIEW_ENABLED","HJOPS_AGENT_LOCAL_WRITE_ENABLED"):
+    for k in ("HJOPS_AGENT_AUTO_REASONING","HJOPS_AGENT_REVIEW_ENABLED","HJOPS_AGENT_LOCAL_WRITE_ENABLED","HJOPS_AGENT_DETERMINISTIC_ENABLED","HJOPS_AGENT_SCHEDULE_WRITE_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED"):
         monkeypatch.setenv(k,"false")
     for k in ("HJOPS_IIKO_ENABLED","HJOPS_JACKSIDE_ENABLED","HJOPS_CIRCUIT_BREAKER_ENABLED","HJOPS_FOUNDATION_ENABLED"):
         monkeypatch.setenv(k,"false")
@@ -890,3 +890,116 @@ def test_jack611_close_confirmation_cannot_approve_unrelated_write(env):
     assert e.a.missions.row(2131) is None
     assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals").fetchone()
     assert not e.st.conn.execute("SELECT 1 FROM work_items").fetchone()
+
+
+@pytest.fixture
+def local_env(env,monkeypatch):
+    for k in ("HJOPS_AGENT_DETERMINISTIC_ENABLED","HJOPS_AGENT_LOCAL_WRITE_ENABLED","HJOPS_AGENT_SCHEDULE_WRITE_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED"):
+        monkeypatch.setenv(k,"true")
+    monkeypatch.setenv("HJOPS_AGENT_WRITE_ENABLED","false")
+    return env
+
+def test_jack62_parse_explicit_tournament():
+    from datetime import datetime
+    from ops_agent.jackclub.engine import MSK
+    from ops_agent.agent_workflows import resolve_workflow as parse
+    now=datetime(2026,12,4,11,tzinfo=MSK)
+    for text in ("Джек, создай турнир HONOR & MORE на 23 декабря","Создай на 23 декабря турнир HONOR & MORE","Создай турнир 23.12.2026 HONOR & MORE","Создай турнир HONOR & MORE на 2026-12-23"):
+        p=parse(text,now)
+        assert p["kind"]=="schedule" and p["publish"] and p["args"]=={"day":"2026-12-23","title":"HONOR & MORE"}
+    assert parse("Подготовь турнир HONOR & MORE на 23 декабря в 20:10",now)["publish"] is False
+    assert parse("Создай турнир HONOR & MORE на 23 декабря в 20:10",now)["args"]["clock"]=="20:10"
+    assert parse("Создай турнир HONOR & MORE на 23 декабря, но увеличь лимит",now) is None
+    assert parse("Посмотри, почему не создался турнир",now) is None
+    assert parse("Создай турнир HONOR & MORE на 3 января",now)["args"]["day"]=="2027-01-03"
+
+def test_jack62_local_reads_zero_model_calls(local_env):
+    e=local_env
+    msg(e.a,2200,"Джек, покажи открытые задачи")
+    assert e.a.missions.row(2200)["tier"]=="local"
+    step(e);step(e);step(e)
+    assert status(e,2200)=="answered"
+    assert "Открытых реальных поручений" in e.a.missions.row(2200)["final"]
+    assert e.model.calls==[]
+    assert "Вызовы модели из готовых миссий: 0" in e.a.missions.workflow_stats()
+
+def test_jack62_unknown_goal_preserves_model_routing(local_env):
+    e=local_env
+    msg(e.a,2201,"Разберись, почему работа клуба стоит")
+    assert status(e,2201)=="route"
+    route(e);assert e.model.calls
+
+def test_jack62_local_task_cancel_only_after_approval(local_env):
+    e=local_env
+    tid=_seed_jack61_task(e,2202)
+    msg(e.a,2203,f"Отмени задачу #{tid}: вопрос утратил актуальность")
+    step(e);step(e);step(e);drain(e)
+    assert status(e,2203)=="wait_approval"
+    assert e.st.get_item(tid)["status"]=="approved"
+    click(e,2204,2203,"run",actor=999)
+    assert status(e,2203)=="wait_approval"
+    click(e,2205,2203,"run")
+    step(e);step(e)
+    assert status(e,2203)=="verified" and e.st.get_item(tid)["status"]=="rejected"
+    assert not e.model.calls
+
+@pytest.mark.parametrize("mode",["success","duplicate","read_only","changed","preview_only"])
+def test_jack62_deterministic_production_schedule(local_env,mode,monkeypatch):
+    from datetime import datetime,timedelta
+    from ops_agent.jackclub.engine import MSK
+    from ops_agent.agent_runtime import hash_value
+    e=local_env;now=datetime.now(MSK);day=(now+timedelta(days=10)).date()
+    source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":["X"],"icon":"icons/sample.png","buy_in":1000,"currency":"RUB","registerable":True}
+    fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
+    fields["rating_month"]=None
+    calls=[];receipt={}
+    def post(path,payload):
+        calls.append(path)
+        if path.endswith("preview/"):
+            draft={"source_id":42,"source_hash":"a"*64,"started_at":payload["started_at"],"fields":fields,"lifecycle_policy":"legacy-two-minute","partner_policy":"required"}
+            receipt.update(draft=draft,preview_hash=hash_value(draft))
+            return {"production":True,"draft":draft,"preview_hash":receipt["preview_hash"],"dispatcher_ready":True}
+        if path.endswith("publish/"):
+            receipt["key"]=payload["idempotency_key"]
+            return {"production":True,"created_id":55,"preview_hash":receipt["preview_hash"]}
+        assert payload["idempotency_key"]==receipt["key"]
+        actual={"id":55,"started_at":receipt["draft"]["started_at"],**fields}
+        return {"production":True,"created_id":55,"preview_hash":receipt["preview_hash"],"original":actual,"current":actual,"dispatch":[{"kind":"start","state":"accepted"},{"kind":"partner","state":"accepted"}]}
+    writer=Mock();writer.post.side_effect=post
+    history=[source]
+    if mode=="duplicate":history.append(dict(source,id=43,started_at=datetime.combine(day,now.time(),MSK)))
+    if mode=="read_only":monkeypatch.setenv("HJOPS_AGENT_SCHEDULE_WRITE_ENABLED","false")
+    with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=history),patch("ops_agent.jackclub.transport.schedule_writer",return_value=writer):
+        msg(e.a,2210,("Подготовь" if mode=="preview_only" else "Создай")+f" турнир HONOR & MORE на {day.isoformat()}")
+        assert e.a.missions.row(2210)["tier"]=="local"
+        step(e);step(e);step(e)
+        if mode in ("duplicate","read_only","preview_only"):
+            assert status(e,2210)==("answered" if mode=="preview_only" else "blocked")
+        else:
+            assert status(e,2210)=="wait_approval";drain(e)
+            assert calls.count("/schedule/publish/")==0
+            if mode=="changed":
+                msg(e.a,2211,"Нет, только другое время")
+                assert status(e,2210)=="cancelled"
+            else:
+                click(e,2211,2210,"run");step(e)
+                assert status(e,2210)=="waiting_schedule"
+                with e.st.conn:e.st.conn.execute("UPDATE agent_schedule_writes SET updated=0")
+                e.a.missions.reconcile_schedule(e.tools)
+                step(e)
+                assert status(e,2210)=="verified"
+                assert calls.count("/schedule/publish/")==1
+                assert receipt["draft"]["fields"]["icon"]=="icons/sample.png"
+        if mode!="success":assert "/schedule/publish/" not in calls
+        assert e.model.calls==[]
+        assert not agent_models.writes_enabled()
+        assert not agent_models.write_allowed("send_chat")
+
+def test_jack62_native_rating_route_no_model(local_env):
+    e=local_env
+    with patch.object(e.a.jackclub,"request_rating",return_value="Штатный расчёт") as native:
+        msg(e.a,2220,"Джек, посчитай рейтинг турнира #42")
+        native.assert_called_once_with("/jc_rating 42",OWNER)
+    assert e.a.missions.row(2220) is None
+    assert e.st.conn.execute("SELECT command FROM agent_native_routes WHERE update_id=2220").fetchone()[0]=="/jc_rating"
+    assert e.model.calls==[]
