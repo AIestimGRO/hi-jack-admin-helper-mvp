@@ -907,6 +907,7 @@ def test_jack62_parse_explicit_tournament():
     for text in ("Джек, создай турнир HONOR & MORE на 23 декабря","Создай на 23 декабря турнир HONOR & MORE","Создай турнир 23.12.2026 HONOR & MORE","Создай турнир HONOR & MORE на 2026-12-23"):
         p=parse(text,now)
         assert p["kind"]=="schedule" and p["publish"] and p["args"]=={"day":"2026-12-23","title":"HONOR & MORE"}
+    assert parse("Джек, создай турнир HONOR & MORE! на 23 декабря",now)["args"]["title"]=="HONOR & MORE!"
     assert parse("Подготовь турнир HONOR & MORE на 23 декабря в 20:10",now)["publish"] is False
     assert parse("Создай турнир HONOR & MORE на 23 декабря в 20:10",now)["args"]["clock"]=="20:10"
     assert parse("Создай турнир HONOR & MORE на 23 декабря, но увеличь лимит",now) is None
