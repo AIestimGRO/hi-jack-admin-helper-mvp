@@ -79,7 +79,7 @@ TOOLS=(
  Tool("tournaments","Турниры Mini App за период по фактической дате МСК, конец исключён","read",{"start":D,"end":D,"title":T(64,True)},"tournaments"),
  Tool("tournament_details","Точные правила, особенности и параметры турнира Mini App по ID","read",{"id":I()},"tournament_details"),
  Tool("rating_period","Топ рейтинга Mini App за период; явно выбери учётный месяц или фактическую дату","read",{"start":D,"end":D,"basis":E("actual_date","rating_month")},"rating_period"),
- Tool("rating_jobs","Последние операции расчёта рейтинга: состояние, турнир, версия; без личных данных игроков","read",{},"rating_jobs"),
+ Tool("rating_jobs","Локальные операции расчёта рейтинга, не статус публикации Mini App; без личных данных игроков","read",{},"rating_jobs"),
  Tool("schedule_preview","Подготовить параметры будущего турнира по проверенному аналогу. Не создаёт турнир. Опциональные изменения задаются только явно согласованными параметрами; время по умолчанию 19:10 в будни, 19:00 в выходные","read",{"day":D,"title":T(64),"clock":T(5,True),"max_participants":I(500,True),"max_waitlist":Field("nonnegative",500,optional=True),"buy_in":Field("nonnegative",10000000,optional=True),"registerable":Field("bool",optional=True),"location":T(128,True),"rating_month":Field("date",optional=True)},"schedule_preview"),
  Tool("tournament_create","Создать турнир в production по точному подготовленному preview_step этой же миссии. Только после подтверждения владельцем, отдельного разрешения API и живого диспетчера. Проверяет ID, параметры, синхронизацию с партнёром и квитанцию брокера","write",{"preview_step":I(2**53-1)},"tournament_create"),
  Tool("task_create","Создать поручение на сотрудника или смену. Подтверждение владельца обязательно; задача остаётся в штатном процессе согласования","write",{"assignee":T(40),"summary":T(350)},"task_create"),
@@ -166,15 +166,53 @@ class DomainTools:
         from .foundation_health import snapshot
         return result(snapshot(self.db))
     def tasks(self,a,s):
-        rows=self.db.execute("""SELECT w.id,w.summary,w.status,t.assignee,t.due_at_utc
+        from .operational_context import is_test_source, deadline_evidence, local_now
+        now=local_now()
+        desk=self.domain().staff_v14
+        rows=self.db.execute("""SELECT w.id,w.summary,w.status,w.source_text,w.created_at,
+            w.source_chat_id,w.source_message_id,t.assignee,t.due_at_utc,t.reported_at,t.report
             FROM work_items w LEFT JOIN task_details t ON w.id=t.item_id
-            WHERE w.status IN ('pending','approved') ORDER BY w.id DESC LIMIT 41""").fetchall()
-        return result({"items":[dict(r) for r in rows[:40]],"truncated":len(rows)>40})
+            WHERE w.status IN ('pending','approved') ORDER BY w.id DESC""")
+        items=[];excluded=0;truncated=False
+        for row in rows:
+            if is_test_source(row["source_text"]):
+                excluded+=1
+                continue
+            if len(items)>=40:
+                truncated=True
+                continue
+            item=dict(row)
+            item["source_text"]=item["source_text"][:600]
+            item["summary"]=item["summary"][:350]
+            item["report"]=(item["report"] or "")[:350]
+            item["deadline"]=deadline_evidence(row["due_at_utc"],row["source_text"],row["created_at"],now)
+            native=desk.task(row["id"])
+            if native:
+                item.update({"operational_status":desk.status(native),
+                             "issue":(native["issue"] or "")[:350],
+                             "accepted_at":native["accepted_at"],
+                             "request_due":native["request_due"]})
+            else:
+                item["operational_status"]="legacy_task"
+            # Stay under the existing tool size ceiling, mark incomplete results.
+            if len(json.dumps(bounded(items+[item]),ensure_ascii=False))>15000:
+                truncated=True
+                continue
+            items.append(item)
+        return result({"items":items,"truncated":truncated,"excluded_explicit_tests":excluded,
+                       "as_of_moscow":now.isoformat(),
+                       "coverage":"local_open_tasks_only; closure outside task workflow not verified"})
     def staff(self,a,s):
+        from .operational_context import attendance_evidence, local_now
         d=self.domain().staff_v14
         if not d.active(): raise ToolBlocked("Управление персоналом отключено")
-        return result({"employees":[{"id":u,"name":d.name(u)} for u in d.team().values()],
-                       "shift":d.shift_text()})
+        now=local_now()
+        status=d.attendance(now)
+        return result({"employees":[{"id":u,"name":d.name(u),
+                       **attendance_evidence(status.get(u,("",None))[0],now),
+                       "eta":status.get(u,("",None))[1]} for u in d.team().values()],
+                       "shift":d.shift_text(now),
+                       "coverage":"employee confirmations, not physical attendance verification"})
     def knowledge(self,a,s):
         terms=a["query"].casefold().split()
         rows=[{"key":r[0],"value":r[1][:1200]} for r in self.db.execute("SELECT key,value FROM knowledge ORDER BY key") if all(t in (r[0]+" "+r[1]).casefold() for t in terms)]
