@@ -85,7 +85,7 @@ def resolve_workflow(text,now=None):
         title=p["title"].strip().strip('«»"').strip()
         # Multiple instructions, dates, and proposed overrides need the
         # ordinary planner, never silently discard the additional wording.
-        if not 1<=len(title)<=64 or re.search(DATE,title,re.I) or re.search(CLOCK,title) or re.search(r"[;!?]|(?:\b(?:но|кроме|поменяй|увеличь|уменьши|вместо|если)\b)",title,re.I):
+        if not 1<=len(title)<=64 or re.search(DATE,title,re.I) or re.search(CLOCK,title) or re.search(r";|(?:\b(?:но|кроме|поменяй|увеличь|уменьши|вместо|если)\b)",title,re.I):
             continue
         today=(now or datetime.now(MSK)).date()
         try:d=parse_day(p["day"],today)
