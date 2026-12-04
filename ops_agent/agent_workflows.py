@@ -66,7 +66,7 @@ def resolve_workflow(text,now=None):
     from .agent_intents import classify
     # Explicit, single-purpose STAFF checklist delegation. Other phrasings
     # use the planner with the same authoritative checklist and send tools.
-    brief=re.fullmatch(r"(?:отправь|скинь|пришли)\s+(илье|артему|артёму)\s+в\s+(?:чат\s+)?(?:staff|стаф|стафф)\s+чек[- ]?лист\s+(?:турнирного дня|на турнирный день)(?:\s+на сегодня)?",x,re.I)
+    brief=re.fullmatch(r"(?:отправь|скинь|пришли)\s+(илье|артему|артёму)\s+в\s+(?:чат\s+)?(?:staff|стаф|стафф)\s+чек[- ]?лист\s+(?:турнирного дня|на турнирный день|который нужно (?:провести|выполнить) в турнирный день)(?:\s+на сегодня)?(?:[.,]?\s*и скажи[,]?\s+что персональных поручений нет[,]?\s+но сегодня турнир и нужно к нему подготовиться)?",x,re.I)
     if brief:
         employee="ilya" if brief[1].casefold()=="илье" else "artem"
         return {"version":VERSION,"kind":"staff_brief","args":{"employee":employee,"day":(now or datetime.now(MSK)).date().isoformat()}}
