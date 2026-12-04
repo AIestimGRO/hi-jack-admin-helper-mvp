@@ -63,6 +63,8 @@ def split_request(agent,text):
 
 def stock_rows(catalog,stock,org,config):
     from .iiko_discrepancies import _products,_quantity,_parallel_name,candidate_pairs,audit_discrepancies
+    from .stock_policy import catalog_config, controlled
+    config=catalog_config(catalog.get("products",[]),config)
     products=_products(catalog.get("products",[]))
     stores={s["id"]:s.get("name") or s["id"] for s in catalog.get("stores",[]) if s.get("id") and not s.get("deleted")}
     pairs=config.get("approved_pairs",{})
@@ -90,11 +92,11 @@ def stock_rows(catalog,stock,org,config):
     for (sid,pid),qty in sorted(balances.items(),key=lambda x:(stores[x[0][0]],str(products.get(x[0][1],{}).get("name","")),x[0][1])):
         if qty>=0:continue
         p=products.get(pid,{})
-        if p.get("type")=="OUTER":continue
+        if not controlled(p,config):continue
         matches=[]
         for other,note in links.get(pid,[]):
             q=balances.get((sid,other))
-            if q is not None and q>0:
+            if q is not None and q>0 and controlled(products.get(other),config):
                 matches.append(f"{products[other].get('name') or other} +{q:f} ({note})")
         name=p.get("name") or f"ID {pid} (нет активной карточки)"
         rows.append(f"{stores[sid]}: {name} {qty:f} → "+("; ".join(matches) if matches else "положительный дубль на этом складе не найден"))
