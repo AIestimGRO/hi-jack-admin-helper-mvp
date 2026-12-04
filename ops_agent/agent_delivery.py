@@ -7,7 +7,7 @@ import json
 import time
 import hashlib
 import os
-from .agent_models import writes_enabled
+from .agent_models import writes_enabled,send_allowed
 from .owner_control import permitted_chats,fingerprint
 
 def claim(settings,store,row):
@@ -30,7 +30,8 @@ def claim(settings,store,row):
         if r["mission_state"]=="executing" and r["step_state"]=="running": return None
         a=json.loads(r["args"])
         c=row["target_chat_id"]
-        ok=(writes_enabled() and settings.sending_enabled and r["actor"]==settings.owner_user_id
+        permitted_write=send_allowed(settings,c) if r["tool"]=="send_chat" else writes_enabled()
+        ok=(permitted_write and settings.sending_enabled and r["actor"]==settings.owner_user_id
             and r["tool"] in ("send_chat","artifact_send") and r["step_state"]=="waiting_delivery"
             and r["mission_state"]=="waiting_delivery" and r["active_step"]==r["step_id"]
             and row["event_key"]==f"agent-send:{r['step_id']}" and (c in permitted_chats(settings) or (r["tool"]=="artifact_send" and c==settings.owner_user_id))
