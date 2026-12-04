@@ -29,8 +29,10 @@ from contextlib import closing
 p=Path("/proc")/sys.argv[1]/"environ"
 e=dict(x.decode().split("=",1) for x in p.read_bytes().split(b"\0") if b"=" in x)
 if e.get("HJOPS_AGENT_ENABLED")!="true" or e.get("HJOPS_API_BUDGET_ENABLED")!="true" or e.get("HJOPS_API_DAILY_USD")!="1":raise SystemExit("Stop: expected active JACK6 $1 configuration")
-for key in ("HJOPS_AGENT_WRITE_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED"):
+for key in ("HJOPS_AGENT_WRITE_ENABLED","HJOPS_JACKCLUB_STAGE_WRITE_ENABLED"):
     if e.get(key)=="true":raise SystemExit("Stop: unexpected write capability: "+key)
+if e.get("HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED")=="true" and (e.get("HJOPS_AGENT_SCHEDULE_WRITE_ENABLED")!="true" or e.get("HJOPS_AGENT_DETERMINISTIC_ENABLED")!="true"):
+    raise SystemExit("Stop: production schedule lacks scoped JACK6.2 policy")
 root=Path(sys.argv[2]).resolve()
 for k in ("HJOPS_DATABASE_PATH","HJOPS_JACKCLUB_ARCHIVE_DIR"):
     v=e.get(k)
