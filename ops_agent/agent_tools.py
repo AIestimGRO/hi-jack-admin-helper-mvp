@@ -88,6 +88,7 @@ TOOLS=(
  Tool("task_resolve_group","Одним согласованием закрыть связанные задачи с индивидуальными итогами. decisions — JSON массива 2–5 объектов task_id,fingerprint,outcome,reason из свежих task_snapshot. Все переходы атомарны; не отмечай отменённое выполненным","write",{"decisions":T(1700)},"task_resolve_group"),
  Tool("knowledge_entry","Точное утверждённое правило по ключу и отпечаток текущего состояния; отсутствие правила тоже фиксируется","read",{"key":T(45)},"knowledge_entry"),
  Tool("knowledge_save","Сохранить или изменить постоянное правило только по явной просьбе владельца, после knowledge_entry и отдельного подтверждения. Не хранить разовые события как нормативы и не менять полномочия","write",{"key":T(45),"fingerprint":T(64),"value":T(1500)},"knowledge_save"),
+ Tool("rating_abandon_local","Отменить только предварительную локальную операцию рейтинга в состоянии tables, revision 0; не изменяет Mini App, не подтверждает правильность рейтинга. Требуется отдельное решение владельца и отпечаток из rating_jobs","write",{"job_id":I(),"fingerprint":T(64),"reason":T(350)},"rating_abandon_local"),
  Tool("rating_publication","Текущая публикация рейтинга конкретного турнира в Mini App: агрегированные признаки расчёта, без данных игроков; не проверка правильности очков","read",{"tournament_id":I()},"rating_publication"),
  Tool("rating_start","Запустить штатный процесс расчёта завершённого турнира. Требуется подтверждение исходных данных в STAFF и независимые согласования Excel","write",{"tournament_id":I()},"rating_start"),
  Tool("rating_recheck","Запустить штатную перепроверку правил существующего расчёта. Старые согласования сбрасываются только в штатном процессе","write",{"tournament_id":I()},"rating_recheck"),
@@ -283,6 +284,7 @@ class DomainTools:
     def rating_jobs(self,a,s):
         rows=self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' ORDER BY id DESC LIMIT 30").fetchall()
         return result([{"job_id":r[0],"state":r[1],
+                        "fingerprint":self.state_hash({"job_id":r[0],"state":r[1],"payload":r[2]}),
                         "state_scope":"local_workflow_only",
                         "current_miniapp_publication":"not_checked",
                         **{k:v for k,v in json.loads(r[2]).items() if k in ("tid","title","revision","start","end")}} for r in rows])
@@ -457,6 +459,24 @@ class DomainTools:
                 updated_at=CURRENT_TIMESTAMP""",(a["key"],a["value"],s["actor"]))
             return result({"key":a["key"],"saved":True,"scope":"business_knowledge_only",
                            "permissions_changed":False})
+    def rating_abandon_local(self,a,s):
+        desk=self.domain().jackclub
+        if not desk.cfg:raise ToolBlocked("Mini App не подключён")
+        with self.db:
+            self.db.execute("UPDATE jc_jobs SET state=state WHERE id=?",(a["job_id"],))
+            row=self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE id=? AND kind='rating'",(a["job_id"],)).fetchone()
+            if not row:raise ToolBlocked("Операция не найдена")
+            if self.state_hash({"job_id":row[0],"state":row[1],"payload":row[2]})!=a["fingerprint"]:
+                raise ToolBlocked("Операция изменилась; нужна новая сверка")
+            p=json.loads(row[2])
+            if row[1]!="tables" or p.get("revision")!=0 or p.get("write_wire") or p.get("write_receipt"):
+                raise ToolBlocked("Можно отменить только предварительную операцию без попытки записи")
+            if self.db.execute("SELECT 1 FROM jc_rating_work WHERE job_id=? LIMIT 1",(a["job_id"],)).fetchone():
+                raise ToolBlocked("У операции есть история worker; нужна отдельная сверка")
+            p["abandoned_reason"]=a["reason"]
+            desk.save(a["job_id"],"superseded",p,s["actor"])
+            return result({"job_id":row[0],"tournament_id":p.get("tid"),"local_state":"superseded",
+                           "miniapp_changed":False,"correctness_verified":False,"reason":a["reason"]})
     def rating_publication(self,a,s):
         tid=a["tournament_id"]
         read=self.read_client()
