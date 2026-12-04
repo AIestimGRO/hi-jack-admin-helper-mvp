@@ -71,7 +71,8 @@ class TelegramUITest(unittest.TestCase):
         self.assertTrue(payload["reply_markup"]["resize_keyboard"])
         labels = [button["text"] for row in payload["reply_markup"]["keyboard"] for button in row]
         self.assertIn("📋 Задачи", labels)
-        self.assertIn("🔄 Обновления", labels)
+        self.assertNotIn("🔄 Обновления", labels)
+        self.assertIn("🩺 Состояние", labels)
         self.assertNotIn("inline_keyboard", payload["reply_markup"])
 
     def test_tasks_menu_shows_buttons_for_real_pending_items(self):
