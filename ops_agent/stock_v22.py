@@ -163,6 +163,10 @@ class StockDesk:
             return "Отменено."
         products=self.products()
         field="parentGroupId" if row["kind"]=="groups" else "productId"
+        config=catalog_config(products,self.iiko.audit_config())
+        if row["mode"]!="excluded" and any(p.get(field)==row["selector"] and (gaming_name(p.get("name")) or p["productId"] in config["gaming_catalog_ids"]) for p in products):
+            self.db.execute("UPDATE r22_policy_proposals SET status='expired' WHERE id=?",(n,))
+            return "Игровые позиции исключены из физического контроля. Старое предложение отменено."
         names=sorted((p["productId"],str(p.get("name",""))) for p in products if p.get(field)==row["selector"])
         if json.dumps(names,ensure_ascii=False)!=row["preview"]:
             self.db.execute("UPDATE r22_policy_proposals SET status='expired' WHERE id=?",(n,))
