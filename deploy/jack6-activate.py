@@ -139,20 +139,22 @@ def open_read(path):
 
 def probe(common,worker):
     # Test the actual systemd environment-file parser with a harmless transient
-    # process before touching any live service. Only a digest of nonsecret
-    # expected settings appears in command arguments.
-    expected={**common,"HJOPS_JACKCLUB_RATING_WRITE_ENABLED":"false",
-              "HJOPS_JACKCLUB_STAGE_WRITE_ENABLED":"false","PYTHONDONTWRITEBYTECODE":"1"}
-    keys=sorted(expected)
-    def digest(e):return hashlib.sha256(json.dumps(e,sort_keys=True,separators=(",",":")).encode()).hexdigest()
-    check=("import os,json,hashlib,sys; keys=json.loads(sys.argv[1]); "
-           "d={k:os.environ.get(k) for k in keys}; "
-           "assert hashlib.sha256(json.dumps(d,sort_keys=True,separators=(',',':')).encode()).hexdigest()==sys.argv[2]; "
-           "assert 'HJOPS_TELEGRAM_BOT_TOKEN' not in os.environ; print('systemd environment parser: OK')")
-    cmd("systemd-run","--quiet","--wait","--pipe","--collect",
-        "-p","User=hjops","-p","Group=hjops",
-        "-p","EnvironmentFile="+str(WORKER),"-p","EnvironmentFile="+str(COMMON),
-        "/usr/bin/python3","-c",check,json.dumps(keys),digest(expected))
+    # process before touching any live service. Separate probes avoid repeated
+    # D-Bus EnvironmentFiles assignments on older systemd versions.
+    def check_file(path,expected):
+        keys=sorted(expected)
+        digest=hashlib.sha256(json.dumps(expected,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        check=("import os,json,hashlib,sys; keys=json.loads(sys.argv[1]); "
+               "d={k:os.environ.get(k) for k in keys}; "
+               "assert hashlib.sha256(json.dumps(d,sort_keys=True,separators=(',',':')).encode()).hexdigest()==sys.argv[2]; "
+               "assert not os.environ.get('HJOPS_TELEGRAM_BOT_TOKEN'); print('systemd environment parser: OK')")
+        cmd("systemd-run","--quiet","--wait","--pipe","--collect",
+            "-p","User=hjops","-p","Group=hjops",
+            "-p","EnvironmentFile="+str(path),
+            "/usr/bin/python3","-c",check,json.dumps(keys),digest)
+    check_file(COMMON,common)
+    # Verify exact parsing including credentials without printing their values.
+    check_file(WORKER,worker)
 
 def check_order(unit):
     # systemctl formats each EnvironmentFile as path (ignore_errors=no).
@@ -233,8 +235,14 @@ def activate():
         for u in ALL:
             cmd("systemctl","start",u)
             deadline=time.monotonic()+15
-            while not active(u) or int(show(u,"MainPID"))<=1:
-                if time.monotonic()>deadline:raise Stop("Service not active: "+u)
+            while True:
+                pid=int(show(u,"MainPID"))
+                try:
+                    running=active(u) and pid>1 and os.path.samefile(
+                        Path("/proc")/str(pid)/"exe",APP/".venv/bin/python")
+                except OSError:running=False
+                if running:break
+                if time.monotonic()>deadline:raise Stop("Python process not active: "+u)
                 time.sleep(0.5)
             verify_effective(u,common)
         checks={
