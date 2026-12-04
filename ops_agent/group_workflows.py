@@ -184,23 +184,39 @@ def candidates(agent,message,chat,actor,text):
                       SELECT 1 FROM task_amendments a WHERE a.item_id=w.id AND a.actor=? AND a.status IN ('proposed','applied') AND a.created_at>=datetime('now','-15 minutes')))""",(chat,actor,actor))}
     return sorted(n for n in ids if task_in_chat(agent,n,chat))
 
-def followup(agent,update,message,chat,actor,text):
+def model_context(agent,message,chat,actor,text):
+    if not authorized(agent,message,chat,actor) or not compact() or not safe_text(text.strip(),1800) or text.startswith("/"):return []
+    ids=candidates(agent,message,chat,actor,text)
+    if not ids or len(ids)>8:return []
+    from .multichat import observation_text
+    return [{"id":n,"status":agent.store.get_item(n)["status"],
+             "summary":observation_text(agent.store.get_item(n)["summary"]),
+             "clarifications":[observation_text(a["body"][:350]) for a in amendments(agent.store.conn,n)[-3:]]}
+            for n in ids]
+
+def followup(agent,update,message,chat,actor,text,*,suggested_id=None,recorded=False):
     if not authorized(agent,message,chat,actor) or not compact() or not text or text.startswith("/"):return False
     # Questions, simple acknowledgement and unrelated replies remain legacy.
     explicit=bool(TASK_ID.search(text))
     reply=type((message.get("reply_to_message") or {}).get("message_id")) is int
     marked=bool(FOLLOW.match(text.strip()))
     directive=bool(re.match(r"^(?:(?:джек|арт[её]м|илья)[, ]+)?(?:проверь|посчитай|пересчитай|запиши|укажи|добавь|сделай|возьми|провести|нужно|надо)\b",text.strip(),re.I))
-    if not marked and not ((reply or explicit) and directive):return False
+    if suggested_id is None and not marked and not ((reply or explicit) and directive):return False
     # Do not intercept ordinary unrelated replies unless anchored to a task.
     found=candidates(agent,message,chat,actor,text)
-    if not found and reply and not explicit:return False
-    if not found and not explicit and not marked:return False
+    if suggested_id is None:
+        if not found and reply and not explicit:return False
+        if not found and not explicit and not marked:return False
+    elif type(suggested_id) is int and suggested_id>0 and suggested_id in found:
+        found=[suggested_id]
+    else:
+        suggested_id=0
     db=agent.store.conn
-    if not agent.store.record_update(update):return True
-    if len(found)!=1:
+    if not recorded and not agent.store.record_update(update):return True
+    if recorded and not db.execute("SELECT 1 FROM processed_updates WHERE update_id=?",(update,)).fetchone():raise ValueError("Missing processed update")
+    if len(found)!=1 or suggested_id==0:
         labels="; ".join(f"#{n} — {agent.store.get_item(n)['summary'][:100]}" for n in found[:8])
-        agent.store.queue(f"group-amend-choice:{update}",chat,"Уточнение не записано: "+("несколько возможных задач. "+labels if found else "не найдена однозначная задача в этом чате")+". Ответь на исходную карточку или укажи «Уточнение к задаче #номер: …».",reply_to=message["message_id"])
+        agent.store.queue(f"group-amend-choice:{update}",chat,"Уточнение не записано: "+(("несколько возможных задач. " if len(found)>1 else "нужно уточнить связь сообщения с задачей. ")+labels if found else "не найдена однозначная задача в этом чате")+". Ответь на исходную карточку или укажи «Уточнение к задаче #номер: …».",reply_to=message["message_id"])
         return True
     n=found[0];row=agent.store.get_item(n);native=agent.staff_v14.task(n)
     if row["status"] not in ("pending","approved") or (native and native["reported_at"]):
