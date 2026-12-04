@@ -95,6 +95,7 @@ TOOLS=(
  Tool("rating_publication","Текущая публикация рейтинга конкретного турнира в Mini App: агрегированные признаки расчёта, без данных игроков; не проверка правильности очков","read",{"tournament_id":I()},"rating_publication"),
  Tool("rating_start","Запустить штатный процесс расчёта завершённого турнира. Требуется подтверждение исходных данных в STAFF и независимые согласования Excel","write",{"tournament_id":I()},"rating_start"),
  Tool("rating_recheck","Запустить штатную перепроверку правил существующего расчёта. Старые согласования сбрасываются только в штатном процессе","write",{"tournament_id":I()},"rating_recheck"),
+ Tool("shift_checklist","Утверждённый шаблон чек-листа смены; не придумывай пункты при его отсутствии","read",{},"shift_checklist"),
  Tool("send_chat","Отправить точный согласованный текст в разрешённый внутренний чат. Для ответа укажи ID исходного сообщения. Не отправляет в публичный канал или комментарии","write",{"chat":T(24),"text":T(1200),"reply_to":I(2**53-1,True)},"send_chat"),
  Tool("attachment_list","Последние временные вложения владельца (ID, имя, тип, хеш). Используй только относящиеся к цели","read",{},"attachment_list"),
  Tool("attachment_read","Чтение текста/таблиц документа по ID и фрагменту (начиная с 1); указывает ограничения и доступные сканы","read",{"source_id":I(2**53-1),"chunk":I(20,True)},"attachment_read"),
@@ -612,8 +613,15 @@ class DomainTools:
             if row[1] in ("approved_pending","published","calculating","rechecking"): raise ToolBlocked("Сначала сверка текущей операции")
             if not enqueue(desk,row[0],json.loads(row[2]),self.s.owner_user_id,"recheck"): raise ToolBlocked("Уже есть активная операция")
             return result({"job_id":row[0],"tournament_id":a["tournament_id"],"state":"rechecking","workflow":"rating","min_revision":json.loads(row[2])["revision"]+1},state="waiting_domain")
+    def shift_checklist(self,a,s):
+        desk=self.domain().shift_checklist
+        row=desk.template()
+        if not row:raise ToolBlocked("Чек-лист смены не утверждён")
+        return result({"template_id":row["id"],"text":desk.show_template(json.loads(row["body"]))})
     def send_chat(self,a,s):
         c=self.chat(a["chat"])
+        from .agent_models import send_allowed
+        if not send_allowed(self.s,c):raise ToolBlocked("Разрешена отправка только в согласованный производственный STAFF")
         if c in self.s.comments_chat_ids or c in self.s.channel_chat_ids: raise ToolBlocked("Публичная отправка запрещена")
         if re.search(r"(?<!\d)(?:\+?7|8)[\s().-]*(?:\d[\s().-]*){10}(?!\d)",a["text"]): raise ToolBlocked("Возможные персональные данные в сообщении")
         anchor=a.get("reply_to");anchor_hash=None
