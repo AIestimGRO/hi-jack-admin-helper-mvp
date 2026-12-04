@@ -1536,3 +1536,139 @@ def test_jack621_express_budget_notice_is_deliverable_and_scoped(local_env,monke
     for oid in (wrong,stale):
         assert e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(oid,)).fetchone()[0] is None
     assert not e.model.calls
+
+
+# Combined operational release: all inventory consumers share the same policy.
+def _inventory_sources():
+    def p(i,name,group=None,kind="GOODS",unit="piece"):
+        return {"productId":i,"name":name,"amountUnitId":unit,"type":kind,"parentGroupId":group,"isDeleted":False}
+    products=[p("z","Жигули барное"),p("zb","Жигули барное БШ"),p("l","Леффе Блонд"),p("lb","Леффе Блонд БШ"),
+              p("c","Корона Экстра"),p("cb","Корона Экстра БШ"),p("h","Хугарден"),p("hb","Хугарден БШ"),
+              p("g","Игровые позиции",kind="OUTER"),p("gg","Вложенная группа","g",kind="OUTER"),
+              p("a","АдОн"),p("f","финишгейм"),p("bounty","Баунти Грин 0,5"),p("new","Новая игровая позиция","gg"),
+              p("snack","Турнирная закуска"),p("milk","Молоко")]
+    catalog={"products":products,"stores":[{"id":"s","name":"Бар"}]}
+    values={"z":42,"zb":-12,"l":19,"lb":0,"c":88,"cb":-11,"h":21,"hb":-12,"a":-3,"f":-1,"bounty":-2,"new":-9,"snack":-4,"milk":-2}
+    stock={"stock":[{"organizationId":"org","storeId":"s","productId":k,"quantity":v} for k,v in values.items()]}
+    config={"approved_pairs":{"zb":"z","lb":"l","cb":"c","hb":"h"},
+            "stock_policy":{"products":{"a":"standard"},"groups":{}}}
+    return catalog,stock,config
+
+COUNT_MESSAGE=("жигули фактическое количество 22 в системе 42 продано позиций «бш» 12 "
+    "леффе блонд фактическое количество 19 в системе 19 продано позиций «бш» 0 "
+    "корона экстра фактическое количество 77 в системе 88 количество проданных позиций «бш» 11 "
+    "хугарден фактическое количество 3 в системе 21 продано позиций «бш» 12")
+
+def test_combined_stock_policy_same_for_daily_and_group_reports(local_env):
+    from ops_agent.stock_policy import catalog_config,mode
+    from ops_agent.iiko_analytics import stock_issues,discrepancy_text
+    from ops_agent.group_workflows import stock_rows
+    catalog,stock,config=_inventory_sources()
+    c=catalog_config(catalog["products"],config)
+    modes={p["productId"]:mode(p,c) for p in catalog["products"]}
+    for key in ("a","f","bounty","new"):assert modes[key]=="excluded"
+    assert modes["snack"]=="standard" and modes["milk"]=="simplified"
+    issues=stock_issues(catalog,stock,audit_config=config)
+    assert {pid for sid,pid,text in issues}=={"zb","cb","hb","snack"}
+    rows=stock_rows(catalog,stock,"org",config)
+    assert len(rows)==len(issues)
+    assert any("Турнирная закуска" in x for x in rows)
+    assert not any(w in "\n".join(rows) for w in ("АдОн","финишгейм","Баунти Грин","Новая игровая позиция","Молоко"))
+    d=discrepancy_text(catalog,stock,"org",config)
+    assert "Жигули" in d
+
+def test_combined_inventory_parser_actual_staff_message():
+    from ops_agent.inventory_ledger import parse_count,bind_rows,looks_like_count
+    from datetime import datetime,timezone
+    rows=parse_count(COUNT_MESSAGE)
+    assert len(rows)==4
+    catalog,stock,config=_inventory_sources()
+    now=datetime.now(timezone.utc).isoformat()
+    result=bind_rows(rows,catalog,stock,"org",config,now,now)
+    assert [r["product_id"] for r in result]==["z","l","c","h"]
+    assert [r["actual"] for r in result]==["22","19","77","3"]
+    assert [r["difference"] for r in result]==["-8","0","0","-6"]
+    assert result[0]["identity"]=="prefix_candidate"
+    assert result[0]["confirmed_alias_ids"]==["zb"]
+    assert looks_like_count("z | 22 | 42 | 12\nl | 19 | 19 | 0")
+    assert len(parse_count("z | 22 | 42 | 12\nl | 19 | 19 | 0"))==2
+    for bad in (COUNT_MESSAGE+" не уверен",COUNT_MESSAGE.replace("фактическое количество 22","фактическое количество -22"),"z | 22 | 42 | 12\nнеполная строка"):
+        with pytest.raises(ValueError):parse_count(bad)
+
+def test_combined_inventory_task_reply_approval_projection_and_idempotence(local_env):
+    from datetime import datetime,timezone,timedelta
+    from decimal import Decimal
+    from ops_agent.inventory_ledger import project
+    e=local_env;n=_seed_group_task(e,2600,"Пересчитать фактические остатки пива")
+    catalog,stock,config=_inventory_sources()
+    ledger=e.a.iiko.inventory
+    ledger.iiko.enabled=True;ledger.iiko.org="org"
+    now=datetime.now(timezone.utc).isoformat()
+    with patch.object(ledger,"inputs",return_value=(catalog,stock,now,now,config)):
+        msg(e.a,2601,COUNT_MESSAGE,actor=201,chat=STAFF,reply_to_message={"message_id":2600})
+        msg(e.a,2601,COUNT_MESSAGE,actor=201,chat=STAFF,reply_to_message={"message_id":2600})
+        report=e.st.conn.execute("SELECT * FROM physical_inventory_reports WHERE id=2601").fetchone()
+        assert report["status"]=="pending" and report["raw_text"]==COUNT_MESSAGE
+        assert report["actor"]==201 and report["item_id"]==n
+        assert e.st.get_item(n)["status"]=="approved"
+        assert not e.st.conn.execute("SELECT 1 FROM physical_inventory_counts").fetchone()
+        msg(e.a,2602,"/inventory_confirm 2601",actor=201,chat=STAFF)
+        assert not e.st.conn.execute("SELECT 1 FROM physical_inventory_counts").fetchone()
+        msg(e.a,2603,"/inventory_confirm 2601")
+        msg(e.a,2604,"/inventory_confirm 2601")
+        assert e.st.conn.execute("SELECT COUNT(*) FROM physical_inventory_counts").fetchone()[0]==4
+        row=e.st.conn.execute("SELECT * FROM physical_inventory_counts WHERE product_id='z'").fetchone()
+        assert row["actual"]=="22" and row["system_reported"]=="42" and row["bsh_sold"]=="12"
+        assert e.st.get_item(n)["status"]=="approved"
+        later=(datetime.fromisoformat(now)+timedelta(hours=1)).isoformat()
+        moved={"stock":[dict(r,quantity=-14) if r["productId"]=="zb" else r for r in stock["stock"]]}
+        assert project(row,catalog,moved,"org",config,later)[0]==Decimal(20)
+        assert project(row,catalog,moved,"org",{"approved_pairs":{}},later)[0] is None
+        msg(e.a,2605,"/inventory")
+        assert "Жигули барное" in e.st.conn.execute("SELECT text FROM outgoing WHERE event_key='owner-response:2605'").fetchone()[0]
+    assert not e.model.calls
+
+def test_combined_inventory_recovery_uses_original_task_time(local_env):
+    from datetime import datetime,timezone,timedelta
+    e=local_env;n=_seed_group_task(e,2610,"Пересчитать фактические остатки пива")
+    ledger=e.a.iiko.inventory
+    with e.st.conn:
+        e.a.staff_v14.note(e.a.staff_v14.task(n),201,COUNT_MESSAGE,2611)
+    ledger.iiko.enabled=True;ledger.iiko.org="org"
+    catalog,stock,config=_inventory_sources()
+    now=datetime.now(timezone.utc).isoformat()
+    original=(datetime.now(timezone.utc)-timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    with e.st.conn:e.st.conn.execute("UPDATE task_history SET created_at=? WHERE item_id=? AND action='r14_comment'",(original,n))
+    with patch.object(ledger,"inputs",return_value=(catalog,stock,now,now,config)):
+        msg(e.a,2612,f"/inventory_recover {n}")
+        row=e.st.conn.execute("SELECT * FROM physical_inventory_reports WHERE id=2611").fetchone()
+        assert row["status"]=="pending"
+        assert row["observed_at"]==datetime.fromisoformat(original).replace(tzinfo=timezone.utc).isoformat()
+        assert all(r["anchor"] is None for r in json.loads(row["rows_json"]))
+        msg(e.a,2613,f"/inventory_recover {n}")
+        assert e.st.conn.execute("SELECT COUNT(*) FROM physical_inventory_reports").fetchone()[0]==1
+        msg(e.a,2614,"/inventory_confirm 2611")
+        assert "нет согласованного снимка" in ledger.status()
+    assert not e.model.calls
+
+def test_combined_legacy_test_chat_routines_are_never_sent(local_env):
+    from dataclasses import replace
+    from datetime import datetime
+    from ops_agent.jackclub.engine import MSK
+    from ops_agent.manager import Manager,routine_targets
+    e=local_env;test_chat=-9999
+    s=replace(e.s,operations_chat_ids=frozenset({STAFF,test_chat}),routine_chat_ids=frozenset({STAFF,test_chat}),
+        auto_question_chat_ids=frozenset({test_chat}))
+    manager=Manager(s,e.st)
+    now=datetime.now(MSK).replace(hour=13,minute=30,second=0,microsecond=0)
+    assert routine_targets(s,e.st.conn)=={STAFF}
+    manager.tick(now)
+    day=now.date().isoformat()
+    assert e.st.conn.execute("SELECT 1 FROM outgoing WHERE event_key=?",(f"routine:opening-check:{STAFF}:{day}",)).fetchone()
+    assert not e.st.conn.execute("SELECT 1 FROM outgoing WHERE event_key=?",(f"routine:opening-check:{test_chat}:{day}",)).fetchone()
+    with e.st.conn:
+        oid=e.st.queue(f"routine:opening-check:{test_chat}:{day}",test_chat,"legacy reminder")
+        old=e.st.queue(f"routine:opening-no-report:{test_chat}:{day}",OWNER,"legacy owner alert")
+    deliver_pending(e.tg,s,e.st)
+    assert all(e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(i,)).fetchone()[0] is None for i in (oid,old))
+    assert not any(p.get("chat_id")==test_chat for _,p in e.tg.calls)
