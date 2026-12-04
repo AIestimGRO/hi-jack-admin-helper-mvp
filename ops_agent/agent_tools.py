@@ -95,6 +95,7 @@ TOOLS=(
  Tool("rating_publication","Текущая публикация рейтинга конкретного турнира в Mini App: агрегированные признаки расчёта, без данных игроков; не проверка правильности очков","read",{"tournament_id":I()},"rating_publication"),
  Tool("rating_start","Запустить штатный процесс расчёта завершённого турнира. Требуется подтверждение исходных данных в STAFF и независимые согласования Excel","write",{"tournament_id":I()},"rating_start"),
  Tool("rating_recheck","Запустить штатную перепроверку правил существующего расчёта. Старые согласования сбрасываются только в штатном процессе","write",{"tournament_id":I()},"rating_recheck"),
+ Tool("staff_checklist_message","Подготовить сообщение сотруднику в единственный разрешённый STAFF из утверждённого чек-листа, расписания и открытых поручений; только чтение","read",{"employee":E("ilya","artem"),"day":D},"staff_checklist_message"),
  Tool("shift_checklist","Утверждённый шаблон чек-листа смены; не придумывай пункты при его отсутствии","read",{},"shift_checklist"),
  Tool("send_chat","Отправить точный согласованный текст в разрешённый внутренний чат. Для ответа укажи ID исходного сообщения. Не отправляет в публичный канал или комментарии","write",{"chat":T(24),"text":T(1200),"reply_to":I(2**53-1,True)},"send_chat"),
  Tool("attachment_list","Последние временные вложения владельца (ID, имя, тип, хеш). Используй только относящиеся к цели","read",{},"attachment_list"),
@@ -613,6 +614,40 @@ class DomainTools:
             if row[1] in ("approved_pending","published","calculating","rechecking"): raise ToolBlocked("Сначала сверка текущей операции")
             if not enqueue(desk,row[0],json.loads(row[2]),self.s.owner_user_id,"recheck"): raise ToolBlocked("Уже есть активная операция")
             return result({"job_id":row[0],"tournament_id":a["tournament_id"],"state":"rechecking","workflow":"rating","min_revision":json.loads(row[2])["revision"]+1},state="waiting_domain")
+    def staff_checklist_message(self,a,s):
+        from .agent_models import staff_send_targets
+        from .operational_context import is_test_source
+        from .shift_checklist import LABELS
+        day=date.fromisoformat(a["day"])
+        if day!=datetime.now(MSK).date():raise ToolBlocked("Чек-лист только на текущий день МСК")
+        targets=staff_send_targets(self.s)
+        if len(targets)!=1:raise ToolBlocked("Нет единственного разрешённого производственного STAFF; уточни чат")
+        c=next(iter(targets))
+        domain=self.domain()
+        staff=domain.staff_v14
+        uid=staff.team().get(a["employee"])
+        if not uid:raise ToolBlocked("Сотрудник не настроен")
+        row=domain.shift_checklist.template()
+        if not row:raise ToolBlocked("Чек-лист смены не утверждён; ничего не отправлено")
+        schedule=self.tournaments({"start":day.isoformat(),"end":(day+timedelta(days=1)).isoformat()},s)["data"]
+        games=[x for x in schedule["items"] if x["status"] in ("IN_QUEUE","ACTIVE")]
+        if not games or schedule["truncated"]:raise ToolBlocked("Не подтверждён предстоящий или активный турнир на сегодня; ничего не отправлено")
+        tasks=[r for r in staff.task_rows(uid,include_pending=True) if not is_test_source(r["source_text"])]
+        # Old legacy assignments without a numeric ID cannot establish absence.
+        uncertain=self.db.execute("""SELECT 1 FROM work_items w JOIN task_details t ON w.id=t.item_id
+            LEFT JOIN r14_tasks r ON r.item_id=w.id WHERE w.status IN ('pending','approved')
+            AND (r.user_id IS NULL) AND lower(t.assignee) LIKE ? LIMIT 1""",("%"+staff.name(uid).lower()+"%",)).fetchone()
+        task_text=("По локальному списку персональных поручений: "+", ".join("#"+str(r["id"]) for r in tasks)+". Проверь карточки." if tasks else
+                   "Персональных поручений в учёте сейчас нет." if not uncertain else "Наличие старых персональных поручений требует сверки.")
+        rows=json.loads(row["body"])
+        # Render the full approved template rather than silently truncating.
+        sections=[]
+        for stage,label in LABELS.items():
+            items=[body for k,body in rows if k==stage]
+            if items:sections.append(label+":\n"+"\n".join("• "+x for x in items))
+        text=staff.name(uid)+", сегодня по расписанию "+", ".join(x["title"]+" в "+datetime.fromisoformat(x["started_at"]).astimezone(MSK).strftime("%H:%M") for x in games)+". Нужно подготовиться. "+task_text+"\n\n"+ "\n\n".join(sections)
+        if not safe_text(text,1200):raise ToolBlocked("Полный утверждённый чек-лист не помещается в одну карточку отправки или содержит недопустимые данные; нужен отдельный документ")
+        return result({"chat":str(c),"text":text,"template_id":row["id"],"employee":a["employee"],"day":str(day)})
     def shift_checklist(self,a,s):
         desk=self.domain().shift_checklist
         row=desk.template()
