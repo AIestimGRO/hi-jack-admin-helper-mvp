@@ -505,7 +505,7 @@ class OperationsAgent:
         chat=chat if isinstance(chat,dict) else {}
         actor=message.get("from")
         actor=actor if isinstance(actor,dict) else {}
-        owner_private=(bool(message) and owner_capabilities.authenticated(self.settings,message))
+        owner_private=(bool(message) and isinstance(message.get("chat"),dict) and isinstance(message.get("from"),dict) and owner_capabilities.authenticated(self.settings,message))
         with api_budget.request_scope(owner_private=owner_private) as budget:
             try:
                 self._process_update(update)
