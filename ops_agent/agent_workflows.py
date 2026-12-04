@@ -64,6 +64,12 @@ def resolve_workflow(text,now=None):
     if not isinstance(text,str) or not text.strip() or len(text)>800 or "\n" in text:return None
     x=clean(text)
     from .agent_intents import classify
+    # Explicit, single-purpose STAFF checklist delegation. Other phrasings
+    # use the planner with the same authoritative checklist and send tools.
+    brief=re.fullmatch(r"(?:отправь|скинь|пришли)\s+(илье|артему|артёму)\s+в\s+(?:чат\s+)?(?:staff|стаф|стафф)\s+чек[- ]?лист\s+(?:турнирного дня|на турнирный день)(?:\s+на сегодня)?",x,re.I)
+    if brief:
+        employee="ilya" if brief[1].casefold()=="илье" else "artem"
+        return {"version":VERSION,"kind":"staff_brief","args":{"employee":employee,"day":(now or datetime.now(MSK)).date().isoformat()}}
     intent=classify(x,now)
     if intent:return {"version":VERSION,"kind":"review",**intent}
     for pattern,tool,args in READS:
