@@ -1,7 +1,7 @@
 """Pure schedule preparation; never writes to the Mini App."""
 import re
 from dataclasses import dataclass, asdict
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from .engine import MSK, norm, digest
 
 COPY_FIELDS=('title','location','max_participants','max_waitlist','icon','features','general_rules')
@@ -15,6 +15,10 @@ class ScheduleItem:
 def prepare(items, history, aliases=None):
     """History must be a complete, verified snapshot; no fuzzy auto-match."""
     aliases=aliases or {}; output=[]; seen=set()
+    now=datetime.now(MSK)
+    # INACTIVE can also mean registration closed under the legacy lifecycle.
+    # Never use the current game night merely because that flag is set.
+    closed_day=now.date() if now.hour>=6 else now.date()-timedelta(days=1)
     for item in items:
         if not isinstance(item.day,date) or isinstance(item.day,datetime) or not item.title.strip(): raise ValueError('invalid schedule item')
         key=aliases.get(norm(item.title),norm(item.title))
@@ -25,7 +29,9 @@ def prepare(items, history, aliases=None):
         candidates=[h for h in history if aliases.get(norm(h['title']),norm(h['title']))==key]
         if any(h['started_at'].astimezone(MSK).date()==item.day for h in candidates):
             output.append({'title':item.title,'started_at':start.isoformat(),'status':'already_exists'}); continue
-        prior=[h for h in candidates if h.get("status")=="INACTIVE" and h["started_at"].astimezone(MSK)<min(start,datetime.now(MSK))]
+        prior=[h for h in candidates if h.get("status")=="INACTIVE"
+               and h["started_at"].astimezone(MSK)<min(start,now)
+               and (h["started_at"].astimezone(MSK).date()<closed_day or h.get("olap_report_completed") is True)]
         if not prior: output.append({'title':item.title,'started_at':start.isoformat(),'status':'needs_information'}); continue
         latest=max(h['started_at'] for h in prior); matches=[h for h in prior if h['started_at']==latest]
         if len(matches)!=1 or any(k not in matches[0] for k in COPY_FIELDS):
