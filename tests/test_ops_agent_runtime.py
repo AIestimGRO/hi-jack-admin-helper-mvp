@@ -799,3 +799,22 @@ def test_jack61_approved_knowledge_present_in_new_mission(env):
     step(e,action("tasks"))
     ctx=json.loads(e.model.calls[-1]["input"])
     assert any(r["key"]==key for r in ctx["approved_business_knowledge"])
+
+
+def test_jack61_retire_preliminary_rating_without_claiming_verified(env):
+    e=env
+    desk=e.tools.domain().jackclub
+    with e.st.conn:
+        jid=desk.create("rating","tables",{"tid":122,"title":"3 Card Holdem!","revision":0},OWNER)
+    row=next(x for x in e.tools.rating_jobs({}, {})["data"] if x["job_id"]==jid)
+    args={"job_id":jid,"fingerprint":row["fingerprint"],"reason":"Расчёт выполнен другим способом; старую операцию отменить"}
+    d=e.tools.rating_abandon_local(args,{"actor":OWNER})["data"]
+    assert d["local_state"]=="superseded" and not d["miniapp_changed"] and not d["correctness_verified"]
+    assert desk.get(jid)[1]=="superseded"
+    with pytest.raises(ToolBlocked):e.tools.rating_abandon_local(args,{"actor":OWNER})
+    with e.st.conn:
+        other=desk.create("rating","tables",{"tid":123,"revision":0,"write_wire":{"attempted":True}},OWNER)
+    row=next(x for x in e.tools.rating_jobs({}, {})["data"] if x["job_id"]==other)
+    with pytest.raises(ToolBlocked):
+        e.tools.rating_abandon_local(dict(args,job_id=other,fingerprint=row["fingerprint"]),{"actor":OWNER})
+    assert desk.get(other)[1]=="tables"
