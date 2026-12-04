@@ -30,7 +30,7 @@ from .stock_v22 import StockDesk
 from .memory_v2 import MemoryDesk
 from .media_v1 import MediaDesk
 from .filedesk import FileDesk
-from .developer import DeveloperDesk, recognizes as development_request
+from .developer import DeveloperDesk, recognizes as development_request, enabled as legacy_development_enabled
 from .shift_checklist import ShiftChecklist
 from .iiko_bridge import IikoDesk
 from .jackside import JacksideDesk
@@ -661,7 +661,7 @@ class OperationsAgent:
             if resolved in ("/capabilities","/owner_unknown"):
                 with self.store.conn:
                     if self.store.record_update(update_id):
-                        answer=owner_capabilities.catalog() if resolved=="/capabilities" else "Не удалось однозначно определить действие. /capabilities — доступные команды. Ничего не выполнено."
+                        answer=owner_capabilities.catalog(legacy_development=legacy_development_enabled(),legacy_updates=self.settings.updates_enabled) if resolved=="/capabilities" else "Не удалось однозначно определить действие. /capabilities — доступные команды. Ничего не выполнено."
                         self.store.queue(f"owner-response:{update_id}",sender_id,answer)
                 return
             if resolved is not None:
@@ -1079,8 +1079,6 @@ class OperationsAgent:
                 "/letter ЗАДАЧА — создать черновик письма\n"
                 "/letter_show ID, /letter_edit ID ТЕКСТ — показать, исправить и обучить\n"
                 "/letter_forget ID — удалить черновик и связанную правку\n"
-                "/dev ЗАДАЧА — разработка кода, /dev_models — модели, /dev_status — состояние\n"
-                "/update — проверить новый релиз, /update_status — состояние обновления\n"
                 "Сотрудникам: /report ID результат, /shift open|close отчёт\n"
                 "/approve ID — подтвердить пункт\n"
                 "/reject ID — отклонить\n"
@@ -1091,7 +1089,15 @@ class OperationsAgent:
                 "до 2 на задачу и 10 в сутки по Москве.\n"
                 "Рейтинги, закупки и оплаты не изменяются."
             )
-            markup = owner_menu()
+            if legacy_development_enabled():
+                answer += "\n/dev ЗАДАЧА — разработка кода, /dev_models — модели, /dev_status — состояние."
+            else:
+                answer += "\nТехническая разработка — в ChatGPT. /dev_status, /dev_stop — старый контур."
+            if self.settings.updates_enabled:
+                answer += "\n/update — проверить новый релиз, /update_status — состояние обновления."
+            else:
+                answer += "\nОбновления VPS — через ChatGPT. /update_status — состояние старого канала."
+            markup = owner_menu(updates_enabled=self.settings.updates_enabled)
             answer += "\nR1.4: /team_setup ID_АРТЁМА ID_ИЛЬИ, /r14_tasks, /onshift, /newtask, /train, /repeat."
             if self.staff_v14.active():
                 markup["keyboard"].append([{"text": "/r14_tasks"}, {"text": "/onshift"}])
