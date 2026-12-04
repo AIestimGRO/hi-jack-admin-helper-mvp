@@ -20,6 +20,13 @@ MSK = ZoneInfo("Europe/Moscow")
 _KEY = re.compile(r"^[a-zA-Zа-яА-ЯёЁ0-9_-]{2,45}$")
 
 
+def routine_targets(settings,db):
+    """Single effective scope for legacy scheduler and delivery."""
+    from .staff_v14 import enabled as r14_enabled
+    active=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='r14_team'").fetchone()) and r14_enabled(settings,db)
+    scope=settings.routine_chat_ids & settings.task_suggestion_chat_ids if active else settings.routine_chat_ids
+    return scope-settings.auto_question_chat_ids
+
 def as_utc(value: str, now: datetime | None = None) -> str | None:
     """Accept only explicit, timezone-aware future dates, at most 60 days out."""
     now = now or datetime.now(timezone.utc)
@@ -312,8 +319,7 @@ class Manager:
         # Legacy routine configuration may include the old test group.
         # With STAFF enabled, scheduled operational reminders belong only
         # to its explicitly configured production task chats.
-        routine_chats=self.settings.routine_chat_ids & self.settings.task_suggestion_chat_ids if active_r14 else self.settings.routine_chat_ids
-        routine_chats=routine_chats-self.settings.auto_question_chat_ids
+        routine_chats=routine_targets(self.settings,self.store.conn)
         planned: list[tuple[str, int, str, int | None]] = []
         if local.hour >= 11:
             planned.append((f"daily-digest:{today}", self.settings.owner_user_id,
@@ -323,7 +329,7 @@ class Manager:
                 planned.append((
                     f"opening-check:{chat_id}:{today}", chat_id,
                     ("📋 Hi, Jack Ops — подготовка к открытию (14:00 МСК). "
-                    "Кто пришёл — подтвердите присутствие. Если работает один сотрудник, "
+                    "Если работает один сотрудник, "
                     "он отвечает и за зал/турнир, и за бар/кальяны. "
                     "Отчёт: /shift open что готово и что требует внимания."
                     if active_r14 else
