@@ -497,6 +497,32 @@ class OperationsAgent:
                 set_leadership(str(leadership["context"]))
 
     def process(self, update: dict[str, Any]) -> None:
+        """Budget policy follows the authenticated Telegram envelope, not text."""
+        from . import api_budget
+        message=update.get("message")
+        message=message if isinstance(message,dict) else {}
+        chat=message.get("chat")
+        chat=chat if isinstance(chat,dict) else {}
+        actor=message.get("from")
+        actor=actor if isinstance(actor,dict) else {}
+        owner_private=(bool(message) and owner_capabilities.authenticated(self.settings,message))
+        with api_budget.request_scope(owner_private=owner_private) as budget:
+            try:
+                self._process_update(update)
+            finally:
+                # The existing classifiers/dialogue can catch BudgetExceeded.
+                # The trusted scope retains the exact denial without conflating
+                # provider outages, bad configuration and budget exhaustion.
+                reason=budget["denial"]
+                if reason in ("daily","monthly") and not owner_private and self.settings.sending_enabled and chat.get("type") in ("group","supergroup") and type(chat.get("id")) is int and type(actor.get("id")) is int and not actor.get("is_bot") and not message.get("sender_chat"):
+                    cid=chat["id"]
+                    role=self.settings.source_role(cid,chat["type"])
+                    if role in ("operations","staff","strategy","dealer"):
+                        from .operational_context import local_now
+                        day=local_now().date().isoformat()
+                        with self.store.conn:
+                            self.store.queue(f"api-budget-notice:{reason}:{cid}:{day}",cid,api_budget.denial_text(reason))
+    def _process_update(self, update: dict[str, Any]) -> None:
         """Process a single Telegram update; duplicate update IDs are ignored."""
         update_id = update.get("update_id")
         if type(update_id) is not int:
