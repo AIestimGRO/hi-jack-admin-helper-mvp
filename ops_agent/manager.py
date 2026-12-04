@@ -309,12 +309,17 @@ class Manager:
         today = local.strftime("%Y-%m-%d")
         from .staff_v14 import enabled as r14_enabled
         active_r14 = bool(self.store.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='r14_team'").fetchone()) and r14_enabled(self.settings,self.store.conn)
+        # Legacy routine configuration may include the old test group.
+        # With STAFF enabled, scheduled operational reminders belong only
+        # to its explicitly configured production task chats.
+        routine_chats=self.settings.routine_chat_ids & self.settings.task_suggestion_chat_ids if active_r14 else self.settings.routine_chat_ids
+        routine_chats=routine_chats-self.settings.auto_question_chat_ids
         planned: list[tuple[str, int, str, int | None]] = []
         if local.hour >= 11:
             planned.append((f"daily-digest:{today}", self.settings.owner_user_id,
                             self.board(), None))
         if 13 <= local.hour < 15 and (local.hour > 13 or local.minute >= 30):
-            for chat_id in self.settings.routine_chat_ids:
+            for chat_id in routine_chats:
                 planned.append((
                     f"opening-check:{chat_id}:{today}", chat_id,
                     ("📋 Hi, Jack Ops — подготовка к открытию (14:00 МСК). "
@@ -328,7 +333,7 @@ class Manager:
                     "Отчёт: /shift open что готово и что требует внимания."), None,
                 ))
         if local.hour > 14 or (local.hour == 14 and local.minute >= 20):
-            for chat_id in self.settings.routine_chat_ids:
+            for chat_id in routine_chats:
                 opening = self.store.conn.execute(
                     "SELECT 1 FROM shift_reports WHERE shift_date=? AND phase='open' "
                     "AND source_chat_id=? LIMIT 1", (today, chat_id),
@@ -350,7 +355,7 @@ class Manager:
             due = datetime.strptime(row["due_at_utc"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
             diff = (due - now).total_seconds()
             task_id = row["id"]
-            if 0 < diff <= 3600 and row["source_chat_id"] in self.settings.routine_chat_ids:
+            if 0 < diff <= 3600 and row["source_chat_id"] in routine_chats:
                 planned.append((
                     f"due-soon:{task_id}:{row['due_at_utc']}", row["source_chat_id"],
                     f"⏳ Задача #{task_id}, до {_show_date(row['due_at_utc'])}: "
@@ -366,7 +371,7 @@ class Manager:
         sent = 0
         with self.store.conn:
             for key, chat_id, text, reply_to in planned:
-                if chat_id != self.settings.owner_user_id and chat_id not in self.settings.routine_chat_ids:
+                if chat_id != self.settings.owner_user_id and chat_id not in routine_chats:
                     continue
                 if self.store.conn.execute(
                     "SELECT 1 FROM routine_events WHERE event_key=?", (key,)
