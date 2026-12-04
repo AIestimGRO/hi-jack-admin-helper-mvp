@@ -475,6 +475,11 @@ class OperationsAgent:
         self.missions = MissionDesk(settings, store)
         self.staff_v14 = StaffDesk(settings, store, self.manager, dialogue_analyzer or self.analyzer)
         self.staff_v14.inventory = self.iiko.inventory
+        from .ai import OpenAIAnalyzer
+        for candidate in (self.dialogue_analyzer,self.analyzer):
+            if isinstance(candidate,OpenAIAnalyzer):
+                self.iiko.inventory.extractor=candidate.extract_inventory
+                break
         self.dialogue.staff = self.staff_v14
         self.stock_v22 = StockDesk(settings, store, self.iiko, self.staff_v14)
         self.memory_v2 = MemoryDesk(settings, store)
