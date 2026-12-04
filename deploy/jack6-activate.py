@@ -34,6 +34,10 @@ DROPS=[Path("/etc/systemd/system")/(u+".d")/"zzzz-jack6-runtime.conf" for u in A
 OLD_DROPS=[p.with_name("zz-jack6-runtime.conf") for p in DROPS]
 SOL="gpt-6.2-sol"
 VOICE="gpt-4o-mini-transcribe"
+# These exact flags are default-off in the staged runtime. Preserve an
+# existing systemd UnsetEnvironment hardening directive for them.
+DEFAULT_OFF=frozenset({"HJOPS_UPDATES_ENABLED","HJOPS_DEVELOPER_ENABLED",
+    "HJOPS_AGENT_WRITE_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED"})
 
 class Stop(RuntimeError):
     """Only operator-safe messages; never include env values."""
@@ -112,7 +116,8 @@ def config(env):
     return common,worker
 
 def mismatches(actual,expected):
-    return [k for k in sorted(expected) if actual.get(k)!=expected[k]]
+    return [k for k in sorted(expected) if actual.get(k)!=expected[k]
+            and not (k in DEFAULT_OFF and expected[k]=="false" and k not in actual)]
 
 def validate_config(worker,common):
     u=pwd.getpwnam("hjops")
@@ -166,6 +171,9 @@ def check_order(unit):
     if removed:
         for k in COMMON_KEYS:
             if re.search(r"(?<![A-Za-z0-9_])"+re.escape(k)+r"(?![A-Za-z0-9_])",removed):
+                if k in DEFAULT_OFF:
+                    say("Preserving default-off UnsetEnvironment:",unit,k)
+                    continue
                 raise Stop("UnsetEnvironment conflicts: "+unit+" "+k)
 
 COMMON_KEYS=()
@@ -209,6 +217,8 @@ def activate():
         if e.get("HJOPS_AGENT_ENABLED")=="true" or e.get("HJOPS_AGENT_WRITE_ENABLED")=="true":
             raise Stop("Existing agent configuration already enabled")
     common,worker=config(env);COMMON_KEYS=tuple(common)
+    if any(common.get(k)!="false" for k in DEFAULT_OFF):
+        raise Stop("Expected default-off safety configuration")
     db=Path(env["HJOPS_DATABASE_PATH"])
     data=Path("/var/lib/hi-jack-ops-agent-test").resolve()
     for p in (db,Path(common["HJOPS_FOUNDATION_DB"])):

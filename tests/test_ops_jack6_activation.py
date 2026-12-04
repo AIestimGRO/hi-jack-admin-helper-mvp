@@ -41,3 +41,20 @@ def test_effective_mismatch_names_only(monkeypatch):
     with pytest.raises(a.Stop) as exc:a.verify_effective(a.MAIN,{"HJOPS_API_DAILY_USD":"1"})
     assert "HJOPS_API_DAILY_USD" in str(exc.value)
     assert "private-value" not in str(exc.value)
+
+
+@pytest.mark.parametrize("key",sorted(a.DEFAULT_OFF))
+def test_preserve_default_off_unset_environment(monkeypatch,key):
+    monkeypatch.setattr(a,"COMMON_KEYS",(key,"HJOPS_API_BUDGET_ENABLED"))
+    monkeypatch.setattr(a,"show",lambda u,k: str(a.COMMON)+" (ignore_errors=no)" if k=="EnvironmentFiles" else key)
+    a.check_order(a.MAIN)
+    expected={key:"false","HJOPS_API_BUDGET_ENABLED":"true"}
+    assert a.mismatches({"HJOPS_API_BUDGET_ENABLED":"true"},expected)==[]
+    assert a.mismatches({**expected,key:"true"},expected)==[key]
+    assert a.mismatches({},expected)==["HJOPS_API_BUDGET_ENABLED"]
+    assert a.mismatches({}, {key:"true"})==[key]
+
+def test_required_budget_unset_still_blocks(monkeypatch):
+    monkeypatch.setattr(a,"COMMON_KEYS",("HJOPS_API_DAILY_USD","HJOPS_UPDATES_ENABLED"))
+    monkeypatch.setattr(a,"show",lambda u,k: str(a.COMMON)+" (ignore_errors=no)" if k=="EnvironmentFiles" else "HJOPS_UPDATES_ENABLED HJOPS_API_DAILY_USD")
+    with pytest.raises(a.Stop,match="HJOPS_API_DAILY_USD"):a.check_order(a.MAIN)
