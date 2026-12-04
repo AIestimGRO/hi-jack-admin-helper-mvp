@@ -538,6 +538,14 @@ class OperationsAgent:
             return
         raw_text = message.get("text") or message.get("caption") or ""
         text = raw_text if isinstance(raw_text, str) else ""
+        # Explicit test commands must never enter live learning, tasks, or
+        # operational routing. Test behavior is exercised on isolated fixtures.
+        from .operational_context import is_test_source
+        if is_test_source(text) and (role is not None or
+                (chat_id==self.settings.owner_user_id and sender_id==chat_id)):
+            with self.store.conn:
+                self.store.record_update(update_id)
+            return
         private_owner = (
             chat.get("type") == "private"
             and chat_id == self.settings.owner_user_id
