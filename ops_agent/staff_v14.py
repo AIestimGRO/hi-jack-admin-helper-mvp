@@ -270,10 +270,13 @@ class StaffDesk:
             "SELECT user_id,status,eta FROM r14_attendance WHERE day=?", (day,))}
 
     def shift_text(self, now=None):
+        from .operational_context import local_now, attendance_evidence
+        now = local_now(now)
         status = self.attendance(now)
         labels = {"present":"на месте","late":"в пути/опаздывает","left":"смену закончил"}
+        missing = ("ожидается подтверждение к 14:00 МСК" if attendance_evidence(None,now)["phase"]=="before_control" else "не подтвердил присутствие")
         return "Смена (фактические сообщения):\n" + "\n".join(
-            f"{self.name(uid)}: {labels.get(status.get(uid, ('',''))[0], 'не подтвердил присутствие')}"
+            f"{self.name(uid)}: {labels.get(status.get(uid, ('',''))[0], missing)}"
             + (f", {status[uid][1]}" if uid in status and status[uid][1] else "")
             + self.arrival_label(uid,now) for role,uid in self.team().items())
 
