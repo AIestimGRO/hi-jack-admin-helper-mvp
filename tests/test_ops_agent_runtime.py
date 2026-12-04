@@ -1034,14 +1034,16 @@ def test_jack62_intent_families():
 def test_jack62_intent_choice_is_not_write_approval(local_env):
     e=local_env
     msg(e.a,2300,"Джек, давай посмотрим, чем закончился вчерашний турнир")
-    step(e);drain(e)
+    with patch.object(e.tools,"tournaments",return_value={"state":"done","data":{"items":[{"id":42}],"total":1,"truncated":False}}):
+        step(e);step(e);step(e)
+    drain(e)
     assert status(e,2300)=="wait_question"
     assert e.a.missions.row(2300)["tier"]=="local"
     click(e,2301,2300,"intent_rating",actor=999)
     assert status(e,2300)=="wait_question"
     msg(e.a,2302,"Да")
     assert status(e,2300)=="wait_question"
-    assert not e.a.missions.evidence(2300)
+    assert [r["tool"] for r in e.a.missions.evidence(2300)]==["tournaments"]
     # A notification after the question can require replying to the original.
     m=e.a.missions.row(2300)
     sent=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
@@ -1162,7 +1164,9 @@ def test_jack62_unknown_wording_can_use_one_fast_classification(local_env):
     step(e,{"tier":"fast","reason":"Итоги турнира неоднозначны","intent":"review_yesterday_ask"})
     assert e.a.missions.row(2350)["tier"]=="local"
     assert e.a.missions.workflow_definition(2350)["source"]=="model_route"
-    step(e);drain(e)
+    with patch.object(e.tools,"tournaments",return_value={"state":"done","data":{"items":[],"total":0,"truncated":False}}):
+        step(e);step(e);step(e)
+    drain(e)
     click(e,2351,2350,"intent_finance")
     with patch.object(e.tools,"sales_period",return_value={"state":"done","data":{"complete":False,"totals":None}}):
         step(e);step(e);step(e)
@@ -1556,7 +1560,7 @@ def _inventory_sources():
 
 COUNT_MESSAGE=("жигули фактическое количество 22 в системе 42 продано позиций «бш» 12 "
     "леффе блонд фактическое количество 19 в системе 19 продано позиций «бш» 0 "
-    "корона экстра фактическое количество 77 в системе 88 количество проданных позиций «бш» 11 "
+    "корона экстра фактическое количество 77 в системе 88 количество проданых позиций «бш» 11 "
     "хугарден фактическое количество 3 в системе 21 продано позиций «бш» 12")
 
 def test_combined_stock_policy_same_for_daily_and_group_reports(local_env):
@@ -1681,3 +1685,79 @@ def test_combined_legacy_test_chat_routines_are_never_sent(local_env):
     deliver_pending(e.tg,s,e.st)
     assert all(e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(i,)).fetchone()[0] is None for i in (oid,old))
     assert not any(p.get("chat_id")==test_chat for _,p in e.tg.calls)
+
+
+def test_live_legacy_price_preview_no_publish(local_env):
+    from datetime import datetime,timedelta
+    from ops_agent.jackclub.engine import MSK
+    from ops_agent.agent_runtime import hash_value
+    from ops_agent.jackclub.schedule import legacy_buy_in
+    e=local_env; now=datetime.now(MSK); day=(now+timedelta(days=19)).date()
+    rules="Формат Турнира:\r\n- стек 40.000 = 200 bb\r\nОрганизационный сбор – 1.000 р.\r\n(entry, re-entry, 1 MAX re-entry, add-on)"
+    source={"id":79,"title":"HONOR & MORE","started_at":now-timedelta(days=5),"status":"INACTIVE","location":"Люсиновская 53 к2","max_participants":40,"max_waitlist":10,"general_rules":rules,"features":["1 re-entry + add-on"],"icon":"tournaments/icons/2_Honormore_3l9kmf7.png","buy_in":None,"currency":"RUB","registerable":True}
+    fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
+    fields.update(buy_in=1000,rating_month=None)
+    def post(path,payload):
+        assert path=="/schedule/preview/"
+        assert payload["source_id"]==79 and payload["overrides"]=={"buy_in":1000}
+        draft={"source_id":79,"source_hash":"a"*64,"started_at":payload["started_at"],"fields":fields,"lifecycle_policy":"legacy-two-minute","partner_policy":"required"}
+        return {"production":True,"draft":draft,"preview_hash":hash_value(draft),"dispatcher_ready":True}
+    writer=Mock();writer.post.side_effect=post
+    with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[source]),patch("ops_agent.jackclub.transport.schedule_writer",return_value=writer):
+        msg(e.a,2700,"Создай турнир HONOR & MORE на "+day.isoformat())
+        for _ in range(3):step(e)
+        assert status(e,2700)=="wait_approval"
+        assert writer.post.call_count==1 and not e.model.calls
+        r=e.st.conn.execute("SELECT request,draft FROM agent_schedule_previews WHERE mission_id=2700").fetchone()
+        assert json.loads(r["request"])["overrides"]["buy_in"]==1000
+        assert json.loads(r["draft"])["fields"]["icon"]==source["icon"]
+    assert legacy_buy_in({"currency":"RUB","general_rules":"Стек 40000"}) is None
+    assert legacy_buy_in({"currency":"RUB","general_rules":"Организационный сбор – 1.000 р. или 500 р."}) is None
+    assert legacy_buy_in({"currency":"USD","general_rules":rules}) is None
+    assert legacy_buy_in({"currency":"RUB","general_rules":rules+"\nОрганизационный сбор – 500 р."}) is None
+
+def test_live_empty_tournament_day_offers_only_club_finance(local_env):
+    e=local_env
+    msg(e.a,2710,"Джек, давай посмотрим, чем закончился вчерашний турнир")
+    with patch.object(e.tools,"tournaments",return_value={"state":"done","data":{"items":[],"total":0,"truncated":False}}):
+        step(e);step(e);step(e)
+    assert status(e,2710)=="wait_question"
+    drain(e)
+    m=e.a.missions.row(2710)
+    out=e.st.conn.execute("SELECT text,reply_markup_json FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()
+    assert "турниров нет" in out["text"]
+    assert "intent_rating" not in out["reply_markup_json"] and "intent_both" not in out["reply_markup_json"]
+    assert "intent_finance" in out["reply_markup_json"]
+    with e.st.conn:assert not e.a.missions.decide(m,"intent_rating")
+    click(e,2711,2710,"intent_finance")
+    with patch.object(e.tools,"sales_period",return_value={"state":"done","data":{"complete":True,"totals":{"DishDiscountSumInt":5000}}}):
+        step(e);step(e);step(e)
+    assert status(e,2710)=="answered" and not e.model.calls
+    assert not e.st.conn.execute("SELECT 1 FROM jc_jobs").fetchone()
+
+def test_live_inventory_retry_preserves_rows_and_marks_missing_sku(local_env):
+    from datetime import datetime,timezone
+    e=local_env;n=_seed_group_task(e,2720,"Пересчитать фактические остатки пива")
+    ledger=e.a.iiko.inventory
+    ledger.iiko.enabled=True;ledger.iiko.org="org"
+    catalog,stock,config=_inventory_sources()
+    catalog["products"]=[p for p in catalog["products"] if p["productId"] not in ("l","lb")]
+    stock["stock"]=[p for p in stock["stock"] if p["productId"] not in ("l","lb")]
+    config["approved_pairs"].pop("lb")
+    now=datetime.now(timezone.utc).isoformat()
+    with patch.object(ledger,"inputs",return_value=(catalog,stock,now,now,config)),patch("ops_agent.inventory_ledger.parse_count",side_effect=ValueError("old parser")):
+        msg(e.a,2721,COUNT_MESSAGE,actor=201,chat=STAFF,reply_to_message={"message_id":2720})
+    first=e.st.conn.execute("SELECT * FROM physical_inventory_reports WHERE id=2721").fetchone()
+    assert first["status"]=="unresolved"
+    with patch.object(ledger,"inputs",return_value=(catalog,stock,now,now,config)):
+        msg(e.a,2722,f"/inventory_recover {n}")
+        row=e.st.conn.execute("SELECT * FROM physical_inventory_reports WHERE id=2721").fetchone()
+        assert row["observed_at"]==first["observed_at"] and row["raw_text"]==first["raw_text"]
+        assert row["status"]=="unresolved"
+        rows=json.loads(row["rows_json"])
+        assert [x["actual"] for x in rows]==["22","19","77","3"]
+        assert [x.get("product_id") for x in rows]==["z",None,"c","h"]
+        assert "binding_error" in rows[1]
+        assert e.st.conn.execute("SELECT COUNT(*) FROM physical_inventory_recovery").fetchone()[0]==1
+        msg(e.a,2723,"/inventory_confirm 2721")
+        assert not e.st.conn.execute("SELECT 1 FROM physical_inventory_counts").fetchone()
