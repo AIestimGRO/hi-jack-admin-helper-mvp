@@ -225,6 +225,9 @@ class MissionDesk:
             d=self.workflow_definition(m["id"])
             if not workflows.enabled() or not d or d.get("kind")!="review" or d.get("mode")!="ask" or m["active_step"] is not None:return False
             mode=intents.ACTIONS[action]
+            if mode in ("rating","both"):
+                precheck=next((x for x in self.evidence(m["id"]) if x["tool"]=="tournaments"),None)
+                if precheck and (precheck["state"]!="done" or not precheck["result"]["data"].get("total")):return False
             # Intent selection is not approval of any write.
             d={**d,"mode":mode,"allow_prepare":mode in ("rating","both"),"selected_by_owner":True}
             self.db.execute("UPDATE agent_workflows SET definition=?,digest=? WHERE mission_id=?",(pack(d),hash_value(d),m["id"]))
@@ -668,8 +671,20 @@ class MissionDesk:
     def local_review(self,m,d,ev):
         mode=d["mode"]
         if mode=="ask":
-            if ev:raise ToolBlocked("Сценарий выбора уже имеет шаги")
-            with self.db:self.prompt(m,"wait_question",f"Что посмотрим по турниру за {d['day']} МСК? Выбор не разрешает импорт рейтинга.",[(a,intents.LABELS[k]) for a,k in intents.ACTIONS.items()]+[("cancel","Отмена")])
+            from datetime import date,timedelta
+            day=d["day"];end=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+            if not ev:
+                self.propose_tool(m,ev,"tournaments",{"start":day,"end":end});return
+            if len(ev)!=1 or ev[0]["tool"]!="tournaments":raise ToolBlocked("Некорректная предварительная проверка расписания")
+            check=ev[0]
+            if check["state"]!="done":
+                with self.db:self.prompt(m,"wait_question",f"Расписание на {day} МСК не удалось проверить. Могу показать финансовый отчёт клуба; рейтинг пока не предлагаю.",[("intent_finance","Финансовый срез клуба"),("cancel","Отмена")])
+                return
+            data=check["result"]["data"]
+            if data.get("total")==0 and data.get("truncated") is False:
+                with self.db:self.prompt(m,"wait_question",f"В расписании Mini App на {day} МСК турниров нет. Рейтинг за эту дату не требуется. Показать финансовый отчёт клуба?",[("intent_finance","Финансовый срез клуба"),("cancel","Отмена")])
+                return
+            with self.db:self.prompt(m,"wait_question",f"Что посмотрим за {day} МСК? В расписании есть турнирные записи; факт завершения проверю отдельно. Выбор не разрешает импорт рейтинга.",[(a,intents.LABELS[k]) for a,k in intents.ACTIONS.items()]+[("cancel","Отмена")])
             return
         if mode not in intents.LABELS:raise ToolBlocked("Некорректный выбор")
         from datetime import date,timedelta
@@ -699,9 +714,12 @@ class MissionDesk:
                 lines.append("Финансы iiko — учётный день клуба, не изолированное окно турнира. "+("Покрытие дня есть." if data.get("complete") else "Покрытие неполное.")+"\nПродажи после скидок (OLAP): "+money("DishDiscountSumInt")+"\nВозвраты (отдельный показатель): "+money("DishReturnSum")+"\nСебестоимость (OLAP): "+money("ProductCostBase.ProductCost")+"\nЧистая прибыль: н/д — возвраты, прочие расходы и распределение по турниру не сверены.")
             else:
                 if not data.get("tournament_id"):
-                    errors=True
                     candidates=data.get("candidates",[])
-                    lines.append("Рейтинг: "+data.get("reason","Не удалось выбрать турнир")+". "+("; ".join("#"+str(x["id"])+" "+x["title"]+" ("+x["status"]+")" for x in candidates) if candidates else "Кандидатов нет."))
+                    if data.get("no_tournament") is True:
+                        lines.append("В расписании Mini App на "+day+" МСК турниров нет. Рейтинг не требуется; подготовка не запущена.")
+                    else:
+                        errors=True
+                        lines.append("Рейтинг: "+data.get("reason","Не удалось выбрать турнир")+". "+("; ".join("#"+str(x["id"])+" "+x["title"]+" ("+x["status"]+")" for x in candidates) if candidates else "Кандидатов нет."))
                 else:
                     jobs=data.get("local_jobs",[])
                     lines.append(f"{data['title']} #{data['tournament_id']}: записей участников {data['participant_records']}, с признаком расчёта {data['calculated_records']}, неизвестный признак {data['unknown_flags']}. Правильность очков отдельно не проверена.\nЛокальные операции: "+("; ".join(f"#{j['id']} {j['state']}" for j in jobs) or "нет")+".")
