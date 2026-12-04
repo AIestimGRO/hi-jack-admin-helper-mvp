@@ -86,3 +86,16 @@ def test_extended_labels_are_review_candidates(label):
     ]
     with pytest.raises(ValueError):
         audit([], {"p": "external"}, products=products)
+
+
+def test_explicit_alias_without_suffix_requires_id_approval():
+    products=[dict(PRODUCTS[0],name="Leffe Blond"),dict(PRODUCTS[1],name="Leffe"),PRODUCTS[2]]
+    assert candidate_pairs(products)==[]
+    rows=[row("main",19),row("alias",-3)]
+    assert audit(rows,{},products)==[]
+    result=audit(rows,{"alias":"main"},products)[0]
+    assert result["main_quantity"]=="19"
+    assert result["parallel_balances"]==[{"product_id":"alias","quantity":"-3"}]
+    assert result["unverified_physical_estimate"]=="16"
+    bad=[products[0],dict(products[1],amountUnitId="litre"),products[2]]
+    with pytest.raises(ValueError):audit(rows,{"alias":"main"},bad)
