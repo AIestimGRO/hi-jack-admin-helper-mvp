@@ -2,12 +2,13 @@
 # JACK 6.1: update tested runtime and enable ONLY scoped local writes, model routing and review.
 # Run a root-owned reviewed copy AFTER fetch, with an exact verified SHA.
 set -Eeuo pipefail
+trap 'echo "Preflight/rehearsal failed at installer line $LINENO (exit $?)" >&2' ERR
 umask 022
 APP=/opt/hi-jack-ops-agent-test
 DATA=/var/lib/hi-jack-ops-agent-test
 SERVICE=hi-jack-ops-agent-test.service
-ENVFILE=/etc/hi-jack-ops-agent-test.env
-[[ -f "$ENVFILE" && ! -L "$ENVFILE" && $(stat -c %u "$ENVFILE") == 0 ]]
+ENVFILE=/etc/hi-jack-ops-jack6.env
+[[ -f "$ENVFILE" && ! -L "$ENVFILE" && $(stat -c %u "$ENVFILE") == 0 ]] || { echo "Stop: missing or non-root shared JACK6 environment file: $ENVFILE" >&2; exit 1; }
 TARGET="$1"
 [[ $EUID -eq 0 && $TARGET =~ ^[0-9a-f]{40}$ ]]
 cd "$APP"
@@ -19,9 +20,19 @@ git merge-base --is-ancestor HEAD "$TARGET"
 PREVIOUS=$(git rev-parse HEAD)
 [[ $PREVIOUS != "$TARGET" ]] || { echo "Already at reviewed commit; no code change"; exit 0; }
 for name in "$SERVICE" hjops-owner-worker.service hjops-rating-worker.service hjops-agent-worker.service; do
-  systemctl is-active --quiet "$name"
-  [[ $(systemctl show "$name" -p User --value) == hjops ]]
-  systemctl show "$name" -p EnvironmentFiles --value | grep -Fq "$ENVFILE "
+  systemctl is-active --quiet "$name" || { echo "Stop: inactive service $name" >&2; exit 1; }
+  [[ $(systemctl show "$name" -p User --value) == hjops ]] || { echo "Stop: wrong service user $name" >&2; exit 1; }
+  FILES=$(systemctl show "$name" -p EnvironmentFiles --value)
+  grep -Fq "$ENVFILE " <<<"$FILES" || { echo "Stop: $name does not load shared JACK6 environment $ENVFILE" >&2; exit 1; }
+  pid=$(systemctl show "$name" -p MainPID --value)
+  python3 - "$pid" "$name" <<'PY'
+import sys
+from pathlib import Path
+e=dict(x.decode().split("=",1) for x in Path(f"/proc/{sys.argv[1]}/environ").read_bytes().split(b"\0") if b"=" in x)
+for key in ("HJOPS_AGENT_WRITE_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED"):
+    if e.get(key)=="true":raise SystemExit("Stop: unexpected write permission: "+sys.argv[2]+" "+key)
+print("Preflight OK:",sys.argv[2])
+PY
 done
 PID=$(systemctl show "$SERVICE" -p MainPID --value)
 [[ $PID -gt 1 ]]
@@ -90,6 +101,7 @@ STOPPED=0
 ENV_CHANGED=0
 rollback() {
   local rc=$?
+  echo "Installation failed (exit $rc); backup: $BACKUP" >&2
   trap - ERR
   if [[ $STOPPED -eq 1 ]]; then
     echo "Release failed; attempting code rollback, NOT database restore" >&2
@@ -229,6 +241,7 @@ check_health
 STOPPED=0
 trap - ERR
 echo "=== JACK 6.1 INSTALLED; SCOPED LOCAL POLICY ACTIVE ==="
+echo "Shared configuration: $ENVFILE"
 git log -1 --oneline
 echo "Backup: $BACKUP"
 echo "Developer and updater timers intentionally paused until separate acceptance."
