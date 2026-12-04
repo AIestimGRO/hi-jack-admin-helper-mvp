@@ -1,0 +1,254 @@
+"""Physical inventory observations, not corrections to accounting.
+
+One append-only observation ledger in the OPS DB. Original employee message,
+catalog IDs, store, units and approval retained. A snapshot delta is only a
+conditional accounting-based estimate; no purchase authority is granted here.
+"""
+from __future__ import annotations
+
+import json
+import re
+from contextlib import closing
+from datetime import datetime, timezone, timedelta
+from decimal import Decimal
+from .stock_policy import norm, catalog_config, controlled
+from .iiko_discrepancies import _parallel_name, _products, _quantity, candidate_pairs, audit_discrepancies
+from .iiko_analytics import latest, open_readonly
+from .iiko import MSK
+
+Q=r"\d{1,7}(?:[.,]\d{1,3})?"
+ENTRY=re.compile(rf"(?P<name>[^0-9\n|;]{{1,100}}?)\s+фактическ(?:ое|ий)\s+(?:количество|остаток)\s*[:=]?\s*(?P<actual>{Q})\s*(?:шт\.?\s*)?в\s+системе\s*[:=]?\s*(?P<system>{Q})\s*(?:шт\.?\s*)?(?:количество\s+)?продано(?:\s+позиций)?\s*[«\"“]?\s*бш\s*[»\"”]?\s*[:=]?\s*(?P<sold>{Q})\s*(?:шт\.?)?",re.I)
+ENTRY2=re.compile(rf"(?P<name>[^0-9\n|;]{{1,100}}?)\s+фактическ(?:ое|ий)\s+(?:количество|остаток)\s*[:=]?\s*(?P<actual>{Q})\s*(?:шт\.?\s*)?в\s+системе\s*[:=]?\s*(?P<system>{Q})\s*(?:шт\.?\s*)?количество\s+проданных\s+позиций\s*[«\"“]?\s*бш\s*[»\"”]?\s*[:=]?\s*(?P<sold>{Q})\s*(?:шт\.?)?",re.I)
+# The two observed Russian forms are alternatives of the same typed record.
+FORMAT=re.compile(rf"(?P<name>[^|\n]{{1,100}})\|\s*(?P<actual>{Q})\s*\|\s*(?P<system>{Q})\s*\|\s*(?P<sold>{Q})")
+MAX_ROWS=24
+
+def pack(v):
+    return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+
+def looks_like_count(text):
+    return bool(re.search(r"фактическ\w*\s+(?:количество|остаток)",text,re.I) and re.search(r"\d",text) or FORMAT.fullmatch(text.strip()))
+
+def parse_count(text):
+    """Consume every character; never silently accept a partial report."""
+    if not isinstance(text,str) or not text.strip() or len(text)>4000:raise ValueError("Нужен текст отчёта до 4000 символов.")
+    # Allow a compact machine-readable format when a conversational name
+    # contains digits or a report could not be resolved.
+    t=text.strip()
+    rows=[]
+    if "|" in t:
+        matches=[FORMAT.fullmatch(line.strip()) for line in t.splitlines() if line.strip()]
+        if any(m is None for m in matches):raise ValueError("Формат: название или ID | факт | в системе | продано БШ (по строке на товар).")
+    else:
+        matches=[];pos=0
+        while pos<len(t):
+            while pos<len(t) and t[pos] in " \r\n\t;,.":pos+=1
+            if pos==len(t):break
+            m=ENTRY.match(t,pos) or ENTRY2.match(t,pos)
+            if not m:raise ValueError("Не все строки удалось разобрать. Используй формат «название или ID | факт | в системе | продано БШ».")
+            matches.append(m);pos=m.end()
+    for m in matches:
+        name=m["name"].strip(" \r\n\t.,;:—-")
+        if not name or len(name)>100:raise ValueError("Не указано название товара.")
+        nums={k:Decimal(m[k].replace(",",".")) for k in ("actual","system","sold")}
+        rows.append({"name":name,**{k:str(v) for k,v in nums.items()}})
+    if not 1<=len(rows)<=MAX_ROWS:raise ValueError("От 1 до 24 товаров в одном отчёте.")
+    if len({norm(r["name"]) for r in rows})!=len(rows):raise ValueError("Повторяющиеся названия; уточни строки.")
+    return rows
+
+def schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS physical_inventory_reports(
+        id INTEGER PRIMARY KEY, organization_id TEXT NOT NULL, item_id INTEGER NOT NULL,
+        actor INTEGER NOT NULL, source_chat INTEGER NOT NULL, raw_text TEXT NOT NULL,
+        observed_at TEXT NOT NULL, catalog_at TEXT, stock_at TEXT,
+        rows_json TEXT NOT NULL, status TEXT NOT NULL,
+        approved_by INTEGER, approved_at TEXT, reason TEXT NOT NULL DEFAULT '')""")
+    db.execute("""CREATE TABLE IF NOT EXISTS physical_inventory_counts(
+        report_id INTEGER NOT NULL REFERENCES physical_inventory_reports(id),
+        organization_id TEXT NOT NULL, store_id TEXT NOT NULL, product_id TEXT NOT NULL,
+        unit_id TEXT NOT NULL, actual TEXT NOT NULL, system_reported TEXT NOT NULL,
+        bsh_sold TEXT NOT NULL, alias_ids TEXT NOT NULL, anchor_json TEXT,
+        PRIMARY KEY(report_id,store_id,product_id))""")
+    db.execute("CREATE INDEX IF NOT EXISTS physical_inventory_lookup ON physical_inventory_counts(organization_id,store_id,product_id,report_id)")
+
+def balances(catalog,stock,org,config):
+    products=_products(catalog.get("products",[]))
+    stores={s["id"]:s.get("name") or s["id"] for s in catalog.get("stores",[]) if s.get("id") and not s.get("deleted")}
+    pairs=config.get("approved_pairs",{})
+    standalone=config.get("standalone_ids",[])
+    audit_discrepancies(catalog.get("products",[]),catalog.get("stores",[]),stock.get("stock",[]),pairs,org,standalone_ids=standalone)
+    b={(r["storeId"],r["productId"]):_quantity(r["quantity"]) for r in stock.get("stock",[]) if r.get("storeId") in stores}
+    return products,stores,b
+
+def bind_rows(rows,catalog,stock,org,config,stock_at,observed_at):
+    config=catalog_config(catalog.get("products",[]),config)
+    products,stores,b=balances(catalog,stock,org,config)
+    pairs=config.get("approved_pairs",{})
+    suggested=candidate_pairs(catalog.get("products",[]),standalone_ids=config.get("standalone_ids",[]))
+    mains={k:p for k,p in products.items() if controlled(p,config) and _parallel_name(p.get("name")) is None and p.get("amountUnitId")}
+    seen=set();resolved=[]
+    for row in rows:
+        wanted=norm(row["name"])
+        exact=[k for k,p in mains.items() if k==row["name"] or norm(p.get("name"))==wanted]
+        # A unique prefix is a proposal, never silently accepted identity.
+        ids=exact or [k for k,p in mains.items() if norm(p.get("name")).startswith(wanted+" ")]
+        if len(ids)!=1:raise ValueError("Неоднозначная позиция «"+row["name"]+"». Укажи точный ID из /stock_catalog.")
+        pid=ids[0];p=mains[pid]
+        aliases=sorted(k for k,v in pairs.items() if v==pid and controlled(products.get(k),config))
+        candidate_aliases=sorted(c["parallel_id"] for c in suggested if c["candidate_ids"]==[pid] and c["parallel_id"] not in pairs and c["parallel_id"] not in config.get("standalone_ids",[]) and controlled(products.get(c["parallel_id"]),config))
+        # Never choose a store based on a product-name guess alone.
+        possible=[sid for sid in stores if (sid,pid) in b]
+        equal=[sid for sid in possible if b[sid,pid]==Decimal(row["system"])]
+        choices=equal or possible
+        if len(choices)!=1:raise ValueError("Не удалось однозначно определить склад для «"+row["name"]+"». Нужна сверка каталога и остатков.")
+        sid=choices[0]
+        if (sid,pid) in seen:raise ValueError("Две строки относятся к одному товару и складу.")
+        seen.add((sid,pid))
+        known=set(aliases)|set(candidate_aliases)
+        # Exact aliases not approved yet are visible but never used for an
+        # accounting-based projection. Sold BSH is NOT a balance.
+        anchor=None
+        try:
+            t=datetime.fromisoformat(stock_at);o=datetime.fromisoformat(observed_at)
+            if t.tzinfo and o.tzinfo and timedelta(0)<=o-t<=timedelta(minutes=15) and aliases and not candidate_aliases and all((sid,k) in b for k in [pid,*aliases]) and b[sid,pid]==Decimal(row["system"]):
+                # Even here it is a candidate anchor, not proof of movement.
+                anchor={"stock_at":stock_at,"quantities":{k:str(b[sid,k]) for k in [pid,*aliases]}}
+        except (ValueError,TypeError):
+            pass
+        expected=Decimal(row["system"])-Decimal(row["sold"])
+        resolved.append({**row,"product_id":pid,"catalog_name":p.get("name",""),"store_id":sid,"store_name":stores[sid],
+            "unit_id":p["amountUnitId"],"confirmed_alias_ids":aliases,"candidate_alias_ids":candidate_aliases,
+            "alias_names":[products[k].get("name",k) for k in sorted(known)],
+            "system_minus_sold":str(expected),"difference":str(Decimal(row["actual"])-expected),
+            "identity":"exact" if exact else "prefix_candidate","anchor":anchor})
+    return resolved
+
+def render_rows(rows):
+    return "\n".join(f"{r.get('catalog_name',r['name'])}"+(f" · {r['store_name']}" if r.get("store_name") else "")+
+        f": факт {r['actual']}; система {r['system']}; продано БШ {r['sold']}"+
+        (f"; отклонение от «система − продано БШ» {r['difference']}" if "difference" in r else "")+
+        ("; БШ: "+", ".join(r["alias_names"]) if r.get("alias_names") else "")+
+        (" (связь БШ требует отдельного подтверждения)" if r.get("candidate_alias_ids") else "")
+        for r in rows)
+
+def project(row,catalog,stock,org,config,stock_at):
+    """Compute snapshot delta only for a reviewed, time-bounded anchor."""
+    anchor=json.loads(row["anchor_json"]) if row["anchor_json"] else None
+    if not anchor:return None,"нет согласованного снимка рядом с пересчётом"
+    config=catalog_config(catalog.get("products",[]),config)
+    products,stores,b=balances(catalog,stock,org,config)
+    pid,sid=row["product_id"],row["store_id"]
+    aliases=sorted(k for k,v in config.get("approved_pairs",{}).items() if v==pid)
+    current=[pid,*aliases]
+    if aliases!=json.loads(row["alias_ids"]) or set(current)!=set(anchor["quantities"]):
+        return None,"состав связи SKU изменился"
+    if sid not in stores or any(not controlled(products.get(k),config) or products[k].get("amountUnitId")!=row["unit_id"] or (sid,k) not in b for k in current):
+        return None,"нет сопоставимого снимка"
+    if not stock_at or datetime.fromisoformat(stock_at)<datetime.fromisoformat(anchor["stock_at"]):
+        return None,"снимок старше точки отсчёта"
+    value=Decimal(row["actual"])+sum((b[sid,k]-Decimal(anchor["quantities"][k]) for k in current),Decimal(0))
+    if value<0:return None,"отрицательный расчётный ориентир; нужна сверка"
+    return value,"по разнице учётных снимков; движения и документы не сверены"
+
+class InventoryLedger:
+    def __init__(self,settings,store,iiko):
+        self.s,self.store,self.iiko=settings,store,iiko
+        self.db=store.conn
+        schema(self.db)
+
+    def inputs(self):
+        if not self.iiko.enabled:raise ValueError("iiko отключена")
+        with closing(open_readonly(self.iiko.path)) as db:
+            catalog,cat_at,_=latest(db,self.iiko.org,"catalog")
+            stock,at,_=latest(db,self.iiko.org,"stock")
+        if not cat_at or not at:raise ValueError("нет снимков каталога и остатков")
+        return catalog,stock,cat_at,at,self.iiko.audit_config()
+
+    def capture(self,row,sender,text,update,chat):
+        if not looks_like_count(text) or not self.iiko.enabled:return
+        # StaffDesk has already authenticated assignment and source reply.
+        if row["status"]!="approved" or row["user_id"]!=sender:return
+        source=str(row["summary"] or "")+" "+str(row["source_text"] or "")
+        if not re.search(r"остатк|инвентаризац|пересчит|фактическ",source,re.I):return
+        if self.db.execute("SELECT 1 FROM physical_inventory_reports WHERE id=?",(update,)).fetchone():return
+        observed=datetime.now(timezone.utc).isoformat()
+        cat_at=at=None;parsed=[];reason=""
+        try:
+            parsed=parse_count(text)
+            catalog,stock,cat_at,at,config=self.inputs()
+            parsed=bind_rows(parsed,catalog,stock,self.iiko.org,config,at,observed)
+            status="pending"
+        except (ValueError,KeyError,TypeError,OSError) as exc:
+            status="unresolved";reason=str(exc)[:240] if isinstance(exc,ValueError) else "нет подтверждённых исходных данных"
+        except Exception:
+            status="unresolved";reason="источник временно недоступен"
+        self.db.execute("""INSERT INTO physical_inventory_reports(id,organization_id,item_id,actor,source_chat,raw_text,observed_at,catalog_at,stock_at,rows_json,status,reason)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",(update,self.iiko.org,row["id"],sender,chat,text[:4000],observed,cat_at,at,pack(parsed),status,reason))
+        preview=(f"JACK • Фактический пересчёт #{update} (задача #{row['id']})\n"
+                 +render_rows(parsed)+"\n"+(f"Проверь товар, склад, единицу и количество. /inventory_confirm {update} — сохранить факт; /inventory_cancel {update} — отклонить. "
+                 "Это отчёт сотрудника, не исправление iiko. Ориентир по движениям возможен только при согласованном близком снимке." if status=="pending"
+                 else "Отчёт сохранён, но не введён в складской реестр. "+reason+"\nНужен уточнённый отчёт с точным ID: название или ID | факт | в системе | продано БШ."))
+        self.store.queue(f"inventory:review:{update}",self.s.owner_user_id,preview)
+        if chat!=self.s.owner_user_id:
+            # Employee acknowledgement travels only to the same task chat.
+            self.store.queue(f"inventory:ack:{update}",chat,"Пересчёт принят и сохранён. "+("Передан руководителю на сверку." if status=="pending" else "Нужны уточнения по идентификации/формату. "+reason))
+
+    def owner_command(self,text,actor):
+        cmd,_,tail=text.strip().partition(" ")
+        if cmd not in {"/inventory","/inventory_confirm","/inventory_cancel","/inventory_pending"}:return None
+        if actor!=self.s.owner_user_id:return "Доступно только владельцу."
+        if cmd=="/inventory_pending":
+            rows=self.db.execute("SELECT id,item_id,status,reason,rows_json FROM physical_inventory_reports WHERE organization_id=? AND status IN ('pending','unresolved') ORDER BY id DESC LIMIT 10",(self.iiko.org,)).fetchall()
+            return ("Пересчёты на сверке:\n"+"\n\n".join(f"#{r['id']} · задача #{r['item_id']} · {r['status']}\n"+render_rows(json.loads(r["rows_json"]))+"\n"+r["reason"] for r in rows) if rows else "Нет пересчётов на сверке.")[:3700]
+        if cmd=="/inventory":
+            return self.status(tail.strip())
+        if not tail.strip().isdigit() or len(tail.strip())>18:return "Укажи ID пересчёта."
+        n=int(tail)
+        row=self.db.execute("SELECT * FROM physical_inventory_reports WHERE id=? AND organization_id=? AND status IN ('pending','unresolved')",(n,self.iiko.org)).fetchone()
+        if not row:return "Пересчёт не найден или уже обработан."
+        if cmd=="/inventory_cancel":
+            self.db.execute("UPDATE physical_inventory_reports SET status='cancelled',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=?",(actor,n))
+            return "Пересчёт отклонён. Исходный отчёт сохранён."
+        if row["status"]!="pending":return "Нет однозначной привязки товаров. Нужен уточнённый отчёт."
+        if datetime.now(timezone.utc)-datetime.fromisoformat(row["observed_at"])>timedelta(days=1):
+            return "Пересчёт старше суток. Нужен новый актуальный пересчёт."
+        original=json.loads(row["rows_json"])
+        try:
+            catalog,stock,cat_at,at,config=self.inputs()
+            fresh=bind_rows(original,catalog,stock,self.iiko.org,config,at,row["observed_at"])
+            keys=("product_id","store_id","unit_id","catalog_name","confirmed_alias_ids","candidate_alias_ids")
+            if len(fresh)!=len(original) or any(any(a[k]!=b[k] for k in keys) for a,b in zip(original,fresh)):
+                return "Номенклатура или склад изменились. Старое согласование не применено."
+        except Exception:
+            return "Не удалось повторно проверить идентификаторы; ничего не записано."
+        # Keep the original timestamped anchor, never substitute newer stock.
+        for r in original:
+            self.db.execute("""INSERT INTO physical_inventory_counts VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (n,self.iiko.org,r["store_id"],r["product_id"],r["unit_id"],r["actual"],r["system"],r["sold"],
+                 pack(r["confirmed_alias_ids"]),pack(r["anchor"]) if r["anchor"] else None))
+        self.db.execute("UPDATE physical_inventory_reports SET status='approved',approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'",(actor,n))
+        return f"Пересчёт #{n} принят: {len(original)} позиций. История сохранена. iiko не изменена. /inventory — актуальные наблюдения."
+
+    def status(self,query=""):
+        rows=self.db.execute("""SELECT c.*,r.observed_at,r.actor FROM physical_inventory_counts c JOIN physical_inventory_reports r ON r.id=c.report_id
+          WHERE c.organization_id=? AND r.status='approved' AND NOT EXISTS (
+            SELECT 1 FROM physical_inventory_counts x JOIN physical_inventory_reports y ON y.id=x.report_id
+            WHERE x.organization_id=c.organization_id AND x.store_id=c.store_id AND x.product_id=c.product_id AND y.status='approved'
+            AND (y.observed_at>r.observed_at OR (y.observed_at=r.observed_at AND y.id>r.id)))
+          ORDER BY r.observed_at DESC,c.product_id LIMIT 100""",(self.iiko.org,)).fetchall()
+        if not rows:return "Нет утверждённых фактических пересчётов. /inventory_pending — на сверке."
+        try:catalog,stock,cat_at,at,config=self.inputs()
+        except Exception:catalog={};stock={};at=None;config={}
+        names={p["productId"]:p.get("name",p["productId"]) for p in catalog.get("products",[])}
+        stores={s["id"]:s.get("name",s["id"]) for s in catalog.get("stores",[])}
+        lines=["Фактические остатки — последнее утверждённое наблюдение по SKU и складу, не текущий физический остаток."]
+        for r in rows:
+            name=names.get(r["product_id"],r["product_id"])
+            if query and norm(query) not in norm(name) and query!=r["product_id"]:continue
+            try:value,why=project(r,catalog,stock,self.iiko.org,config,at)
+            except Exception:value,why=None,"снимки недоступны"
+            lines.append(f"{name} · {stores.get(r['store_id'],r['store_id'])}: факт {r['actual']} на {datetime.fromisoformat(r['observed_at']).astimezone(MSK):%d.%m %H:%M} МСК (время сообщения); ориентир {value if value is not None else 'н/д'} ({why}).")
+        if len(lines)==1:lines.append("Нет совпадений.")
+        lines.append("Ориентир не является основанием для автоматической закупки. Нужна сверка движения и актуальности.")
+        result="\n".join(lines)
+        return result if len(result)<=3700 else result[:3500]+"\nСписок сокращён; уточни /inventory НАЗВАНИЕ."
