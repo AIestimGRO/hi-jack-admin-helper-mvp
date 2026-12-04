@@ -12,12 +12,13 @@ OWNER_BUTTONS = {
     "💬 Игроки": "/signals",
     "🧠 Обучение": "/learn",
     "📰 Анонсы": "/post_draft_menu",
-    "🔄 Обновления": "/update",
+    "🔄 Обновления": "/update",  # Recognize old reply keyboards safely.
+    "🩺 Состояние": "/health",
     "❓ Помощь": "/help",
 }
 
 
-def owner_menu() -> dict:
+def owner_menu(*, updates_enabled: bool = True) -> dict:
     return {
         "keyboard": [
             [{"text": "📊 Сводка"}, {"text": "📋 Задачи"}],
@@ -25,7 +26,7 @@ def owner_menu() -> dict:
             [{"text": "🌐 Источники"}, {"text": "💬 Игроки"}],
             [{"text": "🧠 Обучение"}],
             [{"text": "📰 Анонсы"}],
-            [{"text": "🔄 Обновления"}, {"text": "❓ Помощь"}],
+            [{"text": "🔄 Обновления" if updates_enabled else "🩺 Состояние"}, {"text": "❓ Помощь"}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
