@@ -8,6 +8,7 @@ from datetime import datetime
 from . import agent_models as models,api_budget,owner_capabilities as cap,agent_workflows as workflows
 from .agent_tools import DomainTools,REGISTRY,schemas,safe_text,ToolBlocked
 from .jackclub.engine import MSK
+from . import agent_intents as intents
 
 log=logging.getLogger(__name__)
 MAX_CALLS=18
@@ -31,7 +32,7 @@ def write_confirmation(text,tool):
     return bool(YES.fullmatch(text) or AFFIRM.fullmatch(text) or
                 (tool in ("task_resolve","task_resolve_group") and CONFIRM_CLOSE.fullmatch(text)))
 
-BUTTON=re.compile(r"^ag6:(run|cancel|fast|standard|reasoning|deep|engineering):([1-9]\d{0,18}):([1-9]\d{0,8})$")
+BUTTON=re.compile(r"^ag6:(run|cancel|fast|standard|reasoning|deep|engineering|intent_rating|intent_finance|intent_both):([1-9]\d{0,18}):([1-9]\d{0,8})$")
 CHOICE={"быстрый":"fast","экономный":"fast","обычный":"standard","стандартный":"standard","рассуждение":"reasoning","глубокий":"deep","инженерный":"engineering",**{x:x for x in models.TIERS}}
 TERMINAL=("answered","verified","blocked","uncertain","cancelled","expired")
 # Narrow referential language, not arbitrary new goals. Never interpret this
@@ -99,6 +100,7 @@ def schema(db):
         status TEXT NOT NULL,tournament_id INTEGER,updated REAL NOT NULL,checks INTEGER NOT NULL DEFAULT 0)""")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_workflows(mission_id INTEGER PRIMARY KEY,definition TEXT NOT NULL,digest TEXT NOT NULL,created REAL NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_native_routes(update_id INTEGER PRIMARY KEY,command TEXT NOT NULL,created REAL NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_intent_preferences(actor INTEGER PRIMARY KEY,mode TEXT NOT NULL,updated REAL NOT NULL)""")
     from .agent_skills import schema as skill_schema
     skill_schema(db)
     from .agent_documents import schema as document_schema
@@ -165,11 +167,26 @@ class MissionDesk:
             now=time.time()
             self.db.execute("INSERT INTO agent_missions(id,actor,goal,status,config_hash,budget,created,updated) VALUES(?,?,?,'route',?,?,?,?)",(update,self.s.owner_user_id,text.strip(),h,budget,now,now))
             if local:
+                if local.get("kind")=="review" and local.get("mode")=="ask":
+                    mode=self.intent_preference()
+                    if mode!="ask":local={**local,"mode":mode,"allow_prepare":False,"preference_used":True}
                 self.db.execute("INSERT INTO agent_workflows VALUES(?,?,?,?)",(update,pack(local),hash_value(local),now))
                 self.set(update,"plan",tier="local")
                 self.notify(update,"accepted",f"Принял, миссия #{update}. Запускаю готовый сценарий без обращения к модели.")
             else:self.notify(update,"accepted",f"Принял цель, миссия #{update}. Определю необходимые инструменты и уровень рассуждения.")
             return True
+    def intent_preference(self,mode=None):
+        if mode is not None:
+            if mode not in ("ask","rating","finance","both"):raise ValueError("Invalid intent preference")
+            self.db.execute("INSERT INTO agent_intent_preferences(actor,mode,updated) VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET mode=excluded.mode,updated=excluded.updated",(self.s.owner_user_id,mode,time.time()))
+        r=self.db.execute("SELECT mode FROM agent_intent_preferences WHERE actor=?",(self.s.owner_user_id,)).fetchone()
+        return r["mode"] if r and r["mode"] in ("ask","rating","finance","both") else "ask"
+    def workflow_definition(self,i):
+        row=self.db.execute("SELECT definition,digest FROM agent_workflows WHERE mission_id=?",(i,)).fetchone()
+        if not row:return None
+        v=json.loads(row["definition"])
+        if hash_value(v)!=row["digest"] or v.get("version")!=workflows.VERSION:raise ToolBlocked("Определение сценария изменилось")
+        return v
     def workflow_stats(self):
         rows=self.db.execute("SELECT m.status,COUNT(*) AS n FROM agent_workflows w JOIN agent_missions m ON m.id=w.mission_id GROUP BY m.status").fetchall()
         native=self.db.execute("SELECT COUNT(*) FROM agent_native_routes").fetchone()[0]
@@ -198,6 +215,16 @@ class MissionDesk:
             profiles=models.catalog()
             if config_hash(profiles)!=m["config_hash"]: return False
         except Exception: return False
+        if m["status"]=="wait_question" and action in intents.ACTIONS:
+            d=self.workflow_definition(m["id"])
+            if not workflows.enabled() or not d or d.get("kind")!="review" or d.get("mode")!="ask" or m["active_step"] is not None:return False
+            mode=intents.ACTIONS[action]
+            # Intent selection is not approval of any write.
+            d={**d,"mode":mode,"allow_prepare":mode in ("rating","both"),"selected_by_owner":True}
+            self.db.execute("UPDATE agent_workflows SET definition=?,digest=? WHERE mission_id=?",(pack(d),hash_value(d),m["id"]))
+            self.set(m["id"],"plan",prompt_id=None,prompt_hash=None)
+            self.notify(m["id"],f"intent:{m['revision']}",f"Выбрано: {intents.LABELS[mode]}. Дата: {d['day']} МСК. Запись требует отдельного подтверждения.")
+            return True
         if m["status"]=="wait_model" and action in profiles:
             self.set(m["id"],"plan",tier=action,prompt_id=None,prompt_hash=None)
             self.notify(m["id"],f"tier:{m['revision']}",f"Выбран {profiles[action].model}, усилие {profiles[action].effort or 'default'}. Лимит миссии {m['budget']/1e6:.4f} USD.")
@@ -280,8 +307,9 @@ class MissionDesk:
                         AND m.updated>=?""",(self.s.owner_user_id,self.s.owner_user_id,reply,time.time()-7*86400)).fetchone()
                     if prior:
                         if not self.store.record_update(update):return True
-                        self.admit(update,text)
-                        if self.row(update):
+                        local=intents.continuation(text,self.workflow_definition(prior["id"])) if workflows.enabled() else None
+                        self.admit(update,text,local=local)
+                        if self.row(update) and local is None:
                             ctx=[{"previous_mission":prior["id"],"previous_goal":prior["goal"][:1000],
                                   "previous_status":prior["status"],"previous_answer":(prior["final"] or "")[:1800],
                                   "owner_followup":text,
@@ -298,6 +326,20 @@ class MissionDesk:
                     return True
                 return False
             m,r=pairs[0]
+            local=self.workflow_definition(m["id"]) if m["tier"]=="local" else None
+            if m["status"]=="wait_question" and local and local.get("kind")=="review" and local.get("mode")=="ask":
+                mode=intents.choice(text)
+                if mode or NO.fullmatch(text):
+                    if self.store.record_update(update) and not self.decide(m,"intent_"+mode if mode else "cancel"):
+                        self.notify(m["id"],f"intent-invalid:{update}","Карточка устарела. Ничего не запущено.")
+                    return True
+                # Do not silently interpret generic assent as choosing one
+                # or as authorizing a write. Allow new unrelated questions.
+                if reply is not None or confirmation(text):
+                    if self.store.record_update(update):
+                        self.notify(m["id"],f"intent-choose:{update}","Выбери рейтинг, финансы или оба варианта на карточке. Ничего не запущено.")
+                    return True
+                return False
             choice=CHOICE.get(re.sub(r"^(?:давай|выбери|используй)\s+","",text.casefold()).rstrip(".!"))
             approved_tool=None
             if m["status"]=="wait_approval":
@@ -354,6 +396,9 @@ class MissionDesk:
             r=self.db.execute("SELECT name,sha FROM agent_artifacts WHERE id=? AND mission_id=? AND actor=?",(a["artifact_id"],m["id"],m["actor"])).fetchone()
             if not r or r["sha"]!=a["sha"]:raise ToolBlocked("Файл не найден или изменён")
             extra="\nФайл: "+r["name"]+"\nSHA256: "+r["sha"]
+        if step["tool"]=="rating_prepare":
+            a=json.loads(step["args"])
+            extra=f"\nЗапустить подготовку рейтинга турнира #{a['tournament_id']} за {a['day']}. Это только создание локальной операции и запрос исходных данных; импорт требует штатных согласований."
         if step["tool"]=="tournament_create":
             sid=json.loads(step["args"])["preview_step"]
             r=self.db.execute("SELECT * FROM agent_schedule_previews WHERE step_id=? AND mission_id=?",(sid,m["id"])).fetchone()
@@ -553,6 +598,7 @@ class MissionDesk:
         if not workflows.enabled() or definition.get("version")!=workflows.VERSION:raise ToolBlocked("Готовый сценарий отключён или изменился")
         ev=self.evidence(m["id"])
         kind=definition["kind"]
+        if kind=="review":self.local_review(m,definition,ev);return
         if any(x["state"]!="done" for x in ev):
             error=next((x.get("result") for x in ev if x["state"]!="done"),None)
             with self.db:self.terminal(m["id"],"blocked","Готовый сценарий остановлен. Неподтверждённое действие не повторяю. "+pack(error)[:650])
@@ -596,6 +642,64 @@ class MissionDesk:
                 with self.db:self.terminal(m["id"],"verified",f"Поручение #{definition['task_id']} — "+("отменено" if definition["outcome"]=="cancelled" else "отмечено выполненным по решению владельца")+". История и аудит сохранены.")
                 return
         raise ToolBlocked("Состояние готового сценария не соответствует ожидаемому")
+    def local_review(self,m,d,ev):
+        mode=d["mode"]
+        if mode=="ask":
+            if ev:raise ToolBlocked("Сценарий выбора уже имеет шаги")
+            with self.db:self.prompt(m,"wait_question",f"Что посмотрим по турниру за {d['day']} МСК? Выбор не разрешает импорт рейтинга.",[(a,intents.LABELS[k]) for a,k in intents.ACTIONS.items()]+[("cancel","Отмена")])
+            return
+        if mode not in intents.LABELS:raise ToolBlocked("Некорректный выбор")
+        from datetime import date,timedelta
+        day=d["day"];end=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+        required=[]
+        if mode in ("finance","both"):required.append(("sales_period",{"start":day,"end":end}))
+        if mode in ("rating","both"):required.append(("review_rating",{"day":day}))
+        # Independent read branches run even if the other source fails.
+        steps={x["tool"]:x for x in ev}
+        for name,args in required:
+            if name not in steps:
+                self.propose_tool(m,ev,name,args);return
+        lines=[f"Итоги за {day} МСК."]
+        errors=False
+        for name,args in required:
+            step=steps[name]
+            if step["state"]!="done":
+                errors=True
+                lines.append(("Финансы" if name=="sales_period" else "Рейтинг")+": источник не подтверждён; данные недоступны.")
+                continue
+            data=step["result"]["data"]
+            if name=="sales_period":
+                totals=data.get("totals") or {}
+                def money(key):
+                    v=totals.get(key)
+                    return str(v)+" ₽" if v is not None else "н/д"
+                lines.append("Финансы iiko — учётный день клуба, не изолированное окно турнира. "+("Покрытие дня есть." if data.get("complete") else "Покрытие неполное.")+"\nПродажи после скидок (OLAP): "+money("DishDiscountSumInt")+"\nВозвраты (отдельный показатель): "+money("DishReturnSum")+"\nСебестоимость (OLAP): "+money("ProductCostBase.ProductCost")+"\nЧистая прибыль: н/д — возвраты, прочие расходы и распределение по турниру не сверены.")
+            else:
+                if not data.get("tournament_id"):
+                    errors=True
+                    candidates=data.get("candidates",[])
+                    lines.append("Рейтинг: "+data.get("reason","Не удалось выбрать турнир")+". "+("; ".join("#"+str(x["id"])+" "+x["title"]+" ("+x["status"]+")" for x in candidates) if candidates else "Кандидатов нет."))
+                else:
+                    jobs=data.get("local_jobs",[])
+                    lines.append(f"{data['title']} #{data['tournament_id']}: записей участников {data['participant_records']}, с признаком расчёта {data['calculated_records']}, неизвестный признак {data['unknown_flags']}. Правильность очков отдельно не проверена.\nЛокальные операции: "+("; ".join(f"#{j['id']} {j['state']}" for j in jobs) or "нет")+".")
+                    if data.get("places"):
+                        lines.append("Зафиксированные призовые места (без имён): "+", ".join(f"{p['place']} место — {p['points']} очков" for p in data["places"]))
+                    if data.get("can_prepare") and d.get("allow_prepare") and "rating_prepare" not in steps:
+                        if not models.write_allowed("rating_prepare"):
+                            errors=True;lines.append("Подготовка расчёта отключена.")
+                        else:
+                            # Present the available report before the approval.
+                            with self.db:self.notify(m["id"],"review-before-approval","\n\n".join(lines)+"\nМожно запустить штатную подготовку рейтинга; импорт не запускается.")
+                            self.propose_tool(m,ev,"rating_prepare",{"day":day,"tournament_id":data["tournament_id"],"fingerprint":data["fingerprint"]});return
+                    elif data.get("can_prepare") and not d.get("allow_prepare"):
+                        lines.append("Признаков расчёта нет. Для подготовки расчёта попроси «посчитай рейтинг за вчера» (если дата всё ещё вчера).")
+        if "rating_prepare" in steps:
+            step=steps["rating_prepare"]
+            if step["state"]=="done":
+                data=step["result"]["data"]
+                lines.append(f"Штатная операция #{data['job_id']} создана: {data['local_state']}. Ожидаются подтверждения персонала и руководства; рейтинг не импортирован этим шагом.")
+            else:errors=True;lines.append("Подготовка расчёта не подтверждена; не повторяю автоматически.")
+        with self.db:self.terminal(m["id"],"blocked" if errors else "answered","\n\n".join(lines))
     def execute(self,m,tools):
         with self.db:
             row=self.db.execute("SELECT * FROM agent_steps WHERE id=? AND mission_id=? AND state='approved'",(m["active_step"],m["id"])).fetchone()
