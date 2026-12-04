@@ -31,7 +31,7 @@ def classify(text,now=None):
     if not all(ALLOWED.fullmatch(w) for w in x.split()):return None
     r,f=bool(RATING.search(x)),bool(FINANCE.search(x))
     if not (EVENT.search(x) or r or f):return None
-    both=bool(re.search(r"\b(?:полный отчет|все итоги|все результаты|оба)\b",x))
+    both=bool(re.search(r"\b(?:полный отчет|оба)\b",x))
     mode="both" if (r and f) or both else "rating" if r else "finance" if f else "ask"
     # "покажи" means inspect; only explicit calculation verbs or selection
     # of the rating option may lead to a separate proposal to start rating.
@@ -40,7 +40,7 @@ def classify(text,now=None):
             "mode":mode,"allow_prepare":calc,"intent":"yesterday_tournament_review"}
 
 def choice(text):
-    x=normalize(text)
+    x=re.sub(r"^а\s+","",normalize(text))
     if re.fullmatch(r"(?:давай |только )?(?:рейтинг(?: и результаты)?|результаты(?: и рейтинг)?)",x):return "rating"
     if re.fullmatch(r"(?:давай |только )?(?:финансы|финансовый срез|выручка|по деньгам|экономика)",x):return "finance"
     if re.fullmatch(r"(?:давай )?(?:оба|оба варианта|все|и то и то|полный отчет|рейтинг и финансы|финансы и рейтинг)",x):return "both"
