@@ -233,7 +233,10 @@ class DomainTools:
     def chat_history(self,a,s):
         c=self.chat(a["chat"])
         rows=self.db.execute("SELECT message_id,sender_id,body,first_seen FROM observations WHERE chat_id=? ORDER BY message_id DESC LIMIT ?",(c,a.get("limit",12))).fetchall()
-        return result({"chat":str(c),"coverage":"saved_messages_only","messages":[dict(r) for r in reversed(rows)]})
+        from .operational_context import is_test_source
+        return result({"chat":str(c),"coverage":"saved_messages_only",
+                       "excluded_explicit_tests":sum(is_test_source(r["body"]) for r in rows),
+                       "messages":[dict(r) for r in reversed(rows) if not is_test_source(r["body"])]})
     def iiko_summary(self,a,s):
         desk=self.domain().iiko
         if not desk.enabled: raise ToolBlocked("iiko отключена")
