@@ -207,6 +207,8 @@ class DomainTools:
                                      "created_at":h["created_at"]} for h in self.db.execute(
                 "SELECT action,detail,created_at FROM task_history WHERE item_id=? ORDER BY id DESC LIMIT 4",
                 (row["id"],))]
+            from .group_workflows import amendments
+            item["approved_amendments"]=amendments(self.db,row["id"])
             item["history_coverage"]="latest_four_events_only"
             # Stay under the existing tool size ceiling, mark incomplete results.
             if len(json.dumps(bounded(items+[item]),ensure_ascii=False))>15000:
@@ -390,14 +392,15 @@ class DomainTools:
         details=self.db.execute("SELECT * FROM task_details WHERE item_id=?",(task_id,)).fetchone()
         history=self.db.execute("SELECT id,action,detail,created_at FROM task_history WHERE item_id=? ORDER BY id DESC LIMIT 10",(task_id,)).fetchall()
         from .operational_context import is_test_source
-        state={"item":dict(row),"native":dict(native) if native else None,
+        from .group_workflows import amendments
+        state={"item":dict(row),"approved_amendments":amendments(self.db,task_id),"native":dict(native) if native else None,
                "details":dict(details) if details else None,"history":[dict(x) for x in history]}
         return {"task_id":task_id,"summary":row["summary"],"source_text":row["source_text"],
                 "source_chat_id":row["source_chat_id"],"source_message_id":row["source_message_id"],
                 "status":row["status"],"operational_status":desk.status(native) if native else row["status"],
                 "issue":native["issue"] if native else None,
                 "report":details["report"] if details else None,
-                "history":state["history"],"explicit_test":is_test_source(row["source_text"]),
+                "history":state["history"],"approved_amendments":state["approved_amendments"],"explicit_test":is_test_source(row["source_text"]),
                 "fingerprint":self.state_hash(state)}
     def task_snapshot(self,a,s):
         return result(self.task_record(a["task_id"]))
