@@ -252,6 +252,47 @@ class ClubDesk:
         self.audit(i,actor,"session_clarification_accepted")
         return i
 
+    def handle_session_clarification(self,update,message,chat,sender,text):
+        """Accept only explicit human confirmation bound to a delivered private report."""
+        if not self.cfg or not self.s.sending_enabled:
+            return False
+        envelope=message.get("from") or {}
+        target=message.get("chat") or {}
+        if (type(sender) is not int or sender not in {self.s.owner_user_id,self.artem}
+                or chat!=sender or target.get("id")!=sender or target.get("type")!="private"
+                or envelope.get("id")!=sender or envelope.get("is_bot") is not False
+                or any(message.get(k) for k in ("sender_chat","forward_origin","forward_from",
+                                                 "forward_from_chat","is_automatic_forward","via_bot"))):
+            return False
+        match=re.fullmatch(
+            r"(?:джек[,!:]\s*)?подтверждаю[: ,]+\s*вопросы\s+([1-9]\d{0,3})\s+и\s+([1-9]\d{0,3})\s*[-—–:]\s*"
+            r"(?:один и тот же игрок|один игрок)\s+(?:продолжил|возобновил)\s+игру[.! ]*",
+            text.strip(),re.I)
+        if not match:
+            return False
+        if not self.store.record_update(update):
+            return True
+        from ..owner_report_context import receipt,report_doc
+        try:
+            resolved=report_doc(self.db,sender,receipt(self.db,sender,message))
+            if not resolved:
+                raise ValueError("unverified report receipt")
+            _,job,p,doc,revision=resolved
+            if (job["state"]!="blocked" or p.get("revision")!=revision
+                    or p.get("artifact")!=doc["artifact"] or p.get("file_hash")!=doc["file_hash"]):
+                raise ValueError("stale report receipt")
+            self.accept_report_session(job["id"],revision,doc["artifact"],
+                                       [int(match[1]),int(match[2])],sender,text.strip())
+        except (ValueError,OSError,KeyError,TypeError):
+            self.queue(f"session-clarification-refused:{update}",chat,
+                       "Не удалось подтвердить разъяснение для актуального отчёта. "
+                       "Ответь на последнее Excel-сообщение и проверь номера вопросов. Рейтинг не изменён.")
+        else:
+            self.queue(f"session-clarification-accepted:{update}",chat,
+                       "Разъяснение сохранено для этой версии отчёта. Пересчёт поставлен в очередь. "
+                       "Новый отчёт потребует отдельного согласования; рейтинг не опубликован.")
+        return True
+
     def prepare_rating(self,i,p,actor,tables):
         from .rating_worker import enabled, enqueue
         if enabled():

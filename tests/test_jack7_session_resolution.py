@@ -218,3 +218,66 @@ def test_session_calculation_preserves_original_table_approval(archived_session,
     assert "session_recalc" not in new
     assert new["corrections"][0]["actor"]==456
     assert archive.load(new["artifact"])[0].fingerprint()==result.fingerprint()
+
+@pytest.mark.parametrize("actor,mode",[
+    (123,"valid"),(456,"valid"),(789,"unauthorized"),(456,"stale"),
+    (123,"missing_reply"),(456,"wrong_chat"),(123,"forwarded"),
+    (456,"duplicate"),(456,"no_confirmation"),
+])
+def test_private_session_clarification_receipt(archived_session,actor,mode):
+    import json
+    import sqlite3
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from ops_agent.jackclub.desk import ClubDesk
+
+    _,p,pair,_=archived_session
+    desk=ClubDesk.__new__(ClubDesk)
+    desk.cfg=True
+    desk.s=SimpleNamespace(owner_user_id=456,sending_enabled=True)
+    desk.artem=123
+    desk.db=sqlite3.connect(":memory:")
+    desk.db.row_factory=sqlite3.Row
+    desk.db.executescript("""
+        CREATE TABLE jc_jobs(id INTEGER PRIMARY KEY,kind TEXT,state TEXT,payload TEXT);
+        CREATE TABLE jc_documents(outgoing_id INTEGER,target INTEGER,artifact TEXT,file_hash TEXT);
+        CREATE TABLE outgoing(id INTEGER PRIMARY KEY,target_chat_id INTEGER,sent_message_id INTEGER,
+                              sent_at TEXT,event_key TEXT);
+    """)
+    desk.db.execute("INSERT INTO jc_jobs VALUES(1,'rating','blocked',?)",(json.dumps(p),))
+    revision=1 if mode=="stale" else 2
+    desk.db.execute("INSERT INTO outgoing VALUES(1,?,9,'2026-12-05',?)",
+                    (actor,f"jc:doc:1:{revision}:{actor}"))
+    desk.db.execute("INSERT INTO jc_documents VALUES(1,?,?,?)",
+                    (actor,p["artifact"],p["file_hash"]))
+    desk.store=Mock()
+    desk.store.record_update.return_value=mode!="duplicate"
+    desk.accept_report_session=Mock()
+    desk.queue=Mock()
+    chat=actor+1 if mode=="wrong_chat" else actor
+    message={"chat":{"id":chat,"type":"private"},"from":{"id":actor,"is_bot":False},
+             "reply_to_message":{"message_id":9}}
+    if mode=="missing_reply":
+        message.pop("reply_to_message")
+    if mode=="forwarded":
+        message["forward_origin"]={"type":"hidden_user"}
+    text=f"Подтверждаю: вопросы {pair[0]} и {pair[1]} — один игрок продолжил игру."
+    if mode=="no_confirmation":
+        text=text.replace("Подтверждаю: ","")
+    handled=desk.handle_session_clarification(10,message,chat,actor,text)
+    if mode=="valid":
+        assert handled
+        desk.accept_report_session.assert_called_once_with(1,2,p["artifact"],pair,actor,text)
+        assert desk.queue.call_args.args[0]=="session-clarification-accepted:10"
+    else:
+        desk.accept_report_session.assert_not_called()
+        if mode in ("stale","missing_reply"):
+            assert handled
+            assert desk.queue.call_args.args[0]=="session-clarification-refused:10"
+        elif mode=="duplicate":
+            assert handled
+            desk.queue.assert_not_called()
+        else:
+            assert not handled
+            desk.store.record_update.assert_not_called()
+

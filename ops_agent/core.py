@@ -606,6 +606,11 @@ class OperationsAgent:
                     self.store.queue(f"owner-chat-id:{update_id}", sender_id,
                                      f"ID чата: {chat_id}. Добавь его в список нужной роли на VPS.")
             return
+        # A narrow report-bound confirmation must precede general AI intent routing.
+        if event_type=="message":
+            with self.store.conn:
+                if self.jackclub.handle_session_clarification(update_id,message,chat_id,sender_id,text):
+                    return
         # Normalize only an authenticated owner's own message; never forwarded
         # instructions, group messages, or synthetic Telegram identities.
         if event_type=="message" and private_owner and owner_capabilities.authenticated(self.settings,message):
