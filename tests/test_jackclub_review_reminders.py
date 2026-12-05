@@ -77,15 +77,18 @@ def test_resend_exact_artifact_does_not_change_revision():
     desk.archive.return_value.file_hash.return_value="b"
     desk.doc=Mock()
     desk.audit=Mock()
-    original=db.execute("SELECT state,payload FROM jc_jobs").fetchone()
+    desk.reviews=Mock()
+    desk.archive.return_value.load.return_value=(SimpleNamespace(ready=True),{})
     desk.resend_excel(125,456,500)
     args,kwargs=desk.doc.call_args
-    assert args[0]==1 and args[2]==456 and args[4]==[] and args[5]==1
-    assert kwargs=={"watch":True,"resend":500}
-    assert tuple(db.execute("SELECT state,payload FROM jc_jobs").fetchone())==tuple(original)
+    assert args[0]==1 and args[2]==456 and args[4][0][1]=="jc:owner:1" and args[5]==1
+    state,payload=db.execute("SELECT state,payload FROM jc_jobs").fetchone()
+    assert state=="owner" and json.loads(payload)["revision"]==1
+    assert json.loads(payload)["approval_policy"]=="owner_only"
+    desk.reviews.return_value.submit_owner.assert_called_once()
     desk.doc.reset_mock()
-    desk.resend_excel(125,123,501)
-    assert desk.doc.call_args.args[4][0][1]=="jc:artem:1"
+    desk.resend_excel(125,456,501)
+    assert desk.doc.call_args.args[4][0][1]=="jc:owner:1"
 
 def test_resend_authorized_only_for_current_revision():
     db,desk,start,s,store=fixture()
