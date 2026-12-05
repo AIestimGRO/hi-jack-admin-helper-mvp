@@ -4,7 +4,7 @@ Owner decision 2026-12-05. One coordinated release, no intermediate production i
 
 ## Authority
 - An authenticated, explicit owner approval of an exact operation/revision is sufficient in every domain. No employee approval, artificial employee approval record, or employee veto after owner approval. Employee feedback and task execution remain possible. Preserve operation scope, stale-state checks, technical invariants, idempotency, audit, safety and separate credentials.
-- Review all existing approval paths, not only rating. Implement owner-only review envelope on both sides of rating API, using a distinct contract version if needed. Do not impersonate an employee or weaken identity checks.
+- Review all existing approval paths, not only rating. Implement owner-only review envelope on both sides of rating API, without changing the existing rating row format. Do not impersonate an employee or weaken identity checks.
 - No unrestricted Mini App server access. Coordinate a reviewed backend change and narrowly scoped permission configuration with its administrator. HTTP 403 for #126 is observed; exact configuration cause still needs verification. No wildcard permissions by assumption.
 
 ## Context and execution
@@ -16,7 +16,7 @@ Owner decision 2026-12-05. One coordinated release, no intermediate production i
 ## Rating and iiko
 - Resolve exact verified player/order scope and fetch all game positions, not just issue rows; preserve raw archive.
 - One confirmed session: earliest valid primary Entry, latest valid Finishgame; sum valid Re-entry/Add-on and bounty rows. Later Entry may be duplicate or real Re-entry; confirmed explicit distinction must be represented in source-bound correction, never guessed.
-- Unidentified player remains a separate participant in bank and place calculation when gaming evidence supports it; exclude only from Mini App import by explicit owner decision. No fake phone, no new user, no silent place compression; coordinate import contract for explicit actual places. Ambiguous identity remains unresolved until owner decision.
+- Unidentified player remains a separate participant in bank and place calculation when gaming evidence supports it; exclude only from Mini App import by explicit owner decision. No fake phone or new user. Actual places are used internally to calculate earned points for every participant; retain the existing three-column Mini App import (Phone, ИГР Рейт, ИГР Кил). Do not add a place field or change existing storage. The owner clarified this on 2026-12-05. Ambiguous identity remains unresolved until owner decision.
 - Prize-place grid and base bank are independent tournament parameters. Do not infer the grid solely from table count. HI ROLLERS #126 owner said 10 prize places and include unidentified player's game positions in bank; do not infer base bank from this statement. Test both 5000 and 10000 bases separately, do not modify #126.
 - Verify actual iiko OLAP dish-comment field from metadata and real read-only scoped report; don't assume Comment. Match exact order; normalize phone locally, avoid leaking contacts in Git, logs or model input.
 - Detect external/manual publication and reconcile safely without replaying stale jobs.
