@@ -5,7 +5,7 @@ import copy
 import pytest
 
 from ops_agent.jackclub.engine import Event,Rules,calculate
-from ops_agent.jackclub.corrections import apply_corrections
+from ops_agent.jackclub.corrections import apply_corrections, propose_resumed_session
 
 CARD="9000000001"
 START=datetime(2026,12,4,16,tzinfo=timezone.utc)
@@ -59,3 +59,30 @@ def test_unknown_identity_not_merged():
     p["target"]="9000000002"
     with pytest.raises(ValueError):
         apply_corrections(sample(),[p],START,END)
+
+
+def test_proposal_derives_exact_rows_without_mutating_source():
+    rows=sample()
+    original=copy.deepcopy(rows)
+    proposal=propose_resumed_session(rows,CARD,START,END,123,"Подтверждено возобновление игры")
+    assert proposal==patch()
+    assert rows==original
+    retained,_=apply_corrections(rows,[proposal],START,END)
+    assert [e.source_id for e in retained]==["e1","r1","r2","f2","unknown"]
+
+
+@pytest.mark.parametrize("change",["mixed","entry_tie","finish_tie","unverified"])
+def test_proposal_does_not_guess_ambiguous_evidence(change):
+    from dataclasses import replace
+    rows=sample()
+    identity=CARD
+    if change=="mixed":
+        rows[3]=replace(rows[3],dish="Фриэнтри")
+    elif change=="entry_tie":
+        rows[3]=replace(rows[3],time=rows[0].time)
+    elif change=="finish_tie":
+        rows[5]=replace(rows[5],time=rows[2].time)
+    else:
+        identity="9000000002"
+    with pytest.raises(ValueError):
+        propose_resumed_session(rows,identity,START,END,123,"Подтверждено возобновление игры")
