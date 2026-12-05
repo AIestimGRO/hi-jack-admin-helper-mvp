@@ -25,7 +25,10 @@ Owner decision 2026-12-05. One coordinated release, no intermediate production i
 1. Replay exact dialogue structure from screenshots: one operation, owner explains two orders, asks count (including typo), confirms later entry is real re-entry. Deterministic result: one Entry, four Re-entry (three explicit plus reclassified Entry), latest Finishgame 01:17:04, three green bounties; no write on a read question. No unnecessary employee approval. Unknown participant stays separate.
 2. Test ambiguous duplicate vs real re-entry, identity conflicts, stale revision, out-of-order replies, repeated approvals, timeouts, retries, source drift, unavailable tools and duplicate deliveries. Test cross-domain context continuation.
 3. Independent bank/grid, unidentified participant retained in bank/place but not published, zero/zero participants, manual publication, transaction verification and owner-only API permissions.
-4. Full regression on OPS and Mini App, synthetic end-to-end including negative auth cases, read-only production checks, backups and coordinated deployment plan. Actual live dialogue acceptance required; test count alone does not establish success.
+4. Full regression on OPS and narrowly scoped backend authorization, synthetic end-to-end including negative auth cases, read-only production checks, backups and coordinated deployment plan. Actual live dialogue acceptance required; test count alone does not establish success.
 5. Existing API budget 1 USD/day, 31 USD/month unchanged. No local AI, shadow mode, fallback or model switch without separate explicit approval. No retired technical services re-enabled.
 
 This document is a release contract, not evidence that implementation is complete.
+
+## Scope correction (owner, 2026-12-05)
+Calculation, dialogue and authority orchestration belong to JACK. No Mini App changes to results, accounts, schema, OLAP adapter or new endpoints. The only necessary backend patch is accepting an authenticated owner-only rating review alongside legacy approval envelopes. Verify existing tournament allowlist and OLAP comment field as configuration, not a feature expansion. Keep the existing transport and data contract.
