@@ -226,8 +226,9 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
 
 def import_rows(result):
     if not result.ready: raise ValueError('unresolved blocking issues')
-    explicit=result.rules.prize_places is not None or any(not card(p.card) for p in result.players)
-    return tuple({'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card,**({'Место':p.place} if explicit else {})}
+    # Points and kills are calculated against ALL participants, including unlinked ones.
+    # The existing Mini App import contract contains only phone, points and kills.
+    return tuple({'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card}
                  for p in result.players if card(p.card))
 
 @dataclass(frozen=True)
