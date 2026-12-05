@@ -611,6 +611,8 @@ class OperationsAgent:
         if event_type=="message" and private_owner and owner_capabilities.authenticated(self.settings,message):
             composing=not text.startswith("/") and self.store.conn.execute(
                 "SELECT 1 FROM owner_composer WHERE owner_id=? AND created_at>=datetime('now','-30 minutes')",(sender_id,)).fetchone()
+            from . import owner_report_context
+            if not composing and not development_request(text) and owner_report_context.handle(self,update_id,message,text): return
             if agent_enabled() and not composing and not development_request(text):
                 from .agent_documents import capture
                 if capture(self,update_id,message,text): return
@@ -646,8 +648,10 @@ class OperationsAgent:
                     and not development_request(text)
                     and not any(message.get(k) for k in ("photo","document","voice","video","audio","animation","sticker"))
                     and not text.casefold().startswith("джек, расписание:")
-                    and not (message.get("reply_to_message") or {}).get("document")
-                    and not (message.get("reply_to_message") or {}).get("photo")
+                    and (not (message.get("reply_to_message") or {}).get("document")
+                         or owner_report_context.receipt(self.store.conn,sender_id,message) is not None)
+                    and (not (message.get("reply_to_message") or {}).get("photo")
+                         or owner_report_context.receipt(self.store.conn,sender_id,message) is not None)
                     and text not in OWNER_BUTTONS):
                 from . import agent_workflows
                 if agent_workflows.enabled() and not message.get("reply_to_message"):
