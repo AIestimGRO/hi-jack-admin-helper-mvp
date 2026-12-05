@@ -26,7 +26,7 @@ from .. import owner_capabilities
 
 log=logging.getLogger(__name__)
 APPROVED=re.compile(r"^(?:джек[, !:]+\s*)?(?:расписание\s+(?:утверждено|утвердили|согласовано)|утверждаем\s+расписание)(?:[.!:\s]|$)",re.I)
-CALLBACK=re.compile(r"jc:(permit|publish|t2|t3|artem|owner|reject|refresh):([1-9]\d{0,8})")
+CALLBACK=re.compile(r"jc:(permit|publish|t2g10|t2g15|t3g10|t3g15|t2|t3|artem|owner|reject|refresh):([1-9]\d{0,8})")
 DATE_LINE=re.compile(r"^(\d{4}-\d{2}-\d{2})\s*[-—–:]\s*(.{1,64})$")
 SCHEDULE_SCHEMA={"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"date":{"type":"string"},"title":{"type":"string"}},"required":["date","title"],"additionalProperties":False}},"uncertainty":{"type":"string"}},"required":["items","uncertainty"],"additionalProperties":False}
 
@@ -223,10 +223,17 @@ class ClubDesk:
         return i
     def ask_tables(self,i,p):
         m=p["mechanics"]
-        self.queue(f"tables:{i}:{p['revision']}",self.staff,
-            f"Артём или руководство, {p['title']} #{p['tid']}. Интервал: {p['start']} — {p['end']}.\nПодтверди, что все игровые счета закрыты, интервал верен, и сколько столов было одновременно.\nПредлагаемые правила: килы {m['knockout_mode']}, баунти ×{m['bounty_multiplier']}, рейтинг ×{m['rating_multiplier']}.\nЕсли правила или время не совпадают, не подтверждай — сообщи руководителю.",
-            [("До 2 столов, данные верны",f"jc:t2:{i}"),("Более 2, данные верны",f"jc:t3:{i}"),("Есть вопросы",f"jc:reject:{i}")])
-    def accept_report_session(self,i,revision,artifact,issue_numbers,actor,reason):
+        title=re.sub(r"[^a-zа-я0-9]","",p["title"].casefold())
+        note=" Для HI, ROLLERS! подтверждена сетка 10 мест." if title=="hirollers" else ""
+        options=[(f"База {base:,} · {places} мест".replace(","," "),f"jc:t{tables}g{places}:{i}")
+                 for places in (10,15) for tables,base in ((2,5000),(3,10000))]
+        self.queue(f"tables:{i}:{p['revision']}",self.s.owner_user_id,
+            f"{p['title']} #{p['tid']}. Интервал: {p['start']} — {p['end']}.\n"
+            f"Выбери базу банка (5 000 или 10 000) и число призовых мест независимо.{note}\n"
+            f"Килы: {m['knockout_mode']}; баунти ×{m['bounty_multiplier']}; рейтинг ×{m['rating_multiplier']}.\n"
+            "Открытые счета и исходные данные проверю автоматически. Подтверждение сотрудника не требуется.",
+            options+[("Есть вопросы",f"jc:reject:{i}")])
+    def accept_report_session(self,i,revision,artifact,issue_numbers,actor,reason,*,reentry_ids=()):
         """Reserve a confirmed, report-bound correction for the existing rating worker.
 
         The caller must authenticate the private message and bind its report receipt.
@@ -240,7 +247,7 @@ class ClubDesk:
         if kind!="rating" or state!="blocked" or pending(self.db,i):
             raise ValueError("report is not available for correction")
         archive=self.archive()
-        patch=propose_report_session(archive,p,revision,artifact,issue_numbers,actor,reason)
+        patch=propose_report_session(archive,p,revision,artifact,issue_numbers,actor,reason,reentry_ids=reentry_ids)
         old,_=archive.load(artifact)
         if (p.get("tables")!=old.rules.tables or not p.get("raw_events_hash") or
                 old.rules.tables_confirmed_by not in self.reviewers):
@@ -319,7 +326,7 @@ class ClubDesk:
         p["revision"]+=1;p["tables"]=tables
         m=p["mechanics"]
         # The approved rule snapshot is independent of historical mutable settings.
-        rules=Rules(str(p["tid"]),p["title"],p["description"] or p["title"],f"jc:{i}:{p['revision']}",f"miniapp:{p['source_rule_hash']}; tables:telegram:{tables_actor}; rules:{p.get('mechanics_evidence','description')}",tables,tables_actor,m["knockout_mode"],m["bounty_multiplier"],Decimal(m["rating_multiplier"]))
+        rules=Rules(str(p["tid"]),p["title"],p["description"] or p["title"],f"jc:{i}:{p['revision']}",f"miniapp:{p['source_rule_hash']}; tables:telegram:{tables_actor}; rules:{p.get('mechanics_evidence','description')}",tables,tables_actor,m["knockout_mode"],m["bounty_multiplier"],Decimal(m["rating_multiplier"]),p.get("bank_base"),p.get("prize_places"))
         p["raw_events_hash"]=raw_hash
         events,source_issues=apply_corrections(raw_events,p.get("corrections",[]),start,end)
         # Keep the canonical raw report; close time is checked independently of event time.
@@ -330,6 +337,7 @@ class ClubDesk:
         result=calculate(events,rules,start,end,cards,source_issues=source_issues)
         p["open_rows"]=len(open_rows)
         p["preview"]=None
+        p.pop("preview_error",None)
         live=rating_writer()
         writer=live or stage
         p["preview_mode"]="live" if live else ("stage" if stage else "read_only")
@@ -337,7 +345,10 @@ class ClubDesk:
         if result.ready and not open_rows and writer:
             prefix="" if live else "/stage"
             try: p["preview"]=writer.post(f"{prefix}/tournaments/{p['tid']}/rating/preview/",{"rows":list(import_rows(result))})
-            except Exception: log.warning("JACK CLUB rating preview rejected")
+            except Exception as exc:
+                from .client import ApiError
+                p["preview_error"]=str(exc) if isinstance(exc,ApiError) and re.fullmatch(r"HTTP [1-5][0-9]{2}|circuit open",str(exc)) else type(exc).__name__
+                log.warning("JACK CLUB rating preview rejected: %s",p["preview_error"])
         p["top3"]=[]
         if result.ready:
             try:
@@ -359,21 +370,18 @@ class ClubDesk:
         n=len(result.issues)
         text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, вопросов {n}, открытых позиций {open_rows}. Версия {p['revision']}."
         if result.ready and not open_rows and (not live or p["preview"]):
-            self.reviews().submit(result,fh);self.save(i,"artem",p,actor)
-            buttons=[("Подтвердить",f"jc:artem:{i}"),("Есть замечания",f"jc:reject:{i}")]
-            self.doc(i,p,self.artem,text+" Проверь Excel.",buttons,p["revision"])
-            if writer:
-                self.doc(i,p,self.s.owner_user_id,text+" Копия для контроля. Ожидаю согласования Артёма.",[],p["revision"],watch=True)
-            if not writer:
-                for reviewer in sorted(self.approvers-{self.artem}):
-                    self.doc(i,p,reviewer,text+" Можно проверить вместо Артёма.",buttons,p["revision"],preliminary=True)
+            p["approval_policy"]="owner_only"
+            self.reviews().submit_owner(result,fh)
+            self.save(i,"owner",p,actor)
+            self.doc(i,p,self.s.owner_user_id,text+" Проверь Excel. Твоего решения достаточно для публикации.",
+                     [("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"])
         else:
             self.reviews().invalidate(p["tid"],actor)
             self.save(i,"blocked",p,actor)
             from ..owner_report_context import caption_summary
             summary=caption_summary(result)
             if summary: text+="\n"+summary+"\n"
-            if live and result.ready and not p["preview"]: text+=" Mini App не подтвердил предварительный импорт."
+            if live and result.ready and not p["preview"]: text+=" Mini App не подтвердил предварительный импорт. "+p.get("preview_error","")
             self.doc(i,p,self.artem,text+" Исправь данные в iiko или уточни у руководителя. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             for reviewer in sorted(self.approvers-{self.artem}):
                 self.doc(i,p,reviewer,text+" Есть вопросы к исходным данным. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
@@ -385,7 +393,14 @@ class ClubDesk:
             self.save(i,"blocked",p,actor)
             self.queue(f"rating-file-changed:{i}:{p['revision']}",self.s.owner_user_id,"Excel изменён. Согласования аннулированы. /jc_recheck "+str(p["tid"]))
             return
-        preliminary_actor=self.reviews().approved_by(result,fh)
+        if actor!=self.s.owner_user_id: raise ValueError("owner required")
+        owner_policy=p.get("approval_policy")=="owner_only"
+        # Legacy in-flight envelopes retain the original idempotency key.
+        if owner_policy:
+            payload=self.reviews().owner_payload(result,fh)
+        else:
+            if not p.get("write_wire"): raise ValueError("Owner-only review required; request the current Excel")
+            payload=self.reviews().payload(result,fh)
         read,stage=clients()
         live=rating_writer()
         writer=live or stage
@@ -402,15 +417,13 @@ class ClubDesk:
         if raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
             if p.get("write_wire"): raise ValueError("Source changed after possible write; verify receipt")
             self.reviews().invalidate(p["tid"],actor)
-            self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.staff,"iiko или список игроков изменился после согласования. Нужен новый расчёт и два подтверждения.",[("Пересчитать",f"jc:refresh:{i}")]);return
+            self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.staff,"iiko или список игроков изменился после согласования. Нужен новый расчёт и решение владельца.",[("Пересчитать",f"jc:refresh:{i}")]);return
         if not writer:
             self.save(i,"approved_read_only",p,actor);self.queue(f"rating-readonly:{i}:{p['revision']}",self.s.owner_user_id,"Рейтинг согласован. Запись отключена. Рабочий Mini App не изменён.");return
         if not p.get("preview") or (live and p.get("preview_mode")!="live"):
             self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
-            self.queue(f"rating-repreview:{i}:{p['revision']}",self.s.owner_user_id,"Нужен новый предварительный импорт и два согласования. /jc_recheck "+str(p["tid"]));return
-        if preliminary_actor!=self.artem: raise ValueError("distinct reviewers required")
-        payload=self.reviews().payload(result,fh)
-        wire={"rows":list(payload["rows"]),"idempotency_key":payload["idempotency_key"],"preview_hash":p["preview"]["preview_hash"],"reviewers":[self.artem,self.s.owner_user_id]}
+            self.queue(f"rating-repreview:{i}:{p['revision']}",self.s.owner_user_id,"Нужен новый предварительный импорт и решение владельца. /jc_recheck "+str(p["tid"]));return
+        wire={"rows":list(payload["rows"]),"idempotency_key":payload["idempotency_key"],"preview_hash":p["preview"]["preview_hash"],"reviewers":[self.s.owner_user_id] if owner_policy else [self.artem,self.s.owner_user_id]}
         if live:
             wire.update(file_hash=fh,calculation_hash=result.fingerprint())
             wire["idempotency_key"]=digest({"tournament_id":p["tid"],**{k:v for k,v in wire.items() if k!="idempotency_key"}})
@@ -496,32 +509,39 @@ class ClubDesk:
                     self.save(i,"verified" if ok else "published",p,actor)
                     self.queue(f"schedule-receipt:{i}",target,f"ТЕСТОВЫЙ контур: создано {len(ids)} турниров. "+("Сверка прошла." if ok else "Нужно проверить параметры."))
                 elif action=="reject" and state=="approval": self.save(i,"rejected",p,actor)
+            elif action in ("t2g10","t2g15","t3g10","t3g15") and state=="tables" and actor==self.s.owner_user_id and target==actor:
+                tables=int(action[1]);p["bank_base"]=5000 if tables==2 else 10000;p["prize_places"]=int(action[3:])
+                self.prepare_rating(i,p,actor,tables)
             elif action in ("t2","t3") and state=="tables" and actor in self.reviewers:
-                self.prepare_rating(i,p,actor,2 if action=="t2" else 3)
-            elif action=="refresh" and state in ("blocked","rejected") and actor in self.reviewers:
+                # Historical delivered cards lacked an explicit grid. Reissue to owner.
+                if p.get("mechanics") is not None:
+                    p["revision"]+=1;self.save(i,"tables",p,actor);self.ask_tables(i,p)
+                else:
+                    self.prepare_rating(i,p,actor,2 if action=="t2" else 3)
+            elif action=="refresh" and state in ("blocked","rejected") and actor==self.s.owner_user_id:
                 p["revision"]+=1;self.save(i,"tables",p,actor);self.ask_tables(i,p)
             elif action=="artem" and state=="artem" and actor in self.reviewers and target==actor:
-                result,_=self.archive().load(p["artifact"]);fh=self.archive().file_hash(p["artifact"])
-                if fh!=p["file_hash"]:
-                    self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
-                    self.queue(f"rating-file-changed:{i}:{rev}",target,"Excel изменён. Нужен новый расчёт. /jc_recheck "+str(p["tid"]));return
-                if rating_writer() and actor!=self.artem: raise ValueError("Артём должен подтвердить предварительный расчёт")
-                self.reviews().decide(str(p["tid"]),p["artifact"],fh,actor,True,preliminary=True)
-                who="Артём" if actor==self.artem else "Руководитель"
-                self.save(i,"owner",p,actor);self.doc(i,p,self.s.owner_user_id,p["title"]+": "+who+" подтвердил предварительный расчёт. Проверь окончательный Excel.",[("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"])
+                self.owner_review_card(i,p,actor)
             elif action=="owner" and state in ("owner","approved_pending") and actor==self.s.owner_user_id and target==actor:
                 if state=="owner":
                     fh=self.archive().file_hash(p["artifact"])
                     if fh!=p["file_hash"]:
                         self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
                         self.queue(f"rating-file-changed:{i}:{rev}",target,"Excel изменён. Согласования аннулированы. /jc_recheck "+str(p["tid"]));return
-                    self.reviews().decide(str(p["tid"]),p["artifact"],fh,actor,True);self.save(i,"approved_pending",p,actor)
+                    if p.get("approval_policy")!="owner_only":
+                        result,_=self.archive().load(p["artifact"])
+                        self.reviews().submit_owner(result,fh)
+                        p["approval_policy"]="owner_only"
+                    self.reviews().decide_owner(str(p["tid"]),p["artifact"],fh,actor,True)
+                    self.save(i,"approved_pending",p,actor)
                 from .rating_worker import enabled, enqueue, pending
                 if enabled() or pending(self.db,i): enqueue(self,i,p,actor,"publish")
                 else: self.publish_rating(i,p,actor)
             elif action=="reject" and state in ("tables","artem","owner") and ((state in ("tables","artem") and actor in self.reviewers) or (state=="owner" and actor==self.s.owner_user_id)):
-                if state!="tables": self.reviews().decide(str(p["tid"]),p["artifact"],self.archive().file_hash(p["artifact"]),actor,False,preliminary=state=="artem")
-                self.save(i,"rejected",p,actor);self.queue(f"rating-reject:{i}:{p['revision']}",self.staff,"Рейтинг требует исправления. Артём, после исправлений запусти повторную проверку.",[("Пересчитать",f"jc:refresh:{i}")])
+                if actor!=self.s.owner_user_id:
+                    self.queue(f"rating-feedback:{i}:{update}",self.s.owner_user_id,f"Сотрудник сообщил замечания к рейтингу #{p['tid']}. Решение остаётся за тобой.");return
+                if state!="tables": self.reviews().invalidate(p["tid"],actor)
+                self.save(i,"rejected",p,actor);self.queue(f"rating-reject:{i}:{p['revision']}",self.s.owner_user_id,"Рейтинг требует исправления. После уточнения можно пересчитать.",[("Пересчитать",f"jc:refresh:{i}")])
         except Exception as exc:
             frames=traceback.extract_tb(exc.__traceback__)
             location=" > ".join(f"{Path(f.filename).name}:{f.lineno}:{f.name}" for f in frames[-8:])
@@ -534,9 +554,9 @@ class ClubDesk:
         labels={"rechecking":"Проверка правил в отдельном рабочем процессе.",
                  "recheck_failed":"Проверка правил не завершилась. Владелец может повторить /jc_recheck.",
                  "calculating":"Расчёт в отдельном рабочем процессе. После завершения отправлю Excel.",
-                 "tables":"Ожидаю подтверждения количества столов и закрытия счетов в STAFF. Если карточка удалена — /jc_repost "+str(p["tid"]),
+                 "tables":"Ожидаю выбора базы банка и призовых мест владельцем. Если карточка удалена — /jc_repost "+str(p["tid"]),
                 "artem":"Excel подготовлен, ожидаю предварительного согласования.",
-                "owner":"Предварительное согласование получено, ожидаю окончательного утверждения владельцем.",
+                "owner":"Ожидаю решения владельца.",
                 "blocked":"Расчёт подготовлен, есть вопросы к исходным данным. Проверь Excel в личном чате.",
                 "rejected":"Расчёт требует исправлений.",
                 "approved_read_only":"Рейтинг утверждён, рабочая запись пока отключена.",
@@ -650,7 +670,7 @@ class ClubDesk:
                     p["revision"]+=1
                     for k in ("artifact","file_hash","preview","write_wire","write_receipt","top3"): p.pop(k,None)
                     self.save(i,"tables",p,sender);self.ask_tables(i,p)
-                    out="Правило/исправление сохранено отдельной версией. Нужен новый расчёт и два согласования."
+                    out="Правило/исправление сохранено отдельной версией. Нужен новый расчёт и решение владельца."
                 elif cmd=="/jc_repost":
                     tid=int(query)
                     row=next((x for x in self.db.execute("SELECT id,payload FROM jc_jobs WHERE kind='rating' AND state='tables' ORDER BY id DESC") if json.loads(x[1]).get("tid")==tid),None)
@@ -709,6 +729,20 @@ class ClubDesk:
         for k in ("artifact","file_hash","preview","write_wire","write_receipt","top3"): p.pop(k,None)
         self.save(i,"tables",p,actor);self.ask_tables(i,p)
 
+    def owner_review_card(self,i,p,actor):
+        """Upgrade legacy uncommitted reviews; never change an attempted wire."""
+        if p.get("write_wire"):
+            raise ValueError("write already attempted; reconcile first")
+        result,_=self.archive().load(p["artifact"])
+        fh=self.archive().file_hash(p["artifact"])
+        if fh!=p["file_hash"] or not result.ready:
+            raise ValueError("stale or blocked calculation")
+        self.reviews().submit_owner(result,fh)
+        p["approval_policy"]="owner_only"
+        self.save(i,"owner",p,actor)
+        self.doc(i,p,self.s.owner_user_id,f"{p['title']} #{p['tid']}. Версия {p['revision']}: достаточно решения владельца.",
+                 [("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"],resend=int(time.time()*1000000))
+
     def resend_excel(self,tid,actor,update):
         """Reissue the current immutable artifact without touching calculation or approvals."""
         if actor not in {self.artem,self.s.owner_user_id}:
@@ -720,6 +754,8 @@ class ClubDesk:
         if state not in {"artem","owner","blocked"} or not p.get("artifact"):
             self.queue(f"excel-status:{update}",actor,"Нет актуального Excel для согласования: "+state+".");return
         if self.archive().file_hash(p["artifact"])!=p["file_hash"]: raise ValueError("Changed review attachment")
+        if state in ("artem","owner") and actor==self.s.owner_user_id and p.get("approval_policy")!="owner_only":
+            self.owner_review_card(i,p,actor);return
         if state=="owner" and actor!=self.s.owner_user_id:
             self.queue(f"excel-status:{update}",actor,"Предварительное согласование уже завершено.");return
         watch=state=="artem" and actor==self.s.owner_user_id
@@ -751,8 +787,8 @@ class ClubDesk:
 
     def tick(self):
         if not self.cfg or not self.s.sending_enabled: return
-        try: self.remind_reviewers()
-        except Exception as exc: log.warning("JACK CLUB review reminder failed: %s",type(exc).__name__)
+        # No mandatory employee reminder after transition to owner-only policy.
+        # Existing reviews can be upgraded with /jc_excel; no automatic publication.
         if os.getenv("HJOPS_JACKCLUB_AUTO_RATING")!="true" or time.monotonic()<self.next_tick: return
         self.next_tick=time.monotonic()+600
         try:
