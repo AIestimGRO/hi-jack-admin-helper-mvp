@@ -3,7 +3,6 @@ import os
 import sqlite3
 import subprocess
 import sys
-import json
 from types import SimpleNamespace
 from unittest.mock import patch, Mock
 from ops_agent.core import Store
@@ -60,5 +59,6 @@ run_one(desk,SimpleNamespace(publish_rating=publish))
         publisher.publish_rating.assert_not_called()
         assert remote.exists()==(stage=="after")
         if remote.exists():
-            with sqlite3.connect(remote) as db: assert db.execute("SELECT COUNT(*) FROM receipt").fetchone()[0]==1
+            with sqlite3.connect(remote) as db:
+                assert db.execute("SELECT COUNT(*) FROM receipt").fetchone()[0]==1
         store.conn.close()

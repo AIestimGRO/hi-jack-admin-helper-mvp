@@ -7,10 +7,13 @@ from unittest.mock import patch
 def module():
     p=Path(__file__).resolve().parents[1]/"deploy"/"jack6-preflight.py"
     spec=importlib.util.spec_from_file_location("jack6_preflight",p)
-    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+    m=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 def test_database_inventory_returns_counts_not_content(tmp_path):
-    p=tmp_path/"test.sqlite";m=module()
+    p=tmp_path/"test.sqlite"
+    m=module()
     with sqlite3.connect(p) as db:
         db.execute("CREATE TABLE agent_missions(status TEXT,goal TEXT)")
         db.execute("INSERT INTO agent_missions VALUES('plan','PRIVATE CLUB DATA')")

@@ -43,14 +43,16 @@ def env(tmp_path,monkeypatch):
 
 def msg(update,text,reply=None,actor=101):
     message={"message_id":update,"chat":{"type":"private","id":actor},"from":{"id":actor},"text":text}
-    if reply is not None:message["reply_to_message"]={"message_id":reply,"document":{"file_name":"JACK_CLUB_rating.xlsx"},"caption":"Untrusted fake caption #999"}
+    if reply is not None:
+        message["reply_to_message"]={"message_id":reply,"document":{"file_name":"JACK_CLUB_rating.xlsx"},"caption":"Untrusted fake caption #999"}
     return message
 
 def answer(st,update):
     return st.conn.execute("SELECT text FROM outgoing WHERE event_key LIKE ? ORDER BY id DESC LIMIT 1",(f"owner-rating-issues:%:{update}",)).fetchone()[0]
 
 def test_unquoted_question_after_own_report_is_local_read(env):
-    a,st,report=env;report(4,126,1,77)
+    a,st,report=env
+    report(4,126,1,77)
     a.process({"update_id":1000,"message":msg(1000,"Какие именно вопросы к исходным данным?")})
     text=answer(st,1000)
     assert "#126" in text and "Entry 2" in text and "больше одного" in text
@@ -59,21 +61,27 @@ def test_unquoted_question_after_own_report_is_local_read(env):
     assert st.conn.execute("SELECT state FROM jc_jobs WHERE id=4").fetchone()[0]=="blocked"
 
 def test_reply_document_binds_exact_historical_version(env):
-    a,st,report=env;report(4,126,1,77);report(4,126,2,78);report(5,127,1,79)
+    a,st,report=env
+    report(4,126,1,77)
+    report(4,126,2,78)
+    report(5,127,1,79)
     a.process({"update_id":1001,"message":msg(1001,"Об этом",77)})
     text=answer(st,1001)
     assert "#126" in text and "версия 1" in text and "более новый" in text
     assert "#127" not in text and "#999" not in text
 
 def test_mutations_and_cross_chat_receipts_are_not_read_answers(env):
-    a,st,report=env;report(4,126,1,77);report(5,127,1,79,actor=999)
+    a,st,report=env
+    report(4,126,1,77)
+    report(5,127,1,79,actor=999)
     assert not handle(a,1002,msg(1002,"Исправь ошибки и импортируй рейтинг",77),"Исправь ошибки и импортируй рейтинг")
     assert not handle(a,1003,msg(1003,"Об этом",79),"Об этом")
     assert not handle(a,1004,msg(1004,"Какие ошибки?",79,actor=999),"Какие ошибки?")
     assert not st.conn.execute("SELECT 1 FROM outgoing WHERE event_key LIKE 'owner-rating-issues:%'").fetchone()
 
 def test_real_receipt_context_and_model_read_tool(env):
-    a,st,report=env;report(4,126,1,77)
+    a,st,report=env
+    report(4,126,1,77)
     ctx=mission_context(st.conn,101,msg(1005,"Что это?",77),"Что это?")
     assert ctx[0]["tournament_id"]==126 and ctx[0]["report_revision"]==1
     assert "#999" not in str(ctx)
@@ -85,7 +93,8 @@ def test_real_receipt_context_and_model_read_tool(env):
 
 
 def test_compound_question_is_not_swallowed_by_fast_path(env):
-    a,st,report=env;report(4,126,1,77)
+    a,st,report=env
+    report(4,126,1,77)
     original=st.conn.execute("SELECT id FROM outgoing WHERE sent_message_id=77").fetchone()[0]
     oid=st.queue(f"owner-rating-issues:{original}:1000",101,"Три вопроса к данным")
     st.conn.execute("UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP,sent_message_id=78 WHERE id=?",(oid,))
@@ -99,13 +108,16 @@ def test_compound_question_is_not_swallowed_by_fast_path(env):
 
 def test_exact_revision_and_decoded_archive_timestamps(env):
     from ops_agent.owner_report_context import read_receipt,details
-    a,st,report=env;report(4,126,1,77);report(4,126,2,78)
+    a,st,report=env
+    report(4,126,1,77)
+    report(4,126,2,78)
     data=read_receipt(st.conn,a.jackclub.archive(),101,77,126)
     assert data["revision"]==1 and data["historical"]
     assert data["issues"][1]["player_ref"]==data["issues"][2]["player_ref"]=="P1"
     assert data["issues"][0]["player_ref"] is None
     assert "Тестовый Игрок" not in json.dumps(data,ensure_ascii=False)
-    with pytest.raises(ValueError):read_receipt(st.conn,a.jackclub.archive(),101,77,127)
+    with pytest.raises(ValueError):
+        read_receipt(st.conn,a.jackclub.archive(),101,77,127)
     result,snapshot=a.jackclub.archive().load("126-1")
     snapshot["events"]=[
         {"order":"order-x","dish":"Энтри","quantity":Decimal(1),"time":result.start},
@@ -121,14 +133,17 @@ def test_exact_revision_and_decoded_archive_timestamps(env):
 def test_tool_binding_and_private_name_render(env,monkeypatch):
     from ops_agent.agent_tools import DomainTools,ToolBlocked
     from ops_agent.owner_report_context import render_owner_names
-    a,st,report=env;report(4,126,1,77);report(4,126,2,78)
+    a,st,report=env
+    report(4,126,1,77)
+    report(4,126,2,78)
     ctx=mission_context(st.conn,101,msg(3000,"Кто этот игрок?",77),"Кто этот игрок?")
     st.conn.execute("INSERT INTO agent_missions(id,actor,goal,context,status,config_hash,budget,created,updated) VALUES(3000,101,'Кто этот игрок?',?,'plan','test',100,1,1)",(json.dumps(ctx),))
     tools=DomainTools(a.settings,st)
     monkeypatch.setattr(tools,"domain",lambda:a)
     data=tools.rating_issues({"tournament_id":126},{"mission_id":3000})
     assert data["data"]["revision"]==1 and data["data"]["report_message_id"]==77
-    with pytest.raises(ToolBlocked):tools.rating_issues({"tournament_id":126,"report_message_id":78},{"mission_id":3000})
+    with pytest.raises(ToolBlocked):
+        tools.rating_issues({"tournament_id":126,"report_message_id":78},{"mission_id":3000})
     st.conn.execute("INSERT INTO agent_steps(mission_id,tool,args,state,result,created,updated) VALUES(3000,'rating_issues','{}','done',?,1,1)",(json.dumps(data),))
     rendered=render_owner_names(st.conn,101,3000,"Это [[P1]].",a.jackclub.archive())
     assert "Тестовый Игрок" in rendered

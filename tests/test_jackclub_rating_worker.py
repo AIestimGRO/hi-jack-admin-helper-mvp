@@ -1,6 +1,4 @@
-import json
 import sqlite3
-import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from ops_agent.jackclub.rating_worker import ensure_schema, enqueue, run_one, recover, pending
@@ -70,7 +68,8 @@ def test_interrupted_write_requires_explicit_retry():
 @patch.dict("os.environ",{"HJOPS_RATING_WORKER_ENABLED":"true"})
 def test_stale_snapshot_does_not_compute():
     db,desk,state,p=setup()
-    with db: enqueue(desk,1,p,123,"prepare",tables=2)
+    with db:
+        enqueue(desk,1,p,123,"prepare",tables=2)
     state["payload"]["revision"]=4
     assert run_one(desk,Mock())
     desk.compute_rating.assert_not_called()
