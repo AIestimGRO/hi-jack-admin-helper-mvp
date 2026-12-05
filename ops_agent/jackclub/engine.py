@@ -141,7 +141,7 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
         else:
             issue('after_period_excluded',order,f'{count} gaming rows dated {day} after interval; verify end boundary')
     by_card=defaultdict(list); names={}; recognized=0
-    approved_unlinked={i.subject for i in source_issues if i.code=='unlinked_participant' and not i.blocking}
+    approved_unlinked={i.subject for i in issues if i.code=='unlinked_participant' and not i.blocking}
     known={card(c) for c in registered_cards} if registered_cards is not None else set()
     observed_identities=defaultdict(set)
     unlinked_identities={}
@@ -185,7 +185,7 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
     for order,identity in unlinked_identities.items():
         if len(observed_identities[identity])!=1:
             issue('unlinked_multiple_orders',order,'Unlinked player appears in multiple orders; resolve the single session first')
-    if not approved_unlinked<=set(groups): issue('unlinked_source_changed','source','Approved unlinked order absent')
+    if not {'unlinked:'+o for o in approved_unlinked}<=set(by_card): issue('unlinked_source_changed','source','Approved unlinked game order absent or invalid')
     if not recognized: issue('empty_report','source','No gaming events in interval')
     if registered_cards is None: issue('unverified_roster','source','Mini App roster not verified')
     else:
