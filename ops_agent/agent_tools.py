@@ -81,7 +81,7 @@ TOOLS=(
  Tool("tournament_details","Точные правила, особенности и параметры турнира Mini App по ID","read",{"id":I()},"tournament_details"),
  Tool("rating_period","Топ рейтинга Mini App за период; явно выбери учётный месяц или фактическую дату","read",{"start":D,"end":D,"basis":E("actual_date","rating_month")},"rating_period"),
  Tool("rating_jobs","Локальные операции расчёта рейтинга, не статус публикации Mini App; без личных данных игроков","read",{},"rating_jobs"),
- Tool("rating_issues","Точные вопросы к исходным данным и причины блокировки сохранённого рейтинга по ID турнира; читает проверенный локальный архив, без полного телефона и без пересчёта","read",{"tournament_id":I()},"rating_issues"),
+ Tool("rating_issues","Точные вопросы к исходным данным сохранённого рейтинга, номера проблем, одинаковые player_ref для одного игрока, позиции и время. При продолжении отчёта используй report_message_id; имя запрашивай для отображения владельцу через [[P1]] (замени P1 на подтверждённый player_ref), оно раскрывается локально, не модели. Без пересчёта или записи","read",{"tournament_id":I(),"report_message_id":I(2**53-1,True)},"rating_issues"),
  Tool("schedule_preview","Подготовить параметры будущего турнира по проверенному аналогу. Не создаёт турнир. Опциональные изменения задаются только явно согласованными параметрами; время по умолчанию 19:10 в будни, 19:00 в выходные","read",{"day":D,"title":T(64),"clock":T(5,True),"max_participants":I(500,True),"max_waitlist":Field("nonnegative",500,optional=True),"buy_in":Field("nonnegative",10000000,optional=True),"registerable":Field("bool",optional=True),"location":T(128,True),"rating_month":Field("date",optional=True)},"schedule_preview"),
  Tool("tournament_create","Создать турнир в production по точному подготовленному preview_step этой же миссии. Только после подтверждения владельцем, отдельного разрешения API и живого диспетчера. Проверяет ID, параметры, синхронизацию с партнёром и квитанцию брокера","write",{"preview_step":I(2**53-1)},"tournament_create"),
  Tool("task_create","Создать поручение на сотрудника или смену. Подтверждение владельца обязательно; задача остаётся в штатном процессе согласования","write",{"assignee":T(40),"summary":T(350)},"task_create"),
@@ -292,9 +292,25 @@ class DomainTools:
         if data.get("basis")!=a["basis"]: raise ToolBlocked("API не подтвердил способ учёта рейтинга")
         return result({"source":"Mini App","basis":a["basis"],"items":[{k:r[k] for k in ("nickname","points","knockouts") if k in r} for r in data["items"][:40]],"top_limit":40,"historical_coverage":"not_verified"})
     def rating_issues(self,a,s):
-        from .owner_report_context import read_latest
-        try:return result(read_latest(self.db,self.domain().jackclub.archive(),a["tournament_id"]))
-        except (OSError,ValueError,TypeError,KeyError):raise ToolBlocked("Проверенный архив расчёта недоступен") from None
+        from .owner_report_context import read_latest,read_receipt
+        try:
+            # When a mission is anchored to a delivered report, the exact
+            # revision is authoritative even if the model omits the receipt.
+            anchor=a.get("report_message_id")
+            if s.get("mission_id"):
+                m=self.db.execute("SELECT actor,context FROM agent_missions WHERE id=?",(s["mission_id"],)).fetchone()
+                if m and m["actor"]==self.s.owner_user_id:
+                    refs={x["report_message_id"] for x in json.loads(m["context"])
+                          if isinstance(x,dict) and x.get("tournament_id")==a["tournament_id"] and type(x.get("report_message_id")) is int}
+                    if len(refs)>1:raise ValueError("ambiguous report revision")
+                    if refs:
+                        expected=next(iter(refs))
+                        if anchor is not None and anchor!=expected:raise ValueError("conflicting report revision")
+                        anchor=expected
+            archive=self.domain().jackclub.archive()
+            data=read_receipt(self.db,archive,self.s.owner_user_id,anchor,a["tournament_id"]) if anchor is not None else read_latest(self.db,archive,a["tournament_id"])
+            return result(data)
+        except (OSError,ValueError,TypeError,KeyError):raise ToolBlocked("Проверенный архив расчёта недоступен или версия не совпадает") from None
     def rating_jobs(self,a,s):
         rows=self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' ORDER BY id DESC LIMIT 30").fetchall()
         return result([{"job_id":r[0],"state":r[1],
