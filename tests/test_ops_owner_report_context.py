@@ -11,7 +11,12 @@ from ops_agent.jackclub.engine import Issue
 @pytest.fixture
 def env(tmp_path,monkeypatch):
     monkeypatch.setenv("HJOPS_OWNER_CONTROL_ENABLED","true")
-    s=Settings(owner_user_id=101,operations_chat_ids=frozenset({-1001}),database_path=tmp_path/"ops.sqlite",sending_enabled=True)
+    monkeypatch.setenv("HJOPS_JACKCLUB_ENABLED","true")
+    monkeypatch.setenv("HJOPS_JACKCLUB_EXPRESS_CHAT_ID","-1002")
+    monkeypatch.setenv("HJOPS_JACKCLUB_STAFF_CHAT_ID","-1001")
+    monkeypatch.setenv("HJOPS_JACKCLUB_ARTEM_ID","102")
+    monkeypatch.setenv("HJOPS_JACKCLUB_SCHEDULE_APPROVERS","101")
+    s=Settings(owner_user_id=101,operations_chat_ids=frozenset({-1001}),strategy_chat_ids=frozenset({-1002}),dialogue_chat_ids=frozenset({-1002}),database_path=tmp_path/"ops.sqlite",sending_enabled=True)
     st=Store(s.database_path)
     a=OperationsAgent(s,st)
     start=datetime(2026,12,4,16,tzinfo=timezone.utc)
