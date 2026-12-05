@@ -76,3 +76,67 @@ def test_local_name_and_receipt_matching():
     assert not dialogue.name_matches("Артём Петров","Дима вернулся в игру")
     assert not dialogue.name_matches("Дмитрий","Игрок вернулся в игру")
     assert dialogue.NEGATED.search("Дима не продолжил игру")
+
+def test_real_archive_to_shared_confirmation_and_worker_queue(tmp_path,monkeypatch):
+    from dataclasses import asdict
+    from datetime import datetime,timedelta,timezone
+    from decimal import Decimal
+    from ops_agent.jackclub.archive import Archive
+    from ops_agent.jackclub.desk import ClubDesk
+    from ops_agent.jackclub.engine import Event,Rules,calculate,digest
+    from ops_agent.jackclub.rating_worker import ensure_schema
+
+    start=datetime(2026,12,4,16,tzinfo=timezone.utc)
+    end=start+timedelta(hours=10)
+    card="9000000001"
+    def event(order,dish,minute,source_id):
+        return Event(order,dish,start+timedelta(minutes=minute),Decimal(1),card=card,
+                     name="Дмитрий Тестовый",source_id=source_id)
+    rows=[event("a","Энтри",1,"e1"),event("a","Финишгейм",30,"f1"),
+          event("b","Энтри",40,"e2"),event("b","Реэнтри",50,"r1"),
+          event("b","Финишгейм",60,"f2")]
+    result=calculate(rows,Rules("1","Synthetic","Synthetic","v2","test",2,123,"bounty"),
+                     start,end,[card])
+    archive=Archive(tmp_path/"private")
+    artifact,fh=archive.save(result,{},rows,[card])
+    p={"tid":1,"title":"Synthetic","revision":2,"artifact":artifact,"file_hash":fh,
+       "start":start.isoformat(),"end":end.isoformat(),"tables":2,
+       "source_events_hash":digest([asdict(e) for e in rows]),
+       "raw_events_hash":digest([asdict(e) for e in rows])}
+    d=ClubDesk.__new__(ClubDesk)
+    d.cfg=True
+    d.s=SimpleNamespace(owner_user_id=456,sending_enabled=True)
+    d.artem=123
+    d.reviewers={123,456}
+    d.staff=-100
+    d.db=sqlite3.connect(":memory:")
+    d.db.row_factory=sqlite3.Row
+    d.db.executescript("""
+        CREATE TABLE jc_jobs(id INTEGER PRIMARY KEY,kind TEXT,state TEXT,payload TEXT);
+        CREATE TABLE jc_documents(outgoing_id INTEGER,target INTEGER,artifact TEXT,file_hash TEXT);
+        CREATE TABLE jc_audit(job_id INTEGER,actor INTEGER,action TEXT);
+        CREATE TABLE outgoing(id INTEGER PRIMARY KEY,target_chat_id INTEGER,sent_message_id INTEGER,
+                              sent_at TEXT,event_key TEXT);
+    """)
+    ensure_schema(d.db)
+    d.db.execute("INSERT INTO jc_jobs VALUES(1,'rating','blocked',?)",(json.dumps(p),))
+    d.db.execute("INSERT INTO outgoing VALUES(1,456,90,datetime('now'),'jc:doc:1:2:456')")
+    d.db.execute("INSERT INTO jc_documents VALUES(1,456,?,?)",(artifact,fh))
+    d.archive=Mock(return_value=archive)
+    d.store=Mock()
+    d.store.record_update.return_value=True
+    d.queue=Mock()
+    monkeypatch.setenv("HJOPS_RATING_WORKER_ENABLED","true")
+    with d.db:
+        assert dialogue.handle(d,1,envelope(456),456,456,"Дима вылетел, а потом вернулся в игру")
+        assert d.get(1)[1]=="blocked"
+        assert d.db.execute("SELECT COUNT(*) FROM jc_rating_work").fetchone()[0]==0
+        d.db.execute("INSERT INTO outgoing VALUES(2,123,99,datetime('now'),'jc:session-proposal:1:123')")
+        assert dialogue.handle(d,2,envelope(123,99),123,123,"Да")
+        assert d.get(1)[1]=="calculating"
+        assert d.get(1)[2]["session_recalc"]["patch"]["actor"]==123
+        assert d.db.execute("SELECT COUNT(*) FROM jc_rating_work").fetchone()[0]==1
+        assert dialogue.handle(d,3,envelope(123,99),123,123,"Да")
+        assert d.db.execute("SELECT COUNT(*) FROM jc_rating_work").fetchone()[0]==1
+    assert archive.load(artifact)[0].fingerprint()==result.fingerprint()
+
