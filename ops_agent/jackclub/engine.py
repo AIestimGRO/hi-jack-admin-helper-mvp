@@ -51,9 +51,12 @@ class Rules:
     knockout_mode: str # bounty or ko, explicitly selected from approved description
     bounty_multiplier: int=1
     rating_multiplier: D=D('1')
+    bank_base: int|None=None
+    prize_places: int|None=None
     def __post_init__(self):
         if not all((self.tournament_id,self.title,self.description,self.version,self.evidence)): raise ValueError('approved rules required')
         if self.tables not in (2,3) or type(self.tables_confirmed_by) is not int or self.tables_confirmed_by<=0: raise ValueError('table class must be confirmed')
+        if (self.bank_base is None)!=(self.prize_places is None) or (self.bank_base is not None and (type(self.bank_base) is not int or self.bank_base not in (5000,10000) or type(self.prize_places) is not int or self.prize_places not in (10,15))): raise ValueError('explicit independent bank and prize grid required')
         if self.knockout_mode not in ('bounty','ko') or self.bounty_multiplier not in (1,2) or self.rating_multiplier not in (D(1),D('1.2')): raise ValueError('unsupported mechanic; clarify with owner')
 
 @dataclass(frozen=True)
@@ -99,9 +102,15 @@ class Result:
     bank: int
     players: tuple
     issues: tuple
-    def fingerprint(self): return digest(asdict(self))
+    def fingerprint(self):
+        value=asdict(self)
+        # Historical archive hashes must remain reproducible after upgrading.
+        if self.rules.bank_base is None:
+            value["rules"].pop("bank_base")
+            value["rules"].pop("prize_places")
+        return digest(value)
     @property
-    def ready(self): return bool(self.players) and not any(i.blocking for i in self.issues)
+    def ready(self): return any(card(p.card) for p in self.players) and not any(i.blocking for i in self.issues)
 
 
 def calculate(events, rules, start, end, registered_cards=None, *, source_issues=()):
@@ -132,6 +141,10 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
         else:
             issue('after_period_excluded',order,f'{count} gaming rows dated {day} after interval; verify end boundary')
     by_card=defaultdict(list); names={}; recognized=0
+    approved_unlinked={i.subject for i in source_issues if i.code=='unlinked_participant' and not i.blocking}
+    known={card(c) for c in registered_cards} if registered_cards is not None else set()
+    observed_identities=defaultdict(set)
+    unlinked_identities={}
     for order,rows in sorted(groups.items()):
         game=[e for e in rows if classify(e.dish)[0]]
         if not game:
@@ -145,8 +158,18 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
         if None in explicit or len(explicit)>1 or len(comments)>1 or (explicit and comments and explicit!=comments):
             issue('identity_conflict',order,'Conflicting or invalid card / comment'); continue
         identity=next(iter(explicit or comments),None)
-        if identity is None: issue('missing_card',order,'No valid card or phone in order comments'); continue
-        if not explicit:
+        if identity:
+            observed_identities[identity].add(order)
+        if order in approved_unlinked:
+            if identity in known:
+                issue('unlinked_now_registered',order,'Player is now registered; recalculate with verified identity'); continue
+            if identity:
+                unlinked_identities[order]=identity
+            identity='unlinked:'+order
+            name='Игрок без профиля'
+        elif identity is None:
+            issue('missing_card',order,'No valid card or phone in order comments'); continue
+        elif not explicit:
             extracted=[PHONE.sub('',e.comment or '').strip(' ,;:-') for e in rows if PHONE.search(e.comment or '')]
             name=next((x for x in extracted if re.search(r'[A-Za-zА-Яа-яЁё]',x)), '')
             issue('restored_card',identity,'Card restored from order '+order,False)
@@ -159,12 +182,15 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
             except ArithmeticError: issue('invalid_quantity',identity,'Invalid quantity'); continue
             if not q.is_finite() or q<=0 or q>100000 or q!=q.to_integral_value(): issue('invalid_quantity',identity,'Non-positive or non-integer quantity'); continue
             by_card[identity].append((kind,q*factor,e.time))
+    for order,identity in unlinked_identities.items():
+        if len(observed_identities[identity])!=1:
+            issue('unlinked_multiple_orders',order,'Unlinked player appears in multiple orders; resolve the single session first')
+    if not approved_unlinked<=set(groups): issue('unlinked_source_changed','source','Approved unlinked order absent')
     if not recognized: issue('empty_report','source','No gaming events in interval')
     if registered_cards is None: issue('unverified_roster','source','Mini App roster not verified')
     else:
-        known={card(c) for c in registered_cards}
         for c in sorted(by_card):
-            if c not in known: issue('unknown_player',c,'Player absent in Mini App')
+            if not c.startswith('unlinked:') and c not in known: issue('unknown_player',c,'Player absent in Mini App')
     finish={}; quantities={}; bounties={}; kos={}
     for c,rows in by_card.items():
         counts=defaultdict(lambda:D(0))
@@ -183,12 +209,14 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
     ranking=sorted(finish,key=lambda c:(finish[c],c),reverse=True)
     if not ranking: issue('no_finish','tournament','No ranked players')
     # Match the VBA bank basis (players with Finishgame); excluded cases block release.
-    bank=(5000 if rules.tables==2 else 10000)+100*int(sum(sum(quantities[c]) for c in ranking))
-    players=[]; grid=GRID[rules.tables]
+    base=rules.bank_base if rules.bank_base is not None else (5000 if rules.tables==2 else 10000)
+    prize_places=rules.prize_places if rules.prize_places is not None else (10 if rules.tables==2 else 15)
+    bank=base+100*int(sum(sum(quantities[c]) for c in ranking))
+    players=[]; grid=GRID[2 if prize_places==10 else 3]
     for ix,c in enumerate(ranking+sorted(set(by_card)-set(ranking))):
         place=ix+1 if c in finish else None
         share=grid[place-1] if place and place<=len(grid) else D(0)
-        pp=D(50) if rules.tables==3 and place==15 else D(bank)*share/100
+        pp=D(50) if prize_places==15 and place==15 else D(bank)*share/100
         bounty=sum(q*v for q,v in zip(bounties[c],VALUES))*rules.bounty_multiplier
         total=(pp+bounty)*rules.rating_multiplier
         kills=kos[c] if rules.knockout_mode=='ko' else sum(bounties[c][:3])
@@ -198,7 +226,9 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
 
 def import_rows(result):
     if not result.ready: raise ValueError('unresolved blocking issues')
-    return tuple({'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card} for p in result.players)
+    explicit=result.rules.prize_places is not None or any(not card(p.card) for p in result.players)
+    return tuple({'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card,**({'Место':p.place} if explicit else {})}
+                 for p in result.players if card(p.card))
 
 @dataclass(frozen=True)
 class Approval:
