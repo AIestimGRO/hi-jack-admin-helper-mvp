@@ -808,8 +808,10 @@ class StaffDesk:
             self.queue(f"review:{row['id']}:{update}:{target}",target,card,markup if target in managers(self.s) else None,raw=True)
         if not compact(): self.queue(f"prompt:ack:{update}",chat,"Запрос сохранён в карточке задачи.")
 
-    def newtask(self,actor,update,text):
+    def newtask(self,actor,update,text,*,approved_by_owner=False):
         # A manager explicitly specifies a person or the shift, not a model guess.
+        if approved_by_owner and actor!=self.s.owner_user_id:
+            raise ValueError('owner approval required')
         role,sep,summary=text.partition("|")
         summary=clean(summary,350)
         if not sep or len(summary)<3 or (not self.resolve(role) and role.strip().casefold()!="смена"):
@@ -823,8 +825,11 @@ class StaffDesk:
         self.manager.capture(n,finding,summary)
         if compact() and not user: self.assign_shift(n,actor,"auto")
         else: self.assign(n,user,actor,bool(user))
+        if approved_by_owner:
+            self.store.review(n,"pending","approved",actor)
         card,markup=self.card(self.task(n),True)
         self.queue(f"personal:new:{update}",actor,card,markup,raw=True)
+        if approved_by_owner:self.refresh()
         return None
 
     def train(self,update,text):
