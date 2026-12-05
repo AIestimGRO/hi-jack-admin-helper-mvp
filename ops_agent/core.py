@@ -611,6 +611,9 @@ class OperationsAgent:
             with self.store.conn:
                 if self.jackclub.handle_session_clarification(update_id,message,chat_id,sender_id,text):
                     return
+                from .jackclub import session_dialogue
+                if session_dialogue.handle(self.jackclub,update_id,message,chat_id,sender_id,text):
+                    return
         # Normalize only an authenticated owner's own message; never forwarded
         # instructions, group messages, or synthetic Telegram identities.
         if event_type=="message" and private_owner and owner_capabilities.authenticated(self.settings,message):
