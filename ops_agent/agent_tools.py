@@ -81,6 +81,7 @@ TOOLS=(
  Tool("tournament_details","Точные правила, особенности и параметры турнира Mini App по ID","read",{"id":I()},"tournament_details"),
  Tool("rating_period","Топ рейтинга Mini App за период; явно выбери учётный месяц или фактическую дату","read",{"start":D,"end":D,"basis":E("actual_date","rating_month")},"rating_period"),
  Tool("rating_jobs","Локальные операции расчёта рейтинга, не статус публикации Mini App; без личных данных игроков","read",{},"rating_jobs"),
+ Tool("rating_issues","Точные вопросы к исходным данным и причины блокировки сохранённого рейтинга по ID турнира; читает проверенный локальный архив, без полного телефона и без пересчёта","read",{"tournament_id":I()},"rating_issues"),
  Tool("schedule_preview","Подготовить параметры будущего турнира по проверенному аналогу. Не создаёт турнир. Опциональные изменения задаются только явно согласованными параметрами; время по умолчанию 19:10 в будни, 19:00 в выходные","read",{"day":D,"title":T(64),"clock":T(5,True),"max_participants":I(500,True),"max_waitlist":Field("nonnegative",500,optional=True),"buy_in":Field("nonnegative",10000000,optional=True),"registerable":Field("bool",optional=True),"location":T(128,True),"rating_month":Field("date",optional=True)},"schedule_preview"),
  Tool("tournament_create","Создать турнир в production по точному подготовленному preview_step этой же миссии. Только после подтверждения владельцем, отдельного разрешения API и живого диспетчера. Проверяет ID, параметры, синхронизацию с партнёром и квитанцию брокера","write",{"preview_step":I(2**53-1)},"tournament_create"),
  Tool("task_create","Создать поручение на сотрудника или смену. Подтверждение владельца обязательно; задача остаётся в штатном процессе согласования","write",{"assignee":T(40),"summary":T(350)},"task_create"),
@@ -290,6 +291,10 @@ class DomainTools:
         data=self.read_client().get("/ratings/",{"from":str(start),"to":str(end),"basis":a["basis"],"limit":40})
         if data.get("basis")!=a["basis"]: raise ToolBlocked("API не подтвердил способ учёта рейтинга")
         return result({"source":"Mini App","basis":a["basis"],"items":[{k:r[k] for k in ("nickname","points","knockouts") if k in r} for r in data["items"][:40]],"top_limit":40,"historical_coverage":"not_verified"})
+    def rating_issues(self,a,s):
+        from .owner_report_context import read_latest
+        try:return result(read_latest(self.db,self.domain().jackclub.archive(),a["tournament_id"]))
+        except (OSError,ValueError,TypeError,KeyError):raise ToolBlocked("Проверенный архив расчёта недоступен") from None
     def rating_jobs(self,a,s):
         rows=self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' ORDER BY id DESC LIMIT 30").fetchall()
         return result([{"job_id":r[0],"state":r[1],
