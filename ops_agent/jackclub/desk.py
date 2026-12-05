@@ -348,6 +348,15 @@ class ClubDesk:
             except Exception as exc:
                 from .client import ApiError
                 p["preview_error"]=str(exc) if isinstance(exc,ApiError) and re.fullmatch(r"HTTP [1-5][0-9]{2}|circuit open",str(exc)) else type(exc).__name__
+                if live and p["preview_error"]=="HTTP 403":
+                    try:
+                        cfg=read.get(f"/tournaments/{p['tid']}/rating/configuration/")
+                        if cfg.get("tournament_id")==p["tid"]:
+                            keys=("write_enabled","production_database","tournament_allowed","separate_writer_configured","owner_only_supported","explicit_places_supported")
+                            failed=[key for key in keys if cfg.get(key) is not True]
+                            p["preview_error"]+="; "+(", ".join(failed) if failed else "проверь соответствие отдельного токена записи")
+                    except Exception:
+                        p["preview_error"]+="; диагностический API ещё недоступен"
                 log.warning("JACK CLUB rating preview rejected: %s",p["preview_error"])
         p["top3"]=[]
         if result.ready:
@@ -417,7 +426,7 @@ class ClubDesk:
         if raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
             if p.get("write_wire"): raise ValueError("Source changed after possible write; verify receipt")
             self.reviews().invalidate(p["tid"],actor)
-            self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.staff,"iiko или список игроков изменился после согласования. Нужен новый расчёт и решение владельца.",[("Пересчитать",f"jc:refresh:{i}")]);return
+            self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.s.owner_user_id,"iiko или список игроков изменился после согласования. Нужен новый расчёт и решение владельца.",[("Пересчитать",f"jc:refresh:{i}")]);return
         if not writer:
             self.save(i,"approved_read_only",p,actor);self.queue(f"rating-readonly:{i}:{p['revision']}",self.s.owner_user_id,"Рейтинг согласован. Запись отключена. Рабочий Mini App не изменён.");return
         if not p.get("preview") or (live and p.get("preview_mode")!="live"):
@@ -555,7 +564,7 @@ class ClubDesk:
                  "recheck_failed":"Проверка правил не завершилась. Владелец может повторить /jc_recheck.",
                  "calculating":"Расчёт в отдельном рабочем процессе. После завершения отправлю Excel.",
                  "tables":"Ожидаю выбора базы банка и призовых мест владельцем. Если карточка удалена — /jc_repost "+str(p["tid"]),
-                "artem":"Excel подготовлен, ожидаю предварительного согласования.",
+                "artem":"Старый расчёт готов. Владелец может утвердить без сотрудника через /jc_excel "+str(p["tid"])+".",
                 "owner":"Ожидаю решения владельца.",
                 "blocked":"Расчёт подготовлен, есть вопросы к исходным данным. Проверь Excel в личном чате.",
                 "rejected":"Расчёт требует исправлений.",
@@ -643,7 +652,7 @@ class ClubDesk:
                     else:
                         p=self.load_recheck(p)
                         self.finish_recheck(i,p,sender)
-                        out=f"#{tid}: старые согласования отменены. Артём получит новый Excel после подтверждения столов."
+                        out=f"#{tid}: старые согласования отменены. Владелец получит новый Excel после выбора правил."
                 elif cmd in ("/jc_rules","/jc_adjust"):
                     if cmd=="/jc_rules":
                         i,mode,bm,rm,reason=query.split(maxsplit=4)
@@ -663,7 +672,7 @@ class ClubDesk:
                         from .engine import Event
                         es=[]
                         for row in saved["events"]:
-                            e=dict(row);e["time"]=datetime.fromisoformat(e["time"]);e["quantity"]=Decimal(e["quantity"]);es.append(Event(**e))
+                            e=dict(row);e["time"]=e["time"] if isinstance(e["time"],datetime) else datetime.fromisoformat(e["time"]);e["quantity"]=Decimal(e["quantity"]);es.append(Event(**e))
                         apply_corrections(es,[patch],datetime.fromisoformat(p["start"]),datetime.fromisoformat(p["end"]))
                         p.setdefault("corrections",[]).append(patch)
                     self.reviews().invalidate(p["tid"],sender)
@@ -677,7 +686,7 @@ class ClubDesk:
                     if not row: raise ValueError("No waiting table confirmation")
                     i,p=row[0],json.loads(row[1]);p["revision"]+=1
                     self.save(i,"tables",p,sender);self.ask_tables(i,p)
-                    out=f"Карточка турнира #{tid} повторно отправлена в STAFF. Старые кнопки недействительны."
+                    out=f"Карточка турнира #{tid} повторно отправлена владельцу. Старые кнопки недействительны."
                 elif cmd=="/jc_jobs":
                     items=self.db.execute("SELECT id,kind,state FROM jc_jobs ORDER BY id DESC LIMIT 20").fetchall()
                     out="\n".join(f"#{x[0]} {x[1]} — {x[2]}" for x in items) or "Нет задач JACK CLUB."
