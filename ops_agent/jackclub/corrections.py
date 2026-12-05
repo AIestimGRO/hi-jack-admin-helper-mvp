@@ -133,3 +133,45 @@ def apply_corrections(events,corrections,start,end):
             events[i]=replace(events[i],**f)
         issues.append(Issue("manual_correction",target,f"Подтверждённое исправление владельца {actor}: {reason}",False))
     return events,issues
+
+def propose_report_session(archive,payload,revision,artifact,issue_numbers,actor,reason):
+    """Prepare a correction only from the current immutable report and exact issue pair.
+
+    Caller must authenticate the human and resolve the report receipt first.
+    No state changes, external calls or publication are performed here.
+    """
+    if type(revision) is not int or payload.get("revision")!=revision or payload.get("artifact")!=artifact:
+        raise ValueError("stale report revision")
+    if not artifact or not payload.get("file_hash") or archive.file_hash(artifact)!=payload["file_hash"]:
+        raise ValueError("report file changed")
+    result,snapshot=archive.load(artifact)
+    if result.fingerprint()!=artifact or str(result.rules.tournament_id)!=str(payload.get("tid")):
+        raise ValueError("report identity changed")
+    if (result.start!=stamp(datetime.fromisoformat(payload["start"])) or
+            result.end!=stamp(datetime.fromisoformat(payload["end"]))):
+        raise ValueError("report interval changed")
+    if snapshot.get("corrections",[])!=payload.get("corrections",[]):
+        raise ValueError("report corrections changed")
+    if (not isinstance(issue_numbers,(tuple,list)) or len(issue_numbers)!=2 or
+            any(type(n) is not int or not 1<=n<=len(result.issues) for n in issue_numbers) or
+            len(set(issue_numbers))!=2):
+        raise ValueError("exact issue pair required")
+    issues=[result.issues[n-1] for n in issue_numbers]
+    if (any(not i.blocking for i in issues) or
+            {i.code for i in issues}!={"entry_count","finish_count"} or
+            len({i.subject for i in issues})!=1):
+        raise ValueError("issues do not describe one resumed session")
+    identity=issues[0].subject
+    if identity not in {p.card for p in result.players}:
+        raise ValueError("unverified report player")
+    from .engine import Event,digest
+    events=[]
+    for row in snapshot["events"]:
+        e=dict(row)
+        e["time"]=e["time"] if isinstance(e["time"],datetime) else datetime.fromisoformat(e["time"])
+        e["quantity"]=Decimal(str(e["quantity"]))
+        events.append(Event(**e))
+    from dataclasses import asdict
+    if digest([asdict(e) for e in events])!=payload.get("source_events_hash"):
+        raise ValueError("report events changed")
+    return propose_resumed_session(events,identity,result.start,result.end,actor,reason)

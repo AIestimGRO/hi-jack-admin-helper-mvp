@@ -86,3 +86,54 @@ def test_proposal_does_not_guess_ambiguous_evidence(change):
         identity="9000000002"
     with pytest.raises(ValueError):
         propose_resumed_session(rows,identity,START,END,123,"Подтверждено возобновление игры")
+
+@pytest.fixture
+def archived_session(tmp_path):
+    from dataclasses import asdict
+    from ops_agent.jackclub.archive import Archive
+    from ops_agent.jackclub.engine import digest
+    rows=sample()
+    result=calculate(rows,Rules("1","Synthetic","Synthetic","v2","test",2,123,"bounty"),START,END,[CARD])
+    archive=Archive(tmp_path/"private")
+    artifact,fh=archive.save(result,{},rows,[CARD])
+    p={"tid":1,"revision":2,"artifact":artifact,"file_hash":fh,"start":START.isoformat(),"end":END.isoformat(),
+       "source_events_hash":digest([asdict(e) for e in rows])}
+    pair=[n for n,i in enumerate(result.issues,1) if i.code in ("entry_count","finish_count")]
+    return archive,p,pair,result
+
+
+def test_report_bound_proposal_keeps_unknown_issue_open(archived_session):
+    from ops_agent.jackclub.corrections import propose_report_session
+    archive,p,pair,result=archived_session
+    original=copy.deepcopy(p)
+    proposal=propose_report_session(archive,p,2,p["artifact"],pair,123,"Подтверждено возобновление игры")
+    assert proposal==patch()
+    assert p==original
+    assert archive.load(p["artifact"])[0].fingerprint()==result.fingerprint()
+
+
+@pytest.mark.parametrize("change",["revision","artifact","file_hash","source_events_hash","other_issue","same_issue","actor","corrections"])
+def test_report_bound_proposal_rejects_invalid_context(archived_session,change):
+    from ops_agent.jackclub.corrections import propose_report_session
+    archive,p,pair,result=archived_session
+    revision=2
+    artifact=p["artifact"]
+    actor=123
+    if change=="revision":
+        revision=1
+    elif change=="artifact":
+        artifact="0"*64
+    elif change=="file_hash":
+        p["file_hash"]="0"*64
+    elif change=="source_events_hash":
+        p["source_events_hash"]="0"*64
+    elif change=="other_issue":
+        pair=[pair[0],next(n for n,i in enumerate(result.issues,1) if i.code=="missing_card")]
+    elif change=="same_issue":
+        pair=[pair[0],pair[0]]
+    elif change=="actor":
+        actor=0
+    else:
+        p["corrections"]=[patch()]
+    with pytest.raises(ValueError):
+        propose_report_session(archive,p,revision,artifact,pair,actor,"Подтверждено возобновление игры")
