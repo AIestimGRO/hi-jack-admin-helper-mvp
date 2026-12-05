@@ -48,7 +48,7 @@ jobs:
         run: pip-audit -r requirements.txt -r requirements-dev.txt
 
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
