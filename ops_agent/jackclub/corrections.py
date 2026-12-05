@@ -50,7 +50,17 @@ def _resolve_session(events,target,fields,start,end):
     if stamp(selected.time)>=stamp(kept.time):
         raise ValueError("primary entry after finish")
     drop=expected-{fields["keep_primary"],fields["keep_finish"]}
-    return [e for e in events if e.source_id not in drop]
+    retained=[e for e in events if e.source_id not in drop]
+    # Do not remove the only identity evidence for any remaining gaming order.
+    for order in {e.order for e in eligible}:
+        rows=[e for e in retained if e.order==order and start<=stamp(e.time)<end]
+        if any(classify(e.dish)[0] for e in rows):
+            explicit={card(e.card) for e in rows if str(e.card or "").strip()}
+            comments={card(m.group()) for e in rows for m in PHONE.finditer(e.comment or "")}
+            comments.discard(None)
+            if (explicit or comments)!={identity} or (explicit and comments and explicit!=comments):
+                raise ValueError("correction would remove identity evidence")
+    return retained
 
 def apply_corrections(events,corrections,start,end):
     events=list(events);issues=[]
