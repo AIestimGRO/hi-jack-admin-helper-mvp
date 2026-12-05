@@ -15,9 +15,10 @@ from .jackclub.engine import card, classify, PHONE, MSK
 
 DOC=re.compile(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(?::(?:pre|watch))?(?::r[1-9]\d*)?")
 ANSWER=re.compile(r"owner-rating-issues:([1-9]\d*):[1-9]\d*")
-QUERY=re.compile(r"(?:какие|какой|каких|что за|что именно|что не так|почему|объясни|уточни|перечисли|покажи).{0,180}(?:вопрос|ошиб|причин|проблем|блокир|импорт)|(?:вопрос\w*|ошиб\w*).{0,100}(?:какие|какой|конкретно|уточни|перечисли)",re.I|re.S)
+# Fast paths must match the entire request, not a keyword inside a compound question.
+QUERY=re.compile(r"(?:(?:а\s+)?(?:какие(?:\s+(?:именно|конкретно))?|что за)\s+(?:вопросы|ошибки|проблемы)(?:\s+(?:к\s+исходным\s+данным|в\s+(?:этом\s+)?отч[её]те|по\s+(?:этому\s+)?отч[её]ту))?|(?:перечисли|покажи)\s+(?:все\s+)?(?:вопросы|ошибки|причины\s+блокировки)|почему\s+импорт\s+заблокирован)[.!? ]*",re.I)
 MUTATION=re.compile(r"\b(?:исправь|исправляй|пересчитай|пересчитать|загрузи|импортируй|запиши|опубликуй|отправь|подтверждаю|утверди|удали|отмени|создай|запусти)\b",re.I)
-REFER=re.compile(r"^(?:а\s+)?(?:какие именно|какой именно|какие конкретно|что за|что именно|что это|почему|об этом|в этом отч[её]те|я про|уточни|объясни|мне тегнуть|мне ответить)\b",re.I)
+REFER=re.compile(r"^(?:(?:а|и)\s+(?:что|как|кто|какие|какой|сколько|где|почему|второй|третий|первый|они|это|он|она|можно|нужно)\b|(?:какие именно|какой именно|какие конкретно|что за|что именно|что это|почему|об этом|в этом отч[её]те|я про|уточни|объясни|мне тегнуть|мне ответить|как его зовут|как её зовут|что дальше|а дальше|второй|третий|первый)\b)",re.I)
 DEICTIC=re.compile(r"^(?:вот\s+)?(?:об этом|про это|про этот отч[её]т|вот этот)[.!? ]*$",re.I)
 LABELS={
     "missing_card":"нет корректной карты или телефона в комментарии заказа",
@@ -56,12 +57,16 @@ def caption_summary(result):
     if len(counts)>5:parts.append("другие — в Excel")
     return "Причины: "+"; ".join(parts)+"."
 
+def event_time(value):
+    # Archive.load normalizes Event timestamps in place.
+    return value if isinstance(value,datetime) else datetime.fromisoformat(value)
+
 def player_events(result,snapshot,identity,kinds):
     """Match the original engine's order identity and valid gaming rows."""
     groups=defaultdict(list);seen=set()
     for e in snapshot.get("events",[]):
         try:
-            t=datetime.fromisoformat(e["time"])
+            t=event_time(e["time"])
             if not result.start<=t<result.end:continue
             sid=e.get("source_id")
             if sid and sid in seen:continue
@@ -87,7 +92,8 @@ def player_events(result,snapshot,identity,kinds):
 
 def details(result,snapshot):
     rows=[]
-    for i in result.issues:
+    refs={p.card:f"P{n}" for n,p in enumerate(result.players,1)}
+    for number,i in enumerate(result.issues,1):
         player=next((p for p in result.players if p.card==i.subject),None)
         subject="карта …"+i.subject[-4:] if card(i.subject) else clean(i.subject,100)
         label=LABELS.get(i.code,clean(i.detail))
@@ -104,7 +110,7 @@ def details(result,snapshot):
             for e in snapshot.get("events",[]):
                 if e.get("order")!=i.subject or not classify(e.get("dish",""))[0]:continue
                 try:
-                    t=datetime.fromisoformat(e["time"])
+                    t=event_time(e["time"])
                     if result.start<=t<result.end:
                         events.append((t,clean(e["dish"],60),clean(e["quantity"],20)))
                 except (KeyError,ValueError,TypeError):continue
@@ -116,7 +122,8 @@ def details(result,snapshot):
             if evidence:
                 label+=". Записи: "+"; ".join(f"{dish} ×{q} в {t.astimezone(MSK):%d.%m %H:%M}, заказ {order}" for t,dish,q,order in evidence[:4])
                 if len(evidence)>4:label+="; остальные — в Excel"
-        rows.append({"code":i.code,"subject":subject,"detail":label,"blocking":i.blocking})
+        rows.append({"number":number,"code":i.code,"subject":subject,"detail":label,"blocking":i.blocking,
+                     "player_ref":refs.get(i.subject) if player else None})
     return rows
 
 def archived(archive,artifact,file_hash,tid):
@@ -186,13 +193,16 @@ def handle(agent,update,message,text):
     text=text.strip()
     explicit=re.fullmatch(r"/jc_issues(?:@\w+)?\s+([1-9]\d{0,8})",text,re.I)
     if not explicit and (text.startswith("/") or MUTATION.search(text)):return False
-    is_query=bool(QUERY.search(text))
+    is_query=bool(QUERY.fullmatch(text))
     is_reply=message.get("reply_to_message") is not None
     if not explicit and not is_query and not (is_reply and DEICTIC.fullmatch(text)):return False
     owner=agent.settings.owner_user_id;db=agent.store.conn
     anchor=receipt(db,owner,message,implicit=is_query)
     resolved=report_doc(db,owner,anchor)
     if not explicit and not resolved:return False
+    # A deictic reply to an already expanded answer is a dialogue turn,
+    # not permission to repeat the report.
+    if not explicit and anchor and ANSWER.fullmatch(anchor["event_key"]) and not is_query:return False
     with db:
         if not agent.store.record_update(update):return True
         key=f"owner-rating-issues:0:{update}"
@@ -214,6 +224,19 @@ def handle(agent,update,message,text):
         agent.store.queue(key,owner,response)
     return True
 
+def read_receipt(db,archive,owner,message_id,tid):
+    anchor=receipt(db,owner,{"reply_to_message":{"message_id":message_id}})
+    resolved=report_doc(db,owner,anchor)
+    if not resolved:raise ValueError("unverified report receipt")
+    row,j,p,doc,revision=resolved
+    if p["tid"]!=tid:raise ValueError("receipt tournament mismatch")
+    result,issues=archived(archive,doc["artifact"],doc["file_hash"],tid)
+    return {"tournament_id":tid,"title":clean(result.rules.title,100),"revision":revision,
+            "historical":p["revision"]!=revision or j["state"]=="superseded",
+            "players":len(result.players),"bank":result.bank,"issues":issues,
+            "report_message_id":row["sent_message_id"],
+            "source":"verified archived report; not current Mini App publication"}
+
 def mission_context(db,owner,message,text):
     """Provide real delivered context, not a quoted Telegram payload or authority."""
     row=receipt(db,owner,message,implicit=bool(REFER.match(text.strip())))
@@ -224,5 +247,6 @@ def mission_context(db,owner,message,text):
     report=report_doc(db,owner,row)
     if report:
         data.update(tournament_id=report[2]["tid"],report_revision=report[4],
-                    note=data["note"]+" Для вопросов рейтинга используй rating_issues с ID турнира; это не чтение Excel из Telegram.")
+                    report_message_id=report[0]["sent_message_id"],
+                    note=data["note"]+" Для вопросов рейтинга используй rating_issues с ID турнира и report_message_id. Отвечай именно на уточнение, не повторяй весь отчёт. player_ref обозначает одного и того же игрока в пределах этой версии. Не утверждай, какую строку удалять, если это не подтверждено.")
     return [data]
