@@ -22,7 +22,7 @@ class MiniAppClient:
         service="miniapp_olap" if path.endswith("/olap/") else "miniapp_read"
         return guarded(service,lambda:self._get(path,params),blocked=lambda:ApiError("circuit open"))
     def _get(self,path,params=None):
-        if not re.fullmatch(r'/(?:capabilities|users(?:/[1-9]\d*(?:/history)?)?|tournaments(?:/[1-9]\d*(?:/participants|/olap)?)?|reward-templates|ratings)/',path): raise ValueError('endpoint not allowlisted')
+        if not re.fullmatch(r'/(?:capabilities|users(?:/[1-9]\d*(?:/history)?)?|tournaments(?:/[1-9]\d*(?:/participants|/olap|/rating/configuration)?)?|reward-templates|ratings)/',path): raise ValueError('endpoint not allowlisted')
         url=self.base+path+('?' + urlencode(params) if params else '')
         try:
             with self.opener.open(Request(url,headers={'Authorization':'Bearer '+self.token,'Accept':'application/json'}),timeout=15) as response:
