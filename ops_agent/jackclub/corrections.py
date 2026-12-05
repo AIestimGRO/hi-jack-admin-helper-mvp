@@ -5,17 +5,8 @@ from decimal import Decimal
 from collections import defaultdict
 from .engine import Issue,card,stamp,classify,PHONE,FINISH,ENTRY
 
-def _resolve_session(events,target,fields,start,end):
-    """Apply a reviewed selection of exact source rows; do not infer duplicates."""
-    identity=card(target)
-    if not identity or set(fields)!={"primary_ids","finish_ids","keep_primary","keep_finish"}:
-        raise ValueError("invalid session evidence")
-    for key,keep in (("primary_ids","keep_primary"),("finish_ids","keep_finish")):
-        ids=fields[key]
-        if not isinstance(ids,list) or not 1<=len(ids)<=100 or any(not isinstance(x,str) or not x for x in ids) or len(set(ids))!=len(ids) or fields[keep] not in ids:
-            raise ValueError("exact source rows required")
-    if set(fields["primary_ids"]) & set(fields["finish_ids"]):
-        raise ValueError("overlapping session rows")
+def _session_events(events,identity,start,end):
+    """Resolve orders locally from consistent, verified identity evidence."""
     groups=defaultdict(list)
     for e in events:
         if start<=stamp(e.time)<end and e.order:
@@ -29,6 +20,50 @@ def _resolve_session(events,target,fields,start,end):
             continue
         if (explicit or comments)=={identity}:
             eligible.extend(rows)
+    return eligible
+
+
+def propose_resumed_session(events,target,start,end,actor,reason):
+    """Build a source-bound proposal; no mutation or external write occurs.
+
+    Keep the uniquely earliest primary entry and uniquely latest finish.
+    A mixed Entry/Free Entry case needs an explicit separate decision.
+    """
+    events=list(events)
+    identity=card(target)
+    if not identity:
+        raise ValueError("verified player identity required")
+    eligible=_session_events(events,identity,start,end)
+    primary=sorted((e for e in eligible if classify(e.dish)[0] in ("энтри","фриэнтри")),key=lambda e:stamp(e.time))
+    finish=sorted((e for e in eligible if classify(e.dish)[0]==FINISH),key=lambda e:stamp(e.time))
+    if not primary or len(finish)<2:
+        raise ValueError("session evidence incomplete")
+    if len({classify(e.dish)[0] for e in primary})!=1:
+        raise ValueError("mixed primary entry types require review")
+    if len(primary)>1 and stamp(primary[0].time)==stamp(primary[1].time):
+        raise ValueError("earliest entry ambiguous")
+    if stamp(primary[0].time)>=stamp(finish[0].time):
+        raise ValueError("primary entry must precede initial finish")
+    patch={"kind":"resumed_session","target":identity,"actor":actor,"reason":reason,
+           "fields":{"primary_ids":[e.source_id for e in primary],
+                     "finish_ids":[e.source_id for e in finish],
+                     "keep_primary":primary[0].source_id,"keep_finish":finish[-1].source_id}}
+    apply_corrections(events,[patch],start,end)
+    return patch
+
+
+def _resolve_session(events,target,fields,start,end):
+    """Apply a reviewed selection of exact source rows; do not infer duplicates."""
+    identity=card(target)
+    if not identity or set(fields)!={"primary_ids","finish_ids","keep_primary","keep_finish"}:
+        raise ValueError("invalid session evidence")
+    for key,keep in (("primary_ids","keep_primary"),("finish_ids","keep_finish")):
+        ids=fields[key]
+        if not isinstance(ids,list) or not 1<=len(ids)<=100 or any(not isinstance(x,str) or not x for x in ids) or len(set(ids))!=len(ids) or fields[keep] not in ids:
+            raise ValueError("exact source rows required")
+    if set(fields["primary_ids"]) & set(fields["finish_ids"]):
+        raise ValueError("overlapping session rows")
+    eligible=_session_events(events,identity,start,end)
     primary=[e for e in eligible if classify(e.dish)[0] in ("энтри","фриэнтри")]
     finish=[e for e in eligible if classify(e.dish)[0]==FINISH]
     if len({e.order for e in primary+finish})<2 or len(finish)<2:
