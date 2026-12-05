@@ -140,3 +140,48 @@ def test_real_archive_to_shared_confirmation_and_worker_queue(tmp_path,monkeypat
         assert d.db.execute("SELECT COUNT(*) FROM jc_rating_work").fetchone()[0]==1
     assert archive.load(artifact)[0].fingerprint()==result.fingerprint()
 
+def test_semantic_classifier_gets_only_masked_statement():
+    from ops_agent.ai import OpenAIAnalyzer
+    analyzer=OpenAIAnalyzer.__new__(OpenAIAnalyzer)
+    analyzer.model="test-model"
+    analyzer.client=Mock()
+    create=analyzer.client.with_options.return_value.responses.create
+    create.return_value.output_text='{"meaning":"resumed_session"}'
+    text="Дмитрий Иванов, телефон 89991234567: ему закрыли счет, потом он снова сел за стол."
+    assert dialogue.semantic_resume(analyzer,text)
+    args=create.call_args.kwargs
+    assert args["store"] is False
+    assert "дмитрий" not in args["input"] and "иванов" not in args["input"]
+    assert "89991234567" not in args["input"] and "телефон" not in args["input"]
+    assert "закрыли счет" in args["input"] and "снова сел за стол" in args["input"]
+    create.return_value.output_text='{"meaning":"other"}'
+    assert not dialogue.semantic_resume(analyzer,text)
+    create.return_value.output_text='{"meaning":"resumed_session","extra":"approve"}'
+    assert not dialogue.semantic_resume(analyzer,text)
+    create.side_effect=RuntimeError("provider unavailable")
+    assert not dialogue.semantic_resume(analyzer,text)
+
+@pytest.mark.parametrize("mode",["resumed","uncertain","ambiguous","unauthorized","no_report"])
+def test_semantic_fallback_only_creates_verified_proposal(desk,monkeypatch,mode):
+    p={"tid":10,"title":"Test","revision":2,"artifact":"archive","file_hash":"hash"}
+    monkeypatch.setattr(dialogue,"candidate_reports",lambda *a:([] if mode=="no_report" else [object()],False))
+    options=[(7,p,[1,2],"Дмитрий")]
+    if mode=="ambiguous":
+        options.append((7,p,[3,4],"Другой игрок"))
+    monkeypatch.setattr(dialogue,"eligible",lambda *a:options)
+    classifier=Mock(return_value=mode=="resumed")
+    monkeypatch.setattr(dialogue,"semantic_resume",classifier)
+    actor=789 if mode=="unauthorized" else 456
+    text="Дима: ему закрыли счет, потом он снова сел за стол."
+    assert not dialogue.RESUME.search(text)
+    handled=dialogue.handle(desk,12,envelope(actor),actor,actor,text)
+    assert handled==(mode=="resumed")
+    desk.accept_report_session.assert_not_called()
+    if mode in ("resumed","uncertain"):
+        classifier.assert_called_once()
+    else:
+        classifier.assert_not_called()
+    if mode=="resumed":
+        assert desk.db.execute("SELECT status FROM jc_session_dialogue").fetchone()[0]=="proposed"
+        assert {c.args[1] for c in desk.queue.call_args_list}=={123,456}
+
