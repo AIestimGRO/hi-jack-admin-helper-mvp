@@ -2038,3 +2038,26 @@ def test_staff_checklist_not_sent_without_today_tournament(local_env):
         assert "турнир" in e.a.missions.row(2750)["final"]
         assert not e.model.calls
         assert not e.st.conn.execute("SELECT 1 FROM agent_delivery").fetchone()
+
+
+@pytest.mark.parametrize("terminal_state",["blocked","expired"])
+def test_jack8_terminal_context_retains_facts_not_permissions(env,terminal_state):
+    e=env
+    msg(e.a,23001,"Проверь расходные позиции")
+    route(e)
+    with e.st.conn:
+        e.a.missions.set(23001,"plan",context=json.dumps([
+            {"prompt":"Это повторная закупка или дубль?","owner_answer":"Это повторная закупка"},
+            {"prompt":"Подтверди запись","owner_answer":"Подтверждаю"}]))
+        e.a.missions.terminal(23001,terminal_state,"Расчёт пока не завершён.")
+    drain(e)
+    msg(e.a,23002,"Давай тогда посчитаем итоговое количество")
+    m=e.a.missions.row(23002)
+    assert m is not None and m["status"]=="route" and m["active_step"] is None
+    ctx=json.loads(m["context"])[0]
+    assert ctx["previous_mission"]==23001
+    assert ctx["prior_clarifications"]==[{"prompt":"Это повторная закупка или дубль?","owner_answer":"Это повторная закупка","source_mission":23001}]
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals").fetchone()
+    from ops_agent.agent_runtime import answered_question,carry_clarifications
+    assert answered_question(json.loads(m["context"]),"Это повторная закупка или дубль?")
+    assert carry_clarifications(m)==ctx["prior_clarifications"]
