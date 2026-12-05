@@ -38,6 +38,32 @@ TERMINAL=("answered","verified","blocked","uncertain","cancelled","expired")
 # Narrow referential language, not arbitrary new goals. Never interpret this
 # as a write approval or guess between multiple active missions.
 REFERENTIAL=re.compile(r"^(?:а\s+)?(?:какие\s+из\s+(?:этих|них)|что\s+из\s+(?:этого|них)|(?:а\s+)?почему\s+(?:именно|это|они|так)|что\s+(?:с\s+этим|из\s+этого)|(?:что|как)\s+насч[её]т\s+(?:этого|них)|(?:расскажи|объясни|уточни)\s+подробнее|(?:а\s+)?что\s+дальше|(?:а\s+)?какие\s+(?:из\s+)?(?:указанных|названных))\b",re.I)
+# Compare only actual questions previously delivered and answered in this
+# mission. Exact normalized repetition is a reliable signal; do not guess
+# that different questions have the same meaning.
+def question_key(value):
+    if not isinstance(value,str): return ""
+    value=re.sub(r"^JACK • миссия #\d+\s*\n","",value.strip())
+    value=value.split("\n\nОтвет будет учтён в этой миссии.",1)[0]
+    return " ".join(value.casefold().replace("ё","е").split()).rstrip("?.! ")
+
+def answered_question(context,message):
+    key=question_key(message)
+    return bool(key and any(isinstance(item,dict) and
+        isinstance(item.get("owner_answer"),str) and item["owner_answer"].strip() and
+        question_key(item.get("prompt"))==key for item in context))
+
+def dialogue_recovery_tier(current,profiles,context):
+    # One recovery attempt per mission; never promote to engineering merely
+    # because a conversational question repeats.
+    if any(isinstance(item,dict) and item.get("dialogue_recovery") is True for item in context):
+        return None
+    if current not in models.TIERS: return None
+    for tier in ("reasoning","deep"):
+        if tier in profiles and models.TIERS.index(tier)>models.TIERS.index(current):
+            return tier
+    return None
+
 class InvalidModelDecision(ToolBlocked): pass
 
 def validate_decision(data,phase):
@@ -587,6 +613,21 @@ class MissionDesk:
             if not isinstance(refs,list) or not refs or any(type(x) is not int or x not in ids for x in refs):raise ToolBlocked("Неподтверждённые доказательства")
             message=self.review_answer(client,m,profiles,ev,message,refs)
             if REQUEST_CONFIRMATION.search(message):action="ask"
+        if action=="ask" and answered_question(context["clarifications"],message):
+            prior=context["clarifications"]
+            target=dialogue_recovery_tier(m["tier"],profiles,prior)
+            if not target:
+                with self.db:
+                    self.terminal(m["id"],"blocked","Я повторно запросил уже полученное уточнение. Остановил повтор, чтобы не расходовать API. Не удалось завершить цель по имеющимся данным. Никакое новое действие не разрешено.")
+                return
+            recovery=pack([*prior,{"dialogue_recovery":True,"note":"Этот вопрос уже был задан и получил ответ. Используй его, проверь доступные источники. Не повторяй вопрос; если ответа объективно не хватает, объясни конкретный недостающий факт."}])
+            with self.db:
+                if models.auto_reasoning():
+                    self.set(m["id"],"plan",tier=target,recommended=target,context=recovery)
+                else:
+                    self.set(m["id"],"plan",context=recovery)
+                    self.propose_model(self.row(m["id"]),profiles,target,"Повторяется уже отвеченный вопрос. Предлагаю сменить режим, сохранив контекст; новых полномочий это не даёт.")
+            return
         with self.db:
             if action=="ask":
                 if not message: raise ToolBlocked("Нет уточняющего вопроса")
