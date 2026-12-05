@@ -113,7 +113,7 @@ class ReleaseDeskTest(unittest.TestCase):
         last = self.store.conn.execute(
             "SELECT text FROM outgoing WHERE event_key='owner-response:10'"
         ).fetchone()[0]
-        self.assertIn("выключено", last)
+        self.assertIn("отключено", last)
 
     def test_updater_restores_private_permissions_for_sqlite_sidecars(self):
         path = self.settings.database_path
