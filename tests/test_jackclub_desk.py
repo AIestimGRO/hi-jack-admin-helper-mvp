@@ -8,7 +8,8 @@ class DeskTests(unittest.TestCase):
         items=schedule_items("2026-12-05 — PLO4\n2026-12-04 — Авангард",now=datetime(2026,12,2,tzinfo=MSK))
         self.assertEqual(items[0].title,"Авангард")
     def test_unknown_date_not_guessed(self):
-        with self.assertRaises(ValueError): schedule_items("пятница — PLO4",now=datetime(2026,12,2,tzinfo=MSK))
+        with self.assertRaises(ValueError):
+            schedule_items("пятница — PLO4",now=datetime(2026,12,2,tzinfo=MSK))
     def test_mechanics_from_description(self):
         x=mechanics("Bounty Evolution","Двойные очки за баунти, +20% к рейтингу")
         self.assertEqual(x,{"knockout_mode":"ko","bounty_multiplier":2,"rating_multiplier":"1.2"})
@@ -18,7 +19,8 @@ class DeskTests(unittest.TestCase):
             self.assertIsNone(config(None))
 
     def test_supervisor_and_stale_table_buttons(self):
-        import sqlite3,json
+        import sqlite3
+        import json
         from types import SimpleNamespace
         from unittest.mock import Mock
         from ops_agent.jackclub.desk import ClubDesk
@@ -27,8 +29,14 @@ class DeskTests(unittest.TestCase):
         markup=json.dumps({"inline_keyboard":[[{"callback_data":"jc:t2:1"}]]})
         db.execute("INSERT INTO outgoing VALUES(?,?,?,?)",(-100,9,markup,"jc:tables:1:0"))
         desk=ClubDesk.__new__(ClubDesk)
-        desk.cfg=True;desk.s=SimpleNamespace(sending_enabled=True,owner_user_id=456)
-        desk.staff=-100;desk.artem=123;desk.approvers={456,789};desk.reviewers={123,456,789};desk.db=db;desk.store=Mock()
+        desk.cfg=True
+        desk.s=SimpleNamespace(sending_enabled=True,owner_user_id=456)
+        desk.staff=-100
+        desk.artem=123
+        desk.approvers={456,789}
+        desk.reviewers={123,456,789}
+        desk.db=db
+        desk.store=Mock()
         desk.store.record_update.return_value=True
         desk.get=Mock(return_value=("rating","tables",{"revision":0}))
         desk.prepare_rating=Mock()
@@ -45,28 +53,37 @@ class DeskTests(unittest.TestCase):
         desk.prepare_rating.assert_not_called()
 
     def test_duplicate_rating_returns_existing(self):
-        import sqlite3,json
+        import sqlite3
+        import json
         from unittest.mock import Mock,patch
         from ops_agent.jackclub.desk import ClubDesk
         db=sqlite3.connect(":memory:")
         db.execute("CREATE TABLE jc_jobs(id INTEGER,kind TEXT,state TEXT,payload TEXT)")
-        start=datetime(2026,12,2,16,tzinfo=MSK);end=datetime(2026,12,3,4,tzinfo=MSK)
+        start=datetime(2026,12,2,16,tzinfo=MSK)
+        end=datetime(2026,12,3,4,tzinfo=MSK)
         db.execute("INSERT INTO jc_jobs VALUES(1,'rating','tables',?)",(json.dumps({"tid":125,"start":start.isoformat(),"end":end.isoformat()}),))
-        desk=ClubDesk.__new__(ClubDesk);desk.db=db;desk.create=Mock();desk.ask_tables=Mock()
-        read=Mock();read.get.return_value={"item":{"status":"INACTIVE","title":"Test"}}
+        desk=ClubDesk.__new__(ClubDesk)
+        desk.db=db
+        desk.create=Mock()
+        desk.ask_tables=Mock()
+        read=Mock()
+        read.get.return_value={"item":{"status":"INACTIVE","title":"Test"}}
         with patch("ops_agent.jackclub.desk.clients",return_value=(read,None)):
             self.assertEqual(desk.begin_rating(125,start,end,456),1)
-        desk.create.assert_not_called();desk.ask_tables.assert_not_called()
+        desk.create.assert_not_called()
+        desk.ask_tables.assert_not_called()
 
     def test_existing_rating_status_is_returned(self):
-        import sqlite3,json
+        import sqlite3
+        import json
         from unittest.mock import patch
         from ops_agent.jackclub.desk import ClubDesk
         db=sqlite3.connect(":memory:")
         db.execute("CREATE TABLE jc_jobs(id INTEGER,kind TEXT,state TEXT,payload TEXT)")
         start=datetime(2026,12,2,16,tzinfo=MSK)
         db.execute("INSERT INTO jc_jobs VALUES(2,'rating','tables',?)",(json.dumps({"tid":125,"start":start.isoformat(),"title":"HONOR & MORE!"}),))
-        desk=ClubDesk.__new__(ClubDesk);desk.db=db
+        desk=ClubDesk.__new__(ClubDesk)
+        desk.db=db
         with patch("ops_agent.jackclub.desk.clients",side_effect=AssertionError("no second API call")):
             out=desk.request_rating("/jc_rating 125",456)
         self.assertIn("задача #2",out)
@@ -80,9 +97,13 @@ class DeskTests(unittest.TestCase):
         from ops_agent.jackclub.desk import ClubDesk
         desk=ClubDesk.__new__(ClubDesk)
         desk.s=SimpleNamespace(owner_user_id=456)
-        desk.artem=123;desk.approvers={456}
-        desk.archive=Mock();desk.archive.return_value.file_hash.return_value="hash"
-        desk.reviews=Mock();desk.save=Mock();desk.doc=Mock()
+        desk.artem=123
+        desk.approvers={456}
+        desk.archive=Mock()
+        desk.archive.return_value.file_hash.return_value="hash"
+        desk.reviews=Mock()
+        desk.save=Mock()
+        desk.doc=Mock()
         p={"file_hash":"hash","artifact":"test-artifact","preview_mode":"live","preview":{"ok":True},
            "open_rows":0,"title":"Synthetic","tid":125,"revision":3}
         result=SimpleNamespace(issues=[],players=[],bank=5000,ready=True)
@@ -92,4 +113,5 @@ class DeskTests(unittest.TestCase):
         self.assertEqual([call.args[2] for call in desk.doc.call_args_list],[123,456])
         self.assertTrue(desk.doc.call_args_list[-1].kwargs["watch"])
         desk.archive.return_value.file_hash.return_value="changed"
-        with self.assertRaises(ValueError): desk.finish_rating(1,p,456,result)
+        with self.assertRaises(ValueError):
+            desk.finish_rating(1,p,456,result)

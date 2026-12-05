@@ -1,16 +1,15 @@
 """Memory, media, checklist — scoped behavior and regression on real routing."""
-import json
-from datetime import datetime,timedelta,timezone
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from ops_agent.ai import Finding,RuleAnalyzer
+from ops_agent.ai import Finding
 from ops_agent.bot import deliver_pending, TelegramAPI, TelegramError
 from ops_agent.core import OperationsAgent,Settings,Store
 from ops_agent.iiko import MSK
-from ops_agent.media_v1 import analyze_images,transcribe,media_info,MAX_BYTES
+from ops_agent.media_v1 import MAX_BYTES
 from ops_agent.shift_checklist import parse_template
 
 OWNER=101
@@ -39,7 +38,9 @@ class Analyzer:
 
 
 class API:
-    def __init__(self): self.calls=[];self.n=10000
+    def __init__(self):
+        self.calls=[]
+        self.n=10000
     def call(self,method,payload):
         self.calls.append((method,payload))
         self.n+=1
@@ -62,7 +63,8 @@ def now_at(hour=14,minute=0):
 
 def drain(settings,store,api):
     for _ in range(20):
-        if not store.pending_outgoing(): return
+        if not store.pending_outgoing():
+            return
         deliver_pending(api,settings,store)
     assert not store.pending_outgoing()
 
@@ -170,7 +172,8 @@ def test_retrieval_beyond_recent_twelve(env):
     with store.conn:
         store.conn.execute("INSERT INTO observations(chat_id,message_id,role,sender_id,body,first_seen) VALUES(?,?,?,?,?,datetime('now','-1 day'))",
                            (EXPRESS,900,"strategy",303,"Предложение: новогодний фотозонный декор"))
-    for n in range(2,18): a.process(msg(n,303,EXPRESS,"нейтральные сообщения"))
+    for n in range(2,18):
+        a.process(msg(n,303,EXPRESS,"нейтральные сообщения"))
     a.process(msg(20,303,EXPRESS,"Джек, вспомни фотозонный декор"))
     assert "Предложение: новогодний фотозонный декор" in model.turns[-1]["context"]
 
@@ -261,7 +264,8 @@ def test_download_rejects_traversal_and_external_urls(monkeypatch):
     api=TelegramAPI("fake")
     for path in ["../secret","https://example.com/a","/absolute","photos/../secret","photos/%2e%2e/x"]:
         monkeypatch.setattr(api,"call",lambda *a,**k:{"file_path":path})
-        with pytest.raises(TelegramError): api.download_file("id",10)
+        with pytest.raises(TelegramError):
+            api.download_file("id",10)
 
 
 TEMPLATE="open|Чистая посуда\npre|Проверить стеки\nduring|Вести учёт\nclose|Закрыть смену\nstandard|Вежливое общение"
@@ -281,7 +285,8 @@ def approve(a):
 
 def board(env):
     s,store,a,model,api=env
-    schedule(a);approve(a)
+    schedule(a)
+    approve(a)
     a.staff_v14.mark_attendance(ARTEM,"На месте",now_at())
     a.staff_v14.mark_attendance(ILYA,"На месте",now_at())
     a.shift_checklist.tick(now_at())
@@ -292,9 +297,12 @@ def board(env):
 def test_template_validation_standards_are_not_actions():
     rows=parse_template(TEMPLATE)
     assert len(rows)==5 and rows[-1][0]=="standard"
-    with pytest.raises(ValueError): parse_template("standard|только стандарт")
-    with pytest.raises(ValueError): parse_template("unknown|пункт")
-    with pytest.raises(ValueError): parse_template("open|одно\nopen|одно")
+    with pytest.raises(ValueError):
+        parse_template("standard|только стандарт")
+    with pytest.raises(ValueError):
+        parse_template("unknown|пункт")
+    with pytest.raises(ValueError):
+        parse_template("open|одно\nopen|одно")
 
 
 def test_no_checklist_without_approved_template_or_tournament(env):

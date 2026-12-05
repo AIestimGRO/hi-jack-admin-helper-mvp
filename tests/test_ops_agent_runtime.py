@@ -17,20 +17,28 @@ EXPRESS=-200
 
 class Model:
     def __init__(self):
-        self.answers=[];self.calls=[];self.responses=self
+        self.answers=[]
+        self.calls=[]
+        self.responses=self
     def with_options(self,**kwargs): return self
     def create(self,**kwargs):
         self.calls.append(kwargs)
-        if not self.answers: raise AssertionError("Unexpected model call")
+        if not self.answers:
+            raise AssertionError("Unexpected model call")
         answer=self.answers.pop(0)
-        if isinstance(answer,Exception): raise answer
+        if isinstance(answer,Exception):
+            raise answer
         return SimpleNamespace(output_text=json.dumps(answer,ensure_ascii=False),model=kwargs["model"],usage=SimpleNamespace(input_tokens=400,output_tokens=150))
 
 class Telegram:
-    def __init__(self): self.calls=[];self.number=800;self.fail=False
+    def __init__(self):
+        self.calls=[]
+        self.number=800
+        self.fail=False
     def call(self,method,payload):
         self.calls.append((method,payload))
-        if self.fail and payload.get("chat_id")==STAFF: raise TelegramError("lost response")
+        if self.fail and payload.get("chat_id")==STAFF:
+            raise TelegramError("lost response")
         self.number+=1
         return {"message_id":self.number}
     def send_document(self,data,name,mime,chat_id,caption):
@@ -48,7 +56,8 @@ def env(tmp_path,monkeypatch):
         "HJOPS_JACKCLUB_ENABLED":"true","HJOPS_JACKCLUB_EXPRESS_CHAT_ID":str(EXPRESS),
         "HJOPS_JACKCLUB_STAFF_CHAT_ID":str(STAFF),"HJOPS_JACKCLUB_ARTEM_ID":"201",
         "HJOPS_JACKCLUB_SCHEDULE_APPROVERS":str(OWNER),"HJOPS_RATING_WORKER_ENABLED":"true"}
-    for k,v in values.items(): monkeypatch.setenv(k,v)
+    for k,v in values.items():
+        monkeypatch.setenv(k,v)
     for k in ("HJOPS_AGENT_AUTO_REASONING","HJOPS_AGENT_REVIEW_ENABLED","HJOPS_AGENT_LOCAL_WRITE_ENABLED","HJOPS_AGENT_DETERMINISTIC_ENABLED","HJOPS_AGENT_SCHEDULE_WRITE_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED"):
         monkeypatch.setenv(k,"false")
     for k in ("HJOPS_IIKO_ENABLED","HJOPS_JACKSIDE_ENABLED","HJOPS_CIRCUIT_BREAKER_ENABLED","HJOPS_FOUNDATION_ENABLED"):
@@ -57,8 +66,11 @@ def env(tmp_path,monkeypatch):
         dialogue_chat_ids=frozenset({EXPRESS}),database_path=tmp_path/"ops.sqlite",
         multichat_enabled=True,management_enabled=True,task_suggestions_enabled=True,
         task_suggestion_chat_ids=frozenset({STAFF}),sending_enabled=True,ai_enabled=True)
-    st=Store(s.database_path);a=OperationsAgent(s,st)
-    model=Model();client=api_budget.wrap(model);tg=Telegram()
+    st=Store(s.database_path)
+    a=OperationsAgent(s,st)
+    model=Model()
+    client=api_budget.wrap(model)
+    tg=Telegram()
     msg(a,1,"/team_setup 201 202")
     deliver_pending(tg,s,st)
     yield SimpleNamespace(s=s,st=st,a=a,model=model,client=client,tg=tg,tools=DomainTools(s,st))
@@ -69,14 +81,16 @@ def msg(a,n,text,actor=OWNER,chat=OWNER,**extra):
 
 def click(e,n,mission,action,actor=OWNER,mid=None,revision=None):
     m=e.a.missions.row(mission)
-    if mid is None: mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
+    if mid is None:
+        mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
     e.a.process({"update_id":n,"callback_query":{"data":f"ag6:{action}:{mission}:{revision or m['revision']}","from":{"id":actor},"message":{"chat":{"type":"private","id":OWNER},"message_id":mid}}})
 
 def action(tool=None,args=None,*,kind="tool",message="",evidence=(),tier="none"):
     return {"action":kind,"tool":tool or "none","arguments":json.dumps(args or {}),"message":message,"evidence":list(evidence),"tier":tier}
 
 def step(e,answer=None):
-    if answer is not None:e.model.answers.append(answer)
+    if answer is not None:
+        e.model.answers.append(answer)
     assert e.a.missions.run_one(e.client,e.tools)
 
 def route(e,tier="standard"):
@@ -88,7 +102,8 @@ def last_step(e,mission):
 def status(e,i):return e.a.missions.row(i)["status"]
 def drain(e):
     for _ in range(5):
-        if not deliver_pending(e.tg,e.s,e.st):break
+        if not deliver_pending(e.tg,e.s,e.st):
+            break
 
 def test_novel_goal_composes_tools_observes_and_replans(env):
     e=env
@@ -100,7 +115,8 @@ def test_novel_goal_composes_tools_observes_and_replans(env):
     assert status(e,10)=="wait_model"
     msg(e.a,12,"Давай глубокий")
     assert status(e,10)=="plan"
-    step(e,action("health"));step(e)
+    step(e,action("health"))
+    step(e)
     assert last_step(e,10)["state"]=="done"
     first=last_step(e,10)["id"]
     step(e,action("tasks"))
@@ -110,7 +126,8 @@ def test_novel_goal_composes_tools_observes_and_replans(env):
     step(e)
     second=last_step(e,10)["id"]
     # Model sees no tasks, chooses another actual tool rather than invent a cause.
-    step(e,action("staff"));step(e)
+    step(e,action("staff"))
+    step(e)
     third=last_step(e,10)["id"]
     assert last_step(e,10)["state"]=="done"
     step(e,action(kind="finish",message="Задачи и состояние проверены. Причина остановки не доказана.",evidence=[first,second,third]))
@@ -139,7 +156,8 @@ def test_clarify_restart_then_confirm_real_task(env):
     msg(e.a,23,"Да")
     assert status(e,20)=="execute"
     step(e)
-    row=last_step(e,20);assert row["state"]=="done"
+    row=last_step(e,20)
+    assert row["state"]=="done"
     data=json.loads(row["result"])["data"]
     task=e.st.get_item(data["task_id"])
     assert task["summary"]=="Сверить склад"
@@ -149,34 +167,51 @@ def test_clarify_restart_then_confirm_real_task(env):
     assert status(e,20)=="verified"
 
 def test_changed_args_after_approval_cannot_execute(env):
-    e=env;msg(e.a,30,"Попроси проверить склад");route(e)
-    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}));drain(e)
+    e=env
+    msg(e.a,30,"Попроси проверить склад")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    drain(e)
     click(e,31,30,"run")
-    e.st.conn.execute("UPDATE agent_steps SET args=? WHERE mission_id=30",(json.dumps({"assignee":"Илья","summary":"Другое"}),));e.st.conn.commit()
+    e.st.conn.execute("UPDATE agent_steps SET args=? WHERE mission_id=30",(json.dumps({"assignee":"Илья","summary":"Другое"}),))
+    e.st.conn.commit()
     step(e)
     assert status(e,30)=="blocked"
     assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
 
 def test_revised_card_rejects_stale_click(env):
-    e=env;msg(e.a,40,"Попроси проверить склад");route(e)
-    step(e,action("task_create",{"assignee":"Артём","summary":"Склад"}));drain(e)
-    m=e.a.missions.row(40);old=m["revision"];mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
+    e=env
+    msg(e.a,40,"Попроси проверить склад")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Склад"}))
+    drain(e)
+    m=e.a.missions.row(40)
+    old=m["revision"]
+    mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
     msg(e.a,41,"Нет, только холодильник")
     assert status(e,40)=="plan"
     click(e,42,40,"run",mid=mid,revision=old)
     assert status(e,40)=="plan"
-    step(e,action("task_create",{"assignee":"Артём","summary":"Холодильник"}));drain(e)
-    click(e,43,40,"run");step(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Холодильник"}))
+    drain(e)
+    click(e,43,40,"run")
+    step(e)
     assert e.st.conn.execute("SELECT summary FROM work_items").fetchone()[0]=="Холодильник"
 
 @pytest.mark.parametrize("fail",[False,True])
 def test_chat_write_requires_delivery_receipt_and_never_retries(env,fail):
-    e=env;msg(e.a,50,"Отправь в STAFF сообщение");route(e)
-    step(e,action("send_chat",{"chat":str(STAFF),"text":"Проверьте склад"}));drain(e)
+    e=env
+    msg(e.a,50,"Отправь в STAFF сообщение")
+    route(e)
+    step(e,action("send_chat",{"chat":str(STAFF),"text":"Проверьте склад"}))
+    drain(e)
     assert not any(x[1]["chat_id"]==STAFF for x in e.tg.calls)
-    click(e,51,50,"run");step(e)
+    click(e,51,50,"run")
+    step(e)
     assert status(e,50)=="waiting_delivery"
-    e.tg.fail=fail;drain(e);drain(e)
+    e.tg.fail=fail
+    drain(e)
+    drain(e)
     sends=[x for x in e.tg.calls if x[1]["chat_id"]==STAFF]
     assert len(sends)==1
     e.a.missions.reconcile()
@@ -188,23 +223,33 @@ def test_chat_write_requires_delivery_receipt_and_never_retries(env,fail):
         assert json.loads(last_step(e,50)["result"])["data"]["message_id"]>0
 
 def test_crash_recovery_does_not_repeat_write(env):
-    e=env;msg(e.a,60,"Поставь поручение");route(e)
-    step(e,action("task_create",{"assignee":"Артём","summary":"Склад"}));drain(e);click(e,61,60,"run")
+    e=env
+    msg(e.a,60,"Поставь поручение")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Склад"}))
+    drain(e)
+    click(e,61,60,"run")
     e.st.conn.execute("UPDATE agent_missions SET status='executing' WHERE id=60")
-    e.st.conn.execute("UPDATE agent_steps SET state='running' WHERE mission_id=60");e.st.conn.commit()
-    desk=MissionDesk(e.s,e.st);desk.recover()
+    e.st.conn.execute("UPDATE agent_steps SET state='running' WHERE mission_id=60")
+    e.st.conn.commit()
+    desk=MissionDesk(e.s,e.st)
+    desk.recover()
     assert desk.row(60)["status"]=="uncertain"
     assert not desk.run_one(e.client,e.tools)
     assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
 
 def test_wrong_owner_and_unregistered_tools(env):
-    e=env;msg(e.a,70,"создай поручение",actor=999,chat=999)
+    e=env
+    msg(e.a,70,"создай поручение",actor=999,chat=999)
     assert e.a.missions.row(70) is None
-    msg(e.a,71,"Новая задача");route(e)
+    msg(e.a,71,"Новая задача")
+    route(e)
     step(e,action("shell",{"cmd":"id"}))
     assert status(e,71)=="blocked"
-    with pytest.raises(ToolBlocked):REGISTRY["rating_start"].validate({"tournament_id":True})
-    with pytest.raises(ToolBlocked):REGISTRY["send_chat"].validate({"chat":"-100","text":"ok","arbitrary":1})
+    with pytest.raises(ToolBlocked):
+        REGISTRY["rating_start"].validate({"tournament_id":True})
+    with pytest.raises(ToolBlocked):
+        REGISTRY["send_chat"].validate({"chat":"-100","text":"ok","arbitrary":1})
 
 def test_budget_blocks_before_model_and_preserves_ledger(env,monkeypatch):
     e=env
@@ -213,18 +258,25 @@ def test_budget_blocks_before_model_and_preserves_ledger(env,monkeypatch):
     route(e)
     assert status(e,80)=="blocked"
     assert not e.model.calls
-    with connection() as db: assert db.execute("SELECT COUNT(*) FROM api_usage").fetchone()[0]==0
+    with connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM api_usage").fetchone()[0]==0
 
 def test_missing_model_never_silently_substituted(env):
-    e=env;msg(e.a,90,"Сложная аналитика")
+    e=env
+    msg(e.a,90,"Сложная аналитика")
     route(e,"reasoning")
     assert status(e,90)=="wait_model"
-    drain(e);click(e,91,90,"reasoning")
+    drain(e)
+    click(e,91,90,"reasoning")
     assert status(e,90)=="wait_model"
     assert len(e.model.calls)==1
 
 def test_provider_failure_no_hidden_downgrade(env):
-    e=env;msg(e.a,95,"Сложная аналитика");route(e,"deep");drain(e);click(e,96,95,"deep")
+    e=env
+    msg(e.a,95,"Сложная аналитика")
+    route(e,"deep")
+    drain(e)
+    click(e,96,95,"deep")
     step(e,TimeoutError())
     assert status(e,95)=="blocked"
     assert e.model.calls[-1]["model"]=="test-deep"
@@ -235,17 +287,24 @@ def test_rating_recheck_native_queue_and_verification_revision(env):
     e=env
     d=e.a.jackclub
     p={"tid":125,"revision":3,"title":"Test","start":"2026-12-01T16:00:00+03:00","end":"2026-12-02T04:00:00+03:00"}
-    with e.st.conn: i=d.create("rating","verified",p,OWNER)
-    msg(e.a,100,"Перепроверь рейтинг турнира 125");route(e)
-    step(e,action("rating_recheck",{"tournament_id":125}));drain(e);click(e,101,100,"run");step(e)
+    with e.st.conn:
+        i=d.create("rating","verified",p,OWNER)
+    msg(e.a,100,"Перепроверь рейтинг турнира 125")
+    route(e)
+    step(e,action("rating_recheck",{"tournament_id":125}))
+    drain(e)
+    click(e,101,100,"run")
+    step(e)
     assert status(e,100)=="waiting_domain"
     assert d.get(i)[1]=="rechecking"
     assert e.st.conn.execute("SELECT COUNT(*) FROM jc_rating_work WHERE job_id=? AND kind='recheck' AND status='pending'",(i,)).fetchone()[0]==1
-    with e.st.conn:d.save(i,"verified",p,OWNER)
+    with e.st.conn:
+        d.save(i,"verified",p,OWNER)
     e.a.missions.reconcile()
     assert status(e,100)=="waiting_domain"
     p["revision"]=4
-    with e.st.conn:d.save(i,"verified",p,OWNER)
+    with e.st.conn:
+        d.save(i,"verified",p,OWNER)
     e.a.missions.reconcile()
     assert status(e,100)=="plan"
 
@@ -253,7 +312,8 @@ def test_real_schedule_preview_never_claims_production_write(env):
     e=env
     from datetime import datetime,timedelta
     from ops_agent.jackclub.engine import MSK
-    now=datetime.now(MSK);day=(now+timedelta(days=10)).date()
+    now=datetime.now(MSK)
+    day=(now+timedelta(days=10)).date()
     source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":[],"icon":"x"}
     with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[source]):
         v=e.tools.invoke("schedule_preview",{"day":day.isoformat(),"title":source["title"]},{"actor":OWNER,"id":1})
@@ -267,11 +327,14 @@ def test_production_schedule_receipt_no_replay(env,timeout):
     from datetime import datetime,timedelta
     from ops_agent.jackclub.engine import MSK
     from ops_agent.agent_runtime import hash_value
-    e=env;now=datetime.now(MSK);day=(now+timedelta(days=10)).date()
+    e=env
+    now=datetime.now(MSK)
+    day=(now+timedelta(days=10)).date()
     source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":[],"icon":"x","buy_in":1000,"currency":"RUB","registerable":True}
     fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
     fields.update(max_participants=40,rating_month=None)
-    calls=[];receipt={}
+    calls=[]
+    receipt={}
     def post(path,payload):
         calls.append(path)
         if path.endswith("preview/"):
@@ -280,22 +343,29 @@ def test_production_schedule_receipt_no_replay(env,timeout):
             return {"production":True,"draft":draft,"preview_hash":receipt["preview_hash"],"dispatcher_ready":True}
         if path.endswith("publish/"):
             receipt["key"]=payload["idempotency_key"]
-            if timeout:raise TimeoutError("response lost")
+            if timeout:
+                raise TimeoutError("response lost")
             return {"production":True,"created_id":55,"preview_hash":receipt["preview_hash"]}
         assert payload["idempotency_key"]==receipt["key"]
         actual={"id":55,"started_at":receipt["draft"]["started_at"],**fields}
         return {"production":True,"created_id":55,"preview_hash":receipt["preview_hash"],"original":actual,"current":actual,"dispatch":[{"kind":"start","state":"accepted"},{"kind":"partner","state":"accepted"}]}
-    writer=Mock();writer.post.side_effect=post
+    writer=Mock()
+    writer.post.side_effect=post
     with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[source]),patch("ops_agent.jackclub.transport.schedule_writer",return_value=writer):
-        msg(e.a,110,"Создай HONOR & MORE, 40 участников");route(e)
-        step(e,action("schedule_preview",{"day":day.isoformat(),"title":source["title"],"max_participants":40}));step(e)
-        p=last_step(e,110);assert p["state"]=="done"
-        step(e,action("tournament_create",{"preview_step":p["id"]}));drain(e)
+        msg(e.a,110,"Создай HONOR & MORE, 40 участников")
+        route(e)
+        step(e,action("schedule_preview",{"day":day.isoformat(),"title":source["title"],"max_participants":40}))
+        step(e)
+        p=last_step(e,110)
+        assert p["state"]=="done"
+        step(e,action("tournament_create",{"preview_step":p["id"]}))
+        drain(e)
         m=e.a.missions.row(110)
         card=e.st.conn.execute("SELECT text FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
         assert '"max_participants":40' in card
         assert calls.count("/schedule/publish/")==0
-        click(e,111,110,"run");step(e)
+        click(e,111,110,"run")
+        step(e)
         assert status(e,110)=="waiting_schedule"
         s=last_step(e,110)
         # Reconstruct a crash after the persisted publish checkpoint.
@@ -303,7 +373,8 @@ def test_production_schedule_receipt_no_replay(env,timeout):
             e.st.conn.execute("UPDATE agent_missions SET status='executing' WHERE id=110")
             e.st.conn.execute("UPDATE agent_steps SET state='running' WHERE id=?",(s["id"],))
             e.st.conn.execute("UPDATE agent_schedule_writes SET updated=0 WHERE step_id=?",(s["id"],))
-        e.a.missions.recover();assert status(e,110)=="waiting_schedule"
+        e.a.missions.recover()
+        assert status(e,110)=="waiting_schedule"
         e.a.missions.reconcile_schedule(e.tools)
         assert status(e,110)=="plan"
         assert json.loads(last_step(e,110)["result"])["data"]["tournament_id"]==55
@@ -313,19 +384,23 @@ def test_production_schedule_receipt_no_replay(env,timeout):
 
 def test_schedule_preview_digest_changes_if_request_changes(env):
     e=env
-    from ops_agent.agent_runtime import hash_value
-    msg(e.a,120,"Подготовь турнир");route(e)
+    msg(e.a,120,"Подготовь турнир")
+    route(e)
     with e.st.conn:
         e.st.conn.execute("INSERT INTO agent_schedule_previews VALUES(?,?,?,?,?,?)",(555,120,'{"source_id":42}','{"fields":{}}',"a"*64,time.time()))
-    m=e.a.missions.row(120);s={"tool":"tournament_create","args":'{"preview_step":555}'}
+    m=e.a.missions.row(120)
+    s={"tool":"tournament_create","args":'{"preview_step":555}'}
     h=e.a.missions.approval_digest(m,s)
-    with e.st.conn:e.st.conn.execute("UPDATE agent_schedule_previews SET request=? WHERE step_id=555",('{"source_id":43}',))
+    with e.st.conn:
+        e.st.conn.execute("UPDATE agent_schedule_previews SET request=? WHERE step_id=555",('{"source_id":43}',))
     assert h!=e.a.missions.approval_digest(m,s)
 
 def test_ambiguous_yes_does_not_create_new_mission(env):
     e=env
     for i in (130,131):
-        msg(e.a,i,"Проверь сложный вопрос");route(e,"deep");drain(e)
+        msg(e.a,i,"Проверь сложный вопрос")
+        route(e,"deep")
+        drain(e)
     msg(e.a,132,"Да")
     assert e.a.missions.row(132) is None
     assert status(e,130)==status(e,131)=="wait_model"
@@ -365,26 +440,33 @@ def test_voice_requires_exact_delivered_transcript(env):
 
 def test_save_skill_and_reuse_in_later_mission(env):
     e=env
-    msg(e.a,170,"Сохрани навык проверки работы клуба");route(e)
+    msg(e.a,170,"Сохрани навык проверки работы клуба")
+    route(e)
     args={"name":"club_status","description":"Проверка задач и системы","definition":json.dumps([{"tool":"tasks","args":{}},{"tool":"health","args":{}}])}
-    step(e,action("skill_create",args));drain(e)
+    step(e,action("skill_create",args))
+    drain(e)
     assert not e.st.conn.execute("SELECT 1 FROM agent_skills").fetchone()
-    click(e,171,170,"run");step(e)
-    row=last_step(e,170);assert row["state"]=="done"
+    click(e,171,170,"run")
+    step(e)
+    row=last_step(e,170)
+    assert row["state"]=="done"
     skill_id=json.loads(row["result"])["data"]["skill_id"]
     step(e,action(kind="finish",message="Навык сохранён",evidence=[row["id"]]))
-    msg(e.a,172,"Проверь состояние клуба сохранённым способом");route(e)
-    step(e,action("skill_list"));step(e)
-    step(e,action("skill_run",{"skill_id":skill_id,"inputs":"{}"}));step(e)
+    msg(e.a,172,"Проверь состояние клуба сохранённым способом")
+    route(e)
+    step(e,action("skill_list"))
+    step(e)
+    step(e,action("skill_run",{"skill_id":skill_id,"inputs":"{}"}))
+    step(e)
     data=json.loads(last_step(e,172)["result"])["data"]
     assert data["complete"] is True
     assert [x["tool"] for x in data["items"]]==["tasks","health"]
 
 @pytest.mark.parametrize("name",["send_chat","tournament_create","skill_run","schedule_preview","shell"])
 def test_skill_cannot_expand_permissions(env,name):
-    e=env
     from ops_agent.agent_skills import validate
-    with pytest.raises(ToolBlocked):validate({"name":"test_skill","description":"Test","definition":json.dumps([{"tool":name,"args":{}}])})
+    with pytest.raises(ToolBlocked):
+        validate({"name":"test_skill","description":"Test","definition":json.dumps([{"tool":name,"args":{}}])})
 
 def test_skill_parameters_typed_and_versions_immutable(env):
     e=env
@@ -393,8 +475,10 @@ def test_skill_parameters_typed_and_versions_immutable(env):
     first=create(e.st.conn,args,{"actor":OWNER,"id":200})
     second=create(e.st.conn,args,{"actor":OWNER,"id":201})
     assert first["data"]["version"]==1 and second["data"]["version"]==2
-    with pytest.raises(ToolBlocked):run(e.tools,{"skill_id":200,"inputs":json.dumps({"chat_id":True})},{"actor":OWNER,"id":202})
-    with pytest.raises(ToolBlocked):run(e.tools,{"skill_id":200,"inputs":json.dumps({"chat_id":str(STAFF)})},{"actor":999,"id":202})
+    with pytest.raises(ToolBlocked):
+        run(e.tools,{"skill_id":200,"inputs":json.dumps({"chat_id":True})},{"actor":OWNER,"id":202})
+    with pytest.raises(ToolBlocked):
+        run(e.tools,{"skill_id":200,"inputs":json.dumps({"chat_id":str(STAFF)})},{"actor":999,"id":202})
     data=run(e.tools,{"skill_id":200,"inputs":json.dumps({"chat_id":str(STAFF)})},{"actor":OWNER,"id":202})
     assert data["data"]["version"]==1
 
@@ -403,21 +487,28 @@ def test_developer_bridge_is_separate_and_requires_exact_approval(env,tmp_path,m
     from ops_agent.developer import DeveloperDesk,job_path,load,atomic
     from ops_agent.agent_dev_bridge import tick
     monkeypatch.setenv("HJOPS_DEVELOPER_ENABLED","true")
-    root=tmp_path/"dev";root.mkdir()
-    for d in ("requests","results","control","install_results"): (root/d).mkdir()
+    root=tmp_path/"dev"
+    root.mkdir()
+    for d in ("requests","results","control","install_results"):
+        (root/d).mkdir()
     e.a.developer=DeveloperDesk(e.s,e.st,root)
-    msg(e.a,210,"Предложи новый инструмент для чтения отчёта");route(e)
-    step(e,action("development_proposal",{"specification":"Добавить чтение нового отчёта"}));drain(e)
+    msg(e.a,210,"Предложи новый инструмент для чтения отчёта")
+    route(e)
+    step(e,action("development_proposal",{"specification":"Добавить чтение нового отчёта"}))
+    drain(e)
     assert list((root/"requests").iterdir())==[]
-    click(e,211,210,"run");step(e)
-    s=last_step(e,210);assert status(e,210)=="waiting_developer"
+    click(e,211,210,"run")
+    step(e)
+    s=last_step(e,210)
+    assert status(e,210)=="waiting_developer"
     tick(e.a)
     uid=2**61+s["id"]
     job=load(job_path(root,"requests",uid))
     assert job["request"]=="Добавить чтение нового отчёта"
     assert job["kind"]=="proposal"
     atomic(job_path(root,"results",uid),{"id":uid,"epoch":0,"status":"ready"})
-    tick(e.a);e.a.missions.reconcile()
+    tick(e.a)
+    e.a.missions.reconcile()
     assert status(e,210)=="blocked"
     assert last_step(e,210)["state"]=="done"
 
@@ -425,18 +516,23 @@ def test_developer_bridge_is_separate_and_requires_exact_approval(env,tmp_path,m
 def test_agent_read_only_flag_rejects_mutation(env,monkeypatch):
     e=env
     monkeypatch.setenv("HJOPS_AGENT_WRITE_ENABLED","false")
-    msg(e.a,230,"Поставь задачу Артёму");route(e)
+    msg(e.a,230,"Поставь задачу Артёму")
+    route(e)
     step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
     assert status(e,230)=="blocked"
     assert not e.st.conn.execute("SELECT 1 FROM work_items").fetchone()
-    msg(e.a,231,"Покажи задачи");route(e)
-    step(e,action("tasks"));step(e)
+    msg(e.a,231,"Покажи задачи")
+    route(e)
+    step(e,action("tasks"))
+    step(e)
     assert last_step(e,231)["state"]=="done"
 
 def test_followup_to_finished_mission_starts_new_context_without_approvals(env):
     e=env
-    msg(e.a,240,"Проверь задачи");route(e)
-    step(e,action("tasks"));step(e)
+    msg(e.a,240,"Проверь задачи")
+    route(e)
+    step(e,action("tasks"))
+    step(e)
     step(e,action(kind="finish",message="Задачи проверены",evidence=[last_step(e,240)["id"]]))
     drain(e)
     mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE event_key='agent:240:final'").fetchone()[0]
@@ -457,22 +553,29 @@ def test_file_ingestion_cross_tool_document_delivery(env,monkeypatch):
     assert e.st.conn.execute("SELECT name FROM agent_sources WHERE id=300").fetchone()[0]=="rating.csv"
     msg(e.a,301,"Сопоставь файл с задачами и сделай отчёт")
     route(e)
-    step(e,action("attachment_read",{"source_id":300}));step(e)
-    s=last_step(e,301);assert s["state"]=="done"
+    step(e,action("attachment_read",{"source_id":300}))
+    step(e)
+    s=last_step(e,301)
+    assert s["state"]=="done"
     assert "125" in json.loads(s["result"])["data"]["text_segments"][0]
-    step(e,action("tasks"));step(e)
+    step(e,action("tasks"))
+    step(e)
     assert len(json.loads(e.model.calls[-1]["input"])["prior_steps"])==1
     plan={"title":"Отчёт","sections":[],"tables":[{"name":"Рейтинг","rows":[["Игрок","Очки"],["Тест",125]]}]}
-    step(e,action("artifact_render",{"format":"xlsx","name":"report","plan":json.dumps(plan,ensure_ascii=False)}));step(e)
-    artifact_step=last_step(e,301);assert artifact_step["state"]=="done"
+    step(e,action("artifact_render",{"format":"xlsx","name":"report","plan":json.dumps(plan,ensure_ascii=False)}))
+    step(e)
+    artifact_step=last_step(e,301)
+    assert artifact_step["state"]=="done"
     data=json.loads(artifact_step["result"])["data"]
     assert data["delivery"]=="not_sent"
     step(e,action("artifact_send",{"artifact_id":data["artifact_id"],"sha":data["sha"],"chat":str(EXPRESS),"caption":"Отчёт по файлу"}))
     drain(e)
     assert not any(c[0]=="sendDocument" for c in e.tg.calls)
-    click(e,302,301,"run");step(e)
+    click(e,302,301,"run")
+    step(e)
     assert status(e,301)=="waiting_delivery"
-    drain(e);e.a.missions.reconcile()
+    drain(e)
+    e.a.missions.reconcile()
     assert status(e,301)=="plan"
     sent=[v for method,v in e.tg.calls if method=="sendDocument"]
     assert len(sent)==1 and sent[0]["chat_id"]==EXPRESS
@@ -487,7 +590,8 @@ def test_photo_becomes_mission_evidence_metered(env,monkeypatch):
     rates=json.loads(__import__("os").environ["HJOPS_API_RATES_JSON"])
     rates["test-standard"]["media_reserve_usd"]=0.05
     monkeypatch.setenv("HJOPS_API_RATES_JSON",json.dumps(rates))
-    with e.st.conn:e.st.conn.execute("INSERT INTO rmedia_optin VALUES(?,1)",(OWNER,))
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO rmedia_optin VALUES(?,1)",(OWNER,))
     e.a.media_v1.download=Mock(return_value=b"\x89PNG\r\n\x1a\nimage-fixture")
     msg(e.a,310,"Изучи фотографию расписания",photo=[{"file_id":"photo"}])
     route(e)
@@ -500,44 +604,57 @@ def test_photo_becomes_mission_evidence_metered(env,monkeypatch):
     assert "image-fixture" not in json.dumps(e.a.missions.evidence(310))
 
 def test_attachment_reply_continues_question(env,monkeypatch):
-    e=env;monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
-    msg(e.a,320,"Проверь таблицу");route(e)
-    step(e,action(kind="ask",message="Пришли таблицу"));drain(e)
-    m=e.a.missions.row(320);mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
+    e=env
+    monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    msg(e.a,320,"Проверь таблицу")
+    route(e)
+    step(e,action(kind="ask",message="Пришли таблицу"))
+    drain(e)
+    m=e.a.missions.row(320)
+    mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
     e.a.files.download=Mock(return_value=b"a,b\n1,2\n")
     msg(e.a,321,"",document={"file_id":"f","file_name":"test.csv"},reply_to_message={"message_id":mid})
     assert status(e,320)=="plan" and e.a.missions.row(321) is None
     assert json.loads(e.a.missions.row(320)["context"])[0]["attachment_id"]==321
 
 def test_artifact_tamper_and_invalid_plan(env,monkeypatch):
-    e=env;monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    e=env
+    monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
     from ops_agent.agent_documents import parse_plan,render,send
-    with pytest.raises(ToolBlocked):parse_plan('{"title":"t","sections":[],"tables":[{"name":"t","rows":[[true]]}]}')
+    with pytest.raises(ToolBlocked):
+        parse_plan('{"title":"t","sections":[],"tables":[{"name":"t","rows":[[true]]}]}')
     plan={"title":"t","sections":[{"heading":"h","paragraphs":["text"]}],"tables":[]}
     v=render(e.tools,{"format":"txt","name":"report","plan":json.dumps(plan)},{"id":700,"actor":OWNER,"mission_id":701})["data"]
-    with e.st.conn:e.st.conn.execute("UPDATE agent_artifacts SET data=? WHERE id=700",(b"tamper",))
-    with pytest.raises(ToolBlocked):send(e.tools,{"artifact_id":700,"sha":v["sha"],"chat":"owner","caption":"test"},{"id":702,"actor":OWNER,"mission_id":701})
+    with e.st.conn:
+        e.st.conn.execute("UPDATE agent_artifacts SET data=? WHERE id=700",(b"tamper",))
+    with pytest.raises(ToolBlocked):
+        send(e.tools,{"artifact_id":700,"sha":v["sha"],"chat":"owner","caption":"test"},{"id":702,"actor":OWNER,"mission_id":701})
 
 
 def test_confirmed_voice_answer_updates_same_mission(env):
     e=env
     from ops_agent.agent_media import remember_anchor,callback
-    msg(e.a,330,"Сверь склад");route(e)
-    step(e,action(kind="ask",message="Какой склад?"));drain(e)
-    m=e.a.missions.row(330);mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
+    msg(e.a,330,"Сверь склад")
+    route(e)
+    step(e,action(kind="ask",message="Какой склад?"))
+    drain(e)
+    m=e.a.missions.row(330)
+    mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
     with e.st.conn:
         e.st.conn.execute("INSERT INTO rmedia_optin VALUES(?,1)",(OWNER,))
         e.st.conn.execute("INSERT INTO rmedia_log(update_id,chat_id,sender_id,message_id,kind,status,summary) VALUES(?,?,?,?,?,?,?)",(331,OWNER,OWNER,331,"voice","ok","Бар"))
         assert remember_anchor(e.st.conn,OWNER,331,{"reply_to_message":{"message_id":mid}})
         oid=e.st.queue("owner-media:331",OWNER,"🎙 Расшифровка (проверь точность):\nБар\n\nПодтверди",markup={"inline_keyboard":[[{"text":"Продолжить","callback_data":"agvoice:331"}]]})
-    drain(e);card=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(oid,)).fetchone()[0]
+    drain(e)
+    card=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(oid,)).fetchone()[0]
     callback(e.a.missions,e.a.media_v1,332,{"data":"agvoice:331","from":{"id":OWNER},"message":{"chat":{"type":"private","id":OWNER},"message_id":card}})
     assert status(e,330)=="plan" and e.a.missions.row(332) is None
     assert json.loads(e.a.missions.row(330)["context"])[0]["owner_answer"]=="Бар"
 
 @pytest.mark.parametrize("ext",["docx","pdf","xlsx","pptx","csv","tsv","txt","md","json"])
 def test_all_existing_document_formats_render_and_read(env,monkeypatch,ext):
-    e=env;monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    e=env
+    monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
     from ops_agent.agent_documents import render
     from ops_agent.filedesk import read_document
     plan={"title":"Отчёт","sections":[{"heading":"Сводка","paragraphs":["Тест"]}],"tables":[{"name":"Таблица","rows":[["Игрок","Очки"],["Тест",125]]}]}
@@ -548,7 +665,10 @@ def test_all_existing_document_formats_render_and_read(env,monkeypatch,ext):
 
 
 def test_referential_followup_before_model_choice_keeps_mission_and_card(env):
-    e=env;msg(e.a,940,"Проверь состояние клуба");route(e,"deep");drain(e)
+    e=env
+    msg(e.a,940,"Проверь состояние клуба")
+    route(e,"deep")
+    drain(e)
     before=e.a.missions.row(940)
     msg(e.a,941,"А какие из этих проблем ты считаешь наиболее критичными и почему?")
     assert e.a.missions.row(941) is None
@@ -556,23 +676,31 @@ def test_referential_followup_before_model_choice_keeps_mission_and_card(env):
     assert m["status"]=="wait_model" and m["revision"]==before["revision"]
     assert m["prompt_hash"]==before["prompt_hash"] and m["updated"]==before["updated"]
     assert "критичными" in json.loads(m["context"])[0]["owner_answer"]
-    drain(e);click(e,942,940,"standard")
+    drain(e)
+    click(e,942,940,"standard")
     assert status(e,940)=="plan"
-    step(e,action("health"));step(e)
+    step(e,action("health"))
+    step(e)
     step(e,action(kind="finish",message="Проверено",evidence=[last_step(e,940)["id"]]))
     assert status(e,940)=="answered"
 
 def test_unanchored_referential_after_delivered_report(env):
-    e=env;msg(e.a,950,"Проверь задачи");route(e)
-    step(e,action("tasks"));step(e)
-    step(e,action(kind="finish",message="Задачи проверены",evidence=[last_step(e,950)["id"]]));drain(e)
+    e=env
+    msg(e.a,950,"Проверь задачи")
+    route(e)
+    step(e,action("tasks"))
+    step(e)
+    step(e,action(kind="finish",message="Задачи проверены",evidence=[last_step(e,950)["id"]]))
+    drain(e)
     msg(e.a,951,"А какие из этих проблем самые критичные?")
     m=e.a.missions.row(951)
     assert m["status"]=="route" and m["active_step"] is None
     assert json.loads(m["context"])[0]["previous_mission"]==950
 
 def test_invalid_model_decision_corrected_once_same_budget(env):
-    e=env;msg(e.a,960,"Проверь состояние");route(e)
+    e=env
+    msg(e.a,960,"Проверь состояние")
+    route(e)
     e.model.answers.extend([action("health",message="a"*2001),action("health")])
     step(e)
     assert status(e,960)=="execute"
@@ -585,7 +713,9 @@ def test_invalid_model_decision_corrected_once_same_budget(env):
     assert last_step(e,960)["state"]=="done"
 
 def test_invalid_model_decision_stops_after_one_correction(env):
-    e=env;msg(e.a,970,"Проверь состояние");route(e)
+    e=env
+    msg(e.a,970,"Проверь состояние")
+    route(e)
     e.model.answers.extend([action("health",message="a"*2001),action("health",message="a"*2001)])
     step(e)
     assert status(e,970)=="blocked"
@@ -595,7 +725,9 @@ def test_invalid_model_decision_stops_after_one_correction(env):
 def test_referential_pending_multiple_missions_never_guesses(env):
     e=env
     for i in (980,981):
-        msg(e.a,i,"Проверь сложный вопрос");route(e,"deep");drain(e)
+        msg(e.a,i,"Проверь сложный вопрос")
+        route(e,"deep")
+        drain(e)
     msg(e.a,982,"А какие из этих проблем самые критичные?")
     assert e.a.missions.row(982) is None
     assert status(e,980)==status(e,981)=="wait_model"
@@ -681,15 +813,18 @@ def test_jack61_local_resolution_requires_approval_and_preserves_cancellation(en
     tid=_seed_jack61_task(e)
     msg(e.a,1902,"Отмени поручение по приёмке, вопрос уже решён")
     route(e)
-    step(e,action("task_snapshot",{"task_id":tid}));step(e)
+    step(e,action("task_snapshot",{"task_id":tid}))
+    step(e)
     snapshot=json.loads(last_step(e,1902)["result"])["data"]
     args={"task_id":tid,"fingerprint":snapshot["fingerprint"],"outcome":"cancelled","reason":"Вопрос закрыт руководителем"}
-    step(e,action("task_resolve",args));drain(e)
+    step(e,action("task_resolve",args))
+    drain(e)
     assert status(e,1902)=="wait_approval"
     assert e.st.get_item(tid)["status"]=="approved"
     click(e,1903,1902,"run",actor=999)
     assert status(e,1902)=="wait_approval"
-    click(e,1904,1902,"run");step(e)
+    click(e,1904,1902,"run")
+    step(e)
     r=last_step(e,1902)
     assert r["state"]=="done"
     assert e.st.get_item(tid)["status"]=="rejected"
@@ -701,16 +836,19 @@ def test_jack61_local_resolution_requires_approval_and_preserves_cancellation(en
 
 
 def test_jack61_stale_task_snapshot_and_test_completion_blocked(env):
-    e=env;tid=_seed_jack61_task(e)
+    e=env
+    tid=_seed_jack61_task(e)
     args={"task_id":tid,"fingerprint":e.tools.task_snapshot({"task_id":tid},{})["data"]["fingerprint"],
           "outcome":"completed","reason":"Владелец подтвердил выполнение"}
     with e.st.conn:
         e.st.conn.execute("UPDATE r14_tasks SET issue='Новое возражение' WHERE item_id=?",(tid,))
-    with pytest.raises(ToolBlocked):e.tools.task_resolve(args,{"actor":OWNER})
+    with pytest.raises(ToolBlocked):
+        e.tools.task_resolve(args,{"actor":OWNER})
     assert e.st.get_item(tid)["status"]=="approved"
     test_id=_seed_jack61_task(e,1905,"/test@Example_bot Доставить воду")
     args.update(task_id=test_id,fingerprint=e.tools.task_snapshot({"task_id":test_id},{})["data"]["fingerprint"])
-    with pytest.raises(ToolBlocked):e.tools.task_resolve(args,{"actor":OWNER})
+    with pytest.raises(ToolBlocked):
+        e.tools.task_resolve(args,{"actor":OWNER})
     assert e.st.get_item(test_id)["status"]=="approved"
 
 
@@ -747,7 +885,8 @@ def test_jack61_auto_reasoning_and_independent_review(env,monkeypatch):
     msg(e.a,1910,"Что с подтверждением смены?")
     route(e,"deep")
     assert status(e,1910)=="plan"
-    step(e,action("staff"));step(e)
+    step(e,action("staff"))
+    step(e)
     sid=last_step(e,1910)["id"]
     e.model.answers.extend([
         action(kind="finish",message="Оба сотрудника отсутствуют.",evidence=[sid]),
@@ -811,7 +950,8 @@ def test_jack61_retire_preliminary_rating_without_claiming_verified(env):
     d=e.tools.rating_abandon_local(args,{"actor":OWNER})["data"]
     assert d["local_state"]=="superseded" and not d["miniapp_changed"] and not d["correctness_verified"]
     assert desk.get(jid)[1]=="superseded"
-    with pytest.raises(ToolBlocked):e.tools.rating_abandon_local(args,{"actor":OWNER})
+    with pytest.raises(ToolBlocked):
+        e.tools.rating_abandon_local(args,{"actor":OWNER})
     with e.st.conn:
         other=desk.create("rating","tables",{"tid":123,"revision":0,"write_wire":{"attempted":True}},OWNER)
     row=next(x for x in e.tools.rating_jobs({}, {})["data"] if x["job_id"]==other)
@@ -825,7 +965,8 @@ def test_jack611_proposal_does_not_finish_before_owner_decision(env):
     tid=_seed_jack61_task(e,2100,"Не принимать ящик по накладной")
     msg(e.a,2101,"Предложи корректно закрыть вопрос с ящиком")
     route(e)
-    step(e,action("task_snapshot",{"task_id":tid}));step(e)
+    step(e,action("task_snapshot",{"task_id":tid}))
+    step(e)
     snap=json.loads(last_step(e,2101)["result"])["data"]
     step(e,action(kind="finish",message="Предлагаю отменить поручение. Подтверди, если согласен.",evidence=[last_step(e,2101)["id"]]))
     assert status(e,2101)=="wait_question"
@@ -872,9 +1013,11 @@ def test_jack611_unanchored_confirmation_does_not_guess_past_notification(env):
     with e.st.conn:
         e.a.missions.terminal(2120,"answered","Предлагаю закрыть поручение.")
     drain(e)
-    with e.st.conn:e.st.queue("unrelated-notice",OWNER,"Новая служебная сводка")
+    with e.st.conn:
+        e.st.queue("unrelated-notice",OWNER,"Новая служебная сводка")
     # Use a real delivered intervening notification with a distinct ID.
-    with e.st.conn:e.st.conn.execute("UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP,sent_message_id=9999 WHERE event_key='unrelated-notice'")
+    with e.st.conn:
+        e.st.conn.execute("UPDATE outgoing SET sent_at=CURRENT_TIMESTAMP,sent_message_id=9999 WHERE event_key='unrelated-notice'")
     msg(e.a,2121,"да, подтверждаю закрытие!")
     assert e.a.missions.row(2121) is None
     assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals").fetchone()
@@ -884,7 +1027,8 @@ def test_jack611_close_confirmation_cannot_approve_unrelated_write(env):
     e=env
     msg(e.a,2130,"Создай поручение по складу")
     route(e)
-    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}));drain(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    drain(e)
     msg(e.a,2131,"да, подтверждаю закрытие!")
     assert status(e,2130)=="wait_approval"
     assert e.a.missions.row(2131) is None
@@ -918,7 +1062,9 @@ def test_jack62_local_reads_zero_model_calls(local_env):
     e=local_env
     msg(e.a,2200,"Джек, покажи открытые задачи")
     assert e.a.missions.row(2200)["tier"]=="local"
-    step(e);step(e);step(e)
+    step(e)
+    step(e)
+    step(e)
     assert status(e,2200)=="answered"
     assert "Открытых реальных поручений" in e.a.missions.row(2200)["final"]
     assert e.model.calls==[]
@@ -932,19 +1078,24 @@ def test_jack62_unknown_goal_preserves_model_routing(local_env):
     e=local_env
     msg(e.a,2201,"Разберись, почему работа клуба стоит")
     assert status(e,2201)=="route"
-    route(e);assert e.model.calls
+    route(e)
+    assert e.model.calls
 
 def test_jack62_local_task_cancel_only_after_approval(local_env):
     e=local_env
     tid=_seed_jack61_task(e,2202)
     msg(e.a,2203,f"Отмени задачу #{tid}: вопрос утратил актуальность")
-    step(e);step(e);step(e);drain(e)
+    step(e)
+    step(e)
+    step(e)
+    drain(e)
     assert status(e,2203)=="wait_approval"
     assert e.st.get_item(tid)["status"]=="approved"
     click(e,2204,2203,"run",actor=999)
     assert status(e,2203)=="wait_approval"
     click(e,2205,2203,"run")
-    step(e);step(e)
+    step(e)
+    step(e)
     assert status(e,2203)=="verified" and e.st.get_item(tid)["status"]=="rejected"
     assert not e.model.calls
 
@@ -953,11 +1104,14 @@ def test_jack62_deterministic_production_schedule(local_env,mode,monkeypatch):
     from datetime import datetime,timedelta
     from ops_agent.jackclub.engine import MSK
     from ops_agent.agent_runtime import hash_value
-    e=local_env;now=datetime.now(MSK);day=(now+timedelta(days=10)).date()
+    e=local_env
+    now=datetime.now(MSK)
+    day=(now+timedelta(days=10)).date()
     source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":["X"],"icon":"icons/sample.png","buy_in":1000,"currency":"RUB","registerable":True}
     fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
     fields["rating_month"]=None
-    calls=[];receipt={}
+    calls=[]
+    receipt={}
     def post(path,payload):
         calls.append(path)
         if path.endswith("preview/"):
@@ -970,32 +1124,41 @@ def test_jack62_deterministic_production_schedule(local_env,mode,monkeypatch):
         assert payload["idempotency_key"]==receipt["key"]
         actual={"id":55,"started_at":receipt["draft"]["started_at"],**fields}
         return {"production":True,"created_id":55,"preview_hash":receipt["preview_hash"],"original":actual,"current":actual,"dispatch":[{"kind":"start","state":"accepted"},{"kind":"partner","state":"accepted"}]}
-    writer=Mock();writer.post.side_effect=post
+    writer=Mock()
+    writer.post.side_effect=post
     history=[source]
-    if mode=="duplicate":history.append(dict(source,id=43,started_at=datetime.combine(day,now.time(),MSK)))
-    if mode=="read_only":monkeypatch.setenv("HJOPS_AGENT_SCHEDULE_WRITE_ENABLED","false")
+    if mode=="duplicate":
+        history.append(dict(source,id=43,started_at=datetime.combine(day,now.time(),MSK)))
+    if mode=="read_only":
+        monkeypatch.setenv("HJOPS_AGENT_SCHEDULE_WRITE_ENABLED","false")
     with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=history),patch("ops_agent.jackclub.transport.schedule_writer",return_value=writer):
         msg(e.a,2210,("Подготовь" if mode=="preview_only" else "Создай")+f" турнир HONOR & MORE на {day.isoformat()}")
         assert e.a.missions.row(2210)["tier"]=="local"
-        step(e);step(e);step(e)
+        step(e)
+        step(e)
+        step(e)
         if mode in ("duplicate","read_only","preview_only"):
             assert status(e,2210)==("answered" if mode=="preview_only" else "blocked")
         else:
-            assert status(e,2210)=="wait_approval";drain(e)
+            assert status(e,2210)=="wait_approval"
+            drain(e)
             assert calls.count("/schedule/publish/")==0
             if mode=="changed":
                 msg(e.a,2211,"Нет, только другое время")
                 assert status(e,2210)=="cancelled"
             else:
-                click(e,2211,2210,"run");step(e)
+                click(e,2211,2210,"run")
+                step(e)
                 assert status(e,2210)=="waiting_schedule"
-                with e.st.conn:e.st.conn.execute("UPDATE agent_schedule_writes SET updated=0")
+                with e.st.conn:
+                    e.st.conn.execute("UPDATE agent_schedule_writes SET updated=0")
                 e.a.missions.reconcile_schedule(e.tools)
                 step(e)
                 assert status(e,2210)=="verified"
                 assert calls.count("/schedule/publish/")==1
                 assert receipt["draft"]["fields"]["icon"]=="icons/sample.png"
-        if mode!="success":assert "/schedule/publish/" not in calls
+        if mode!="success":
+            assert "/schedule/publish/" not in calls
         assert e.model.calls==[]
         assert not agent_models.writes_enabled()
         assert agent_models.send_allowed(e.s,STAFF)
@@ -1036,7 +1199,9 @@ def test_jack62_intent_choice_is_not_write_approval(local_env):
     e=local_env
     msg(e.a,2300,"Джек, давай посмотрим, чем закончился вчерашний турнир")
     with patch.object(e.tools,"tournaments",return_value={"state":"done","data":{"items":[{"id":42}],"total":1,"truncated":False}}):
-        step(e);step(e);step(e)
+        step(e)
+        step(e)
+        step(e)
     drain(e)
     assert status(e,2300)=="wait_question"
     assert e.a.missions.row(2300)["tier"]=="local"
@@ -1086,7 +1251,8 @@ def test_jack62_composed_report_and_context_reply(local_env):
     data={"source":"iiko OLAP","complete":True,"totals":{"DishDiscountSumInt":"10000","DishReturnSum":"0","ProductCostBase.ProductCost":"3000"},"net_profit":None}
     with patch.object(e.tools,"read_client",return_value=read),patch("ops_agent.jackclub.transport.history",return_value=[t]),patch.object(e.tools,"sales_period",return_value={"state":"done","data":data}):
         msg(e.a,2320,"Покажи выручку и рейтинг за вчера")
-        for _ in range(5):step(e)
+        for _ in range(5):
+            step(e)
         assert status(e,2320)=="answered"
         final=e.a.missions.row(2320)["final"]
         assert "10000" in final and "3000" in final and "Чистая прибыль: н/д" in final
@@ -1097,7 +1263,8 @@ def test_jack62_composed_report_and_context_reply(local_env):
         msg(e.a,2321,"А по деньгам?",reply_to_message={"message_id":mid})
         assert e.a.missions.workflow_definition(2321)["day"]==e.a.missions.workflow_definition(2320)["day"]
         assert e.a.missions.workflow_definition(2321)["mode"]=="finance"
-        for _ in range(3):step(e)
+        for _ in range(3):
+            step(e)
         assert status(e,2321)=="answered" and not e.model.calls
 
 @pytest.mark.parametrize("existing",["none","published","local_job","changed"])
@@ -1105,7 +1272,8 @@ def test_jack62_rating_review_respects_existing_publication_and_approval(local_e
     e=local_env
     t,read=_review_source(calculated=existing=="published")
     if existing=="local_job":
-        with e.st.conn:e.a.jackclub.create("rating","tables",{"tid":42,"revision":0,"title":"HONOR & MORE"},OWNER)
+        with e.st.conn:
+            e.a.jackclub.create("rating","tables",{"tid":42,"revision":0,"title":"HONOR & MORE"},OWNER)
     from datetime import datetime
     from ops_agent.jackclub.engine import MSK
     class Noon(datetime):
@@ -1113,7 +1281,8 @@ def test_jack62_rating_review_respects_existing_publication_and_approval(local_e
         def now(cls,tz=None):return datetime.now(MSK).replace(hour=12,minute=0,second=0,microsecond=0).astimezone(tz or MSK)
     with patch.object(e.tools,"read_client",return_value=read),patch("ops_agent.jackclub.transport.history",return_value=[t]),patch("ops_agent.jackclub.desk.clients",return_value=(read,None)),patch("ops_agent.jackclub.desk.history",return_value=[t]),patch("ops_agent.jackclub.desk.datetime",Noon):
         msg(e.a,2330,"Посчитай рейтинг за вчерашний вечер")
-        for _ in range(3):step(e)
+        for _ in range(3):
+            step(e)
         if existing in ("published","local_job"):
             assert status(e,2330)=="answered"
             assert len(e.a.missions.evidence(2330))==1
@@ -1124,7 +1293,8 @@ def test_jack62_rating_review_respects_existing_publication_and_approval(local_e
             if existing=="changed":
                 read.pages.side_effect=lambda *a,**kw:iter([{"user_id":301,"tournament_id":42,"rankings_calculated":True,"place":1,"points":"300","knockouts":"2"}])
             click(e,2331,2330,"run")
-            step(e);step(e)
+            step(e)
+            step(e)
             if existing=="changed":
                 assert status(e,2330)=="blocked"
                 assert not e.st.conn.execute("SELECT 1 FROM jc_jobs").fetchone()
@@ -1137,7 +1307,8 @@ def test_jack62_rating_review_respects_existing_publication_and_approval(local_e
 def test_jack62_attendance_context(local_env):
     from datetime import datetime
     from ops_agent.jackclub.engine import MSK
-    e=local_env;desk=e.a.staff_v14
+    e=local_env
+    desk=e.a.staff_v14
     now=datetime.now(MSK).replace(hour=14,minute=5,second=0,microsecond=0)
     msg_obj={"message_id":2340,"chat":{"type":"supergroup","id":STAFF},"from":{"id":201}}
     # Unanchored "я тут" at opening asks, not silently confirms.
@@ -1166,11 +1337,15 @@ def test_jack62_unknown_wording_can_use_one_fast_classification(local_env):
     assert e.a.missions.row(2350)["tier"]=="local"
     assert e.a.missions.workflow_definition(2350)["source"]=="model_route"
     with patch.object(e.tools,"tournaments",return_value={"state":"done","data":{"items":[],"total":0,"truncated":False}}):
-        step(e);step(e);step(e)
+        step(e)
+        step(e)
+        step(e)
     drain(e)
     click(e,2351,2350,"intent_finance")
     with patch.object(e.tools,"sales_period",return_value={"state":"done","data":{"complete":False,"totals":None}}):
-        step(e);step(e);step(e)
+        step(e)
+        step(e)
+        step(e)
     assert status(e,2350)=="answered"
     assert len(e.model.calls)==1
     assert e.a.missions.row(2350)["calls"]==1
@@ -1189,7 +1364,8 @@ def _seed_group_task(e,uid,summary="Пересчитать остатки",statu
             VALUES(?,?,?,?,?,?,?,?,?)""",(uid,chat,uid,"operations",summary,summary,"operations","normal",status))
         n=e.st.conn.execute("SELECT id FROM work_items WHERE update_id=?",(uid,)).fetchone()[0]
         e.a.staff_v14.remember_origin(n,chat,actor)
-        if status=="approved":e.a.staff_v14.assign(n,201,actor)
+        if status=="approved":
+            e.a.staff_v14.assign(n,201,actor)
     return n
 
 def _group_click(e,update,amendment,action="apply",actor=OWNER,chat=STAFF,mid=None):
@@ -1233,7 +1409,8 @@ def test_jack62_staff_mixed_instruction_runs_both_branches(local_env):
     assert "Spaten -8" in out["text"] and "БШ +20" in out["text"]
 
 def test_jack62_standalone_group_read_links_existing_task_without_new_task(local_env):
-    e=local_env;n=_seed_group_task(e,2410)
+    e=local_env
+    n=_seed_group_task(e,2410)
     with patch("ops_agent.group_workflows.stock_report",return_value=("Снимок",["Бар: товар -1 → товар БШ +5"])),patch.object(e.a.analyzer,"analyze") as model:
         msg(e.a,2411,f"Джек, дай список отрицательных остатков с положительными дублями БШ по задаче #{n}",chat=STAFF)
         model.assert_not_called()
@@ -1253,7 +1430,8 @@ def test_jack62_stock_branch_failure_explicit_and_task_preserved(local_env):
 
 def test_jack62_recent_followup_amends_existing_task_after_exact_approval(local_env):
     from ops_agent.group_workflows import amendments
-    e=local_env;n=_seed_group_task(e,2430)
+    e=local_env
+    n=_seed_group_task(e,2430)
     with e.st.conn:
         e.st.conn.execute("UPDATE r14_tasks SET accepted_at=CURRENT_TIMESTAMP WHERE item_id=?",(n,))
         e.a.staff_v14.refresh()
@@ -1278,20 +1456,24 @@ def test_jack62_recent_followup_amends_existing_task_after_exact_approval(local_
     assert e.tools.task_record(n)["approved_amendments"][0]["id"]==2431
 
 def test_jack62_multiple_tasks_require_anchor_and_closed_not_reopened(local_env):
-    e=local_env;n=_seed_group_task(e,2440);m=_seed_group_task(e,2441,"Проверить поставку")
+    e=local_env
+    n=_seed_group_task(e,2440)
+    m=_seed_group_task(e,2441,"Проверить поставку")
     msg(e.a,2442,"Дополнение: проверь еще коробки.",chat=STAFF)
     assert not e.st.conn.execute("SELECT 1 FROM task_amendments").fetchone()
     assert "несколько" in e.st.conn.execute("SELECT text FROM outgoing WHERE event_key='group-amend-choice:2442'").fetchone()[0]
     msg(e.a,2443,"Дополнение: считай поштучно.",chat=STAFF,reply_to_message={"message_id":2440})
     assert e.st.conn.execute("SELECT item_id FROM task_amendments WHERE id=2443").fetchone()[0]==n
     drain(e)
-    with e.st.conn:e.st.review(n,"approved","done",OWNER)
+    with e.st.conn:
+        e.st.review(n,"approved","done",OWNER)
     _group_click(e,2444,2443)
     assert e.st.conn.execute("SELECT status FROM task_amendments WHERE id=2443").fetchone()[0]=="stale"
     assert e.st.get_item(n)["status"]=="done" and e.st.get_item(m)["status"]=="approved"
 
 def test_jack62_amendment_to_pending_task_keeps_original_proposal(local_env):
-    e=local_env;n=_seed_group_task(e,2450,status="pending")
+    e=local_env
+    n=_seed_group_task(e,2450,status="pending")
     msg(e.a,2451,"Уточнение: посчитай до турнира.",chat=STAFF,reply_to_message={"message_id":2450})
     drain(e)
     _group_click(e,2452,2451)
@@ -1303,7 +1485,8 @@ def test_jack62_amendment_to_pending_task_keeps_original_proposal(local_env):
     assert "до турнира" in e.a.staff_v14.card(e.a.staff_v14.task(n))[0]
 
 def test_jack62_forwarded_or_other_chat_cannot_amend_task(local_env):
-    e=local_env;n=_seed_group_task(e,2460)
+    e=local_env
+    n=_seed_group_task(e,2460)
     msg(e.a,2461,f"Уточнение к задаче #{n}: текст",chat=STAFF,forward_origin={"type":"user"})
     msg(e.a,2462,f"Уточнение к задаче #{n}: текст",chat=EXPRESS)
     msg(e.a,2463,f"Уточнение к задаче #{n}: текст",actor=201,chat=STAFF)
@@ -1312,7 +1495,8 @@ def test_jack62_forwarded_or_other_chat_cannot_amend_task(local_env):
 
 def test_jack62_successive_followups_merge_without_duplicate_task(local_env):
     from ops_agent.group_workflows import amendments
-    e=local_env;n=_seed_group_task(e,2470)
+    e=local_env
+    n=_seed_group_task(e,2470)
     msg(e.a,2471,"Дополнение: посчитай коробки.",chat=STAFF)
     drain(e)
     msg(e.a,2472,"То есть укажи отдельно полные и неполные коробки.",chat=STAFF)
@@ -1332,7 +1516,8 @@ def test_jack62_successive_followups_merge_without_duplicate_task(local_env):
 @pytest.mark.parametrize("relation",["amendment","ambiguous","invalid","new"])
 def test_jack62_contextual_classifier_reuses_one_classification_and_checks_task_scope(local_env,relation):
     from ops_agent.ai import Finding
-    e=local_env;n=_seed_group_task(e,2480)
+    e=local_env
+    n=_seed_group_task(e,2480)
     target=n if relation=="amendment" else 99999 if relation=="invalid" else 0
     decision=Finding(True,"Проверить также банки",relation="amendment" if relation=="invalid" else relation,related_task_id=target)
     with patch.object(e.a.analyzer,"analyze_with_tasks",create=True,return_value=decision) as model,patch.object(e.a.analyzer,"analyze") as ordinary:
@@ -1380,8 +1565,10 @@ def test_jack621_live_staff_arrival_and_direct_rudeness(local_env):
         msg(e.a,2490,"джек и все кто в группе, я после перелета, немного опоздаю, до 15;00 буду на работе",actor=202,chat=STAFF)
         assert e.a.staff_v14.attendance()[202]==("late","до 15:00")
         assert "до 15:00" in e.st.conn.execute("SELECT text FROM outgoing WHERE event_key='r14:attendance:recorded:2490'").fetchone()[0]
-        Clock.hour_value=14;Clock.minute_value=0
-        with e.st.conn:e.a.staff_v14.remind(Clock.now(MSK))
+        Clock.hour_value=14
+        Clock.minute_value=0
+        with e.st.conn:
+            e.a.staff_v14.remind(Clock.now(MSK))
         r=e.st.conn.execute("SELECT id,text FROM outgoing WHERE event_key=?",(f"r14:attendance:ask:{STAFF}:{day.isoformat()}",)).fetchone()
         assert "Артём" in r["text"] and "Илья" not in r["text"]
         drain(e)
@@ -1405,7 +1592,8 @@ def test_jack621_live_staff_arrival_and_direct_rudeness(local_env):
 def test_jack621_reject_invalid_or_conflicting_arrival_clock(local_env):
     from datetime import datetime
     from ops_agent.jackclub.engine import MSK
-    e=local_env;desk=e.a.staff_v14
+    e=local_env
+    desk=e.a.staff_v14
     now=datetime.now(MSK).replace(hour=14,minute=1,second=0,microsecond=0)
     msg_obj={"message_id":2500,"chat":{"type":"supergroup","id":STAFF},"from":{"id":201}}
     with e.st.conn:
@@ -1443,7 +1631,6 @@ def test_jack621_private_owner_model_continues_at_zero_daily_budget(local_env,mo
     assert "Дневной лимит: 0.00" in api_budget.report()
 
 def test_jack621_daily_exemption_keeps_monthly_and_mission_caps(local_env,monkeypatch):
-    e=local_env
     monkeypatch.setenv("HJOPS_API_DAILY_USD","0")
     with api_budget.request_scope(owner_private=True):
         i=api_budget.reserve("test-standard","responses",1000)
@@ -1571,7 +1758,8 @@ def test_combined_stock_policy_same_for_daily_and_group_reports(local_env):
     catalog,stock,config=_inventory_sources()
     c=catalog_config(catalog["products"],config)
     modes={p["productId"]:mode(p,c) for p in catalog["products"]}
-    for key in ("a","f","bounty","new"):assert modes[key]=="excluded"
+    for key in ("a","f","bounty","new"):
+        assert modes[key]=="excluded"
     assert modes["snack"]=="standard" and modes["milk"]=="simplified"
     issues=stock_issues(catalog,stock,audit_config=config)
     assert {pid for sid,pid,text in issues}=={"zb","cb","hb","snack"}
@@ -1598,16 +1786,19 @@ def test_combined_inventory_parser_actual_staff_message():
     assert looks_like_count("z | 22 | 42 | 12\nl | 19 | 19 | 0")
     assert len(parse_count("z | 22 | 42 | 12\nl | 19 | 19 | 0"))==2
     for bad in (COUNT_MESSAGE+" не уверен",COUNT_MESSAGE.replace("фактическое количество 22","фактическое количество -22"),"z | 22 | 42 | 12\nнеполная строка"):
-        with pytest.raises(ValueError):parse_count(bad)
+        with pytest.raises(ValueError):
+            parse_count(bad)
 
 def test_combined_inventory_task_reply_approval_projection_and_idempotence(local_env):
     from datetime import datetime,timezone,timedelta
     from decimal import Decimal
     from ops_agent.inventory_ledger import project
-    e=local_env;n=_seed_group_task(e,2600,"Пересчитать фактические остатки пива")
+    e=local_env
+    n=_seed_group_task(e,2600,"Пересчитать фактические остатки пива")
     catalog,stock,config=_inventory_sources()
     ledger=e.a.iiko.inventory
-    ledger.iiko.enabled=True;ledger.iiko.org="org"
+    ledger.iiko.enabled=True
+    ledger.iiko.org="org"
     now=datetime.now(timezone.utc).isoformat()
     with patch.object(ledger,"inputs",return_value=(catalog,stock,now,now,config)):
         msg(e.a,2601,COUNT_MESSAGE,actor=201,chat=STAFF,reply_to_message={"message_id":2600})
@@ -1644,15 +1835,18 @@ def test_combined_inventory_task_reply_approval_projection_and_idempotence(local
 
 def test_combined_inventory_recovery_uses_original_task_time(local_env):
     from datetime import datetime,timezone,timedelta
-    e=local_env;n=_seed_group_task(e,2610,"Пересчитать фактические остатки пива")
+    e=local_env
+    n=_seed_group_task(e,2610,"Пересчитать фактические остатки пива")
     ledger=e.a.iiko.inventory
     with e.st.conn:
         e.a.staff_v14.note(e.a.staff_v14.task(n),201,COUNT_MESSAGE,2611)
-    ledger.iiko.enabled=True;ledger.iiko.org="org"
+    ledger.iiko.enabled=True
+    ledger.iiko.org="org"
     catalog,stock,config=_inventory_sources()
     now=datetime.now(timezone.utc).isoformat()
     original=(datetime.now(timezone.utc)-timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
-    with e.st.conn:e.st.conn.execute("UPDATE task_history SET created_at=? WHERE item_id=? AND action='r14_comment'",(original,n))
+    with e.st.conn:
+        e.st.conn.execute("UPDATE task_history SET created_at=? WHERE item_id=? AND action='r14_comment'",(original,n))
     with patch.object(ledger,"inputs",return_value=(catalog,stock,now,now,config)):
         msg(e.a,2612,f"/inventory_recover {n}")
         row=e.st.conn.execute("SELECT * FROM physical_inventory_reports WHERE id=2611").fetchone()
@@ -1670,7 +1864,8 @@ def test_combined_legacy_test_chat_routines_are_never_sent(local_env):
     from datetime import datetime
     from ops_agent.jackclub.engine import MSK
     from ops_agent.manager import Manager,routine_targets
-    e=local_env;test_chat=-9999
+    e=local_env
+    test_chat=-9999
     s=replace(e.s,operations_chat_ids=frozenset({STAFF,test_chat}),routine_chat_ids=frozenset({STAFF,test_chat}),
         auto_question_chat_ids=frozenset({test_chat}))
     manager=Manager(s,e.st)
@@ -1693,7 +1888,9 @@ def test_live_legacy_price_preview_no_publish(local_env):
     from ops_agent.jackclub.engine import MSK
     from ops_agent.agent_runtime import hash_value
     from ops_agent.jackclub.schedule import legacy_buy_in
-    e=local_env; now=datetime.now(MSK); day=(now+timedelta(days=19)).date()
+    e=local_env
+    now=datetime.now(MSK)
+    day=(now+timedelta(days=19)).date()
     rules="Формат Турнира:\r\n- стек 40.000 = 200 bb\r\nОрганизационный сбор – 1.000 р.\r\n(entry, re-entry, 1 MAX re-entry, add-on)"
     source={"id":79,"title":"HONOR & MORE","started_at":now-timedelta(days=5),"status":"INACTIVE","location":"Люсиновская 53 к2","max_participants":40,"max_waitlist":10,"general_rules":rules,"features":["1 re-entry + add-on"],"icon":"tournaments/icons/2_Honormore_3l9kmf7.png","buy_in":None,"currency":"RUB","registerable":True}
     fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
@@ -1703,10 +1900,12 @@ def test_live_legacy_price_preview_no_publish(local_env):
         assert payload["source_id"]==79 and payload["overrides"]=={"buy_in":1000}
         draft={"source_id":79,"source_hash":"a"*64,"started_at":payload["started_at"],"fields":fields,"lifecycle_policy":"legacy-two-minute","partner_policy":"required"}
         return {"production":True,"draft":draft,"preview_hash":hash_value(draft),"dispatcher_ready":True}
-    writer=Mock();writer.post.side_effect=post
+    writer=Mock()
+    writer.post.side_effect=post
     with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[source]),patch("ops_agent.jackclub.transport.schedule_writer",return_value=writer):
         msg(e.a,2700,"Создай турнир HONOR & MORE на "+day.isoformat())
-        for _ in range(3):step(e)
+        for _ in range(3):
+            step(e)
         assert status(e,2700)=="wait_approval"
         assert writer.post.call_count==1 and not e.model.calls
         r=e.st.conn.execute("SELECT request,draft FROM agent_schedule_previews WHERE mission_id=2700").fetchone()
@@ -1721,7 +1920,9 @@ def test_live_empty_tournament_day_offers_only_club_finance(local_env):
     e=local_env
     msg(e.a,2710,"Джек, давай посмотрим, чем закончился вчерашний турнир")
     with patch.object(e.tools,"tournaments",return_value={"state":"done","data":{"items":[],"total":0,"truncated":False}}):
-        step(e);step(e);step(e)
+        step(e)
+        step(e)
+        step(e)
     assert status(e,2710)=="wait_question"
     drain(e)
     m=e.a.missions.row(2710)
@@ -1729,18 +1930,23 @@ def test_live_empty_tournament_day_offers_only_club_finance(local_env):
     assert "турниров нет" in out["text"]
     assert "intent_rating" not in out["reply_markup_json"] and "intent_both" not in out["reply_markup_json"]
     assert "intent_finance" in out["reply_markup_json"]
-    with e.st.conn:assert not e.a.missions.decide(m,"intent_rating")
+    with e.st.conn:
+        assert not e.a.missions.decide(m,"intent_rating")
     click(e,2711,2710,"intent_finance")
     with patch.object(e.tools,"sales_period",return_value={"state":"done","data":{"complete":True,"totals":{"DishDiscountSumInt":5000}}}):
-        step(e);step(e);step(e)
+        step(e)
+        step(e)
+        step(e)
     assert status(e,2710)=="answered" and not e.model.calls
     assert not e.st.conn.execute("SELECT 1 FROM jc_jobs").fetchone()
 
 def test_live_inventory_retry_preserves_rows_and_marks_missing_sku(local_env):
     from datetime import datetime,timezone
-    e=local_env;n=_seed_group_task(e,2720,"Пересчитать фактические остатки пива")
+    e=local_env
+    n=_seed_group_task(e,2720,"Пересчитать фактические остатки пива")
     ledger=e.a.iiko.inventory
-    ledger.iiko.enabled=True;ledger.iiko.org="org"
+    ledger.iiko.enabled=True
+    ledger.iiko.org="org"
     catalog,stock,config=_inventory_sources()
     catalog["products"]=[p for p in catalog["products"] if p["productId"] not in ("l","lb")]
     stock["stock"]=[p for p in stock["stock"] if p["productId"] not in ("l","lb")]
@@ -1771,13 +1977,16 @@ def test_scoped_staff_send_checks_execution_and_delivery(local_env,target):
     assert agent_models.write_allowed("send_chat")
     assert agent_models.send_allowed(e.s,STAFF)
     assert not agent_models.send_allowed(e.s,EXPRESS)
-    msg(e.a,2730,"Отправь рабочее сообщение");route(e)
+    msg(e.a,2730,"Отправь рабочее сообщение")
+    route(e)
     step(e,action("send_chat",{"chat":str(target),"text":"Проверьте склад"}))
     drain(e)
-    click(e,2731,2730,"run");step(e)
+    click(e,2731,2730,"run")
+    step(e)
     if target==STAFF:
         assert status(e,2730)=="waiting_delivery"
-        drain(e);e.a.missions.reconcile()
+        drain(e)
+        e.a.missions.reconcile()
         assert last_step(e,2730)["state"]=="done"
         assert json.loads(last_step(e,2730)["result"])["data"]["message_id"]>0
     else:
@@ -1788,13 +1997,17 @@ def test_scoped_staff_send_checks_execution_and_delivery(local_env,target):
 def test_staff_checklist_zero_model_uses_template_schedule_and_receipt(local_env):
     from datetime import datetime
     from ops_agent.jackclub.engine import MSK
-    e=local_env;now=datetime.now(MSK);game=now.replace(hour=19,minute=10,second=0,microsecond=0)
+    e=local_env
+    now=datetime.now(MSK)
+    game=now.replace(hour=19,minute=10,second=0,microsecond=0)
     with e.st.conn:
         e.st.conn.execute("INSERT INTO rshift_template(body,status,actor) VALUES(?,'active',?)",(json.dumps([["open","Проверить чистоту посуды"],["pre","Проверить готовность зала"]],ensure_ascii=False),OWNER))
     with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[{"id":44,"title":"HONOR & MORE","status":"IN_QUEUE","started_at":game}]):
         msg(e.a,2740,"Отправь Илье в STAFF чек-лист турнирного дня")
         assert e.a.missions.row(2740)["tier"]=="local"
-        step(e);step(e);step(e)
+        step(e)
+        step(e)
+        step(e)
         assert status(e,2740)=="wait_approval"
         drain(e)
         args=json.loads(last_step(e,2740)["args"])
@@ -1802,19 +2015,25 @@ def test_staff_checklist_zero_model_uses_template_schedule_and_receipt(local_env
         assert "Проверить чистоту посуды" in args["text"] and "HONOR & MORE" in args["text"]
         assert "Персональных поручений в учёте сейчас нет" in args["text"]
         assert not any(x[1]["chat_id"]==STAFF for x in e.tg.calls)
-        click(e,2741,2740,"run");step(e)
+        click(e,2741,2740,"run")
+        step(e)
         assert status(e,2740)=="waiting_delivery"
-        drain(e);e.a.missions.reconcile();step(e)
+        drain(e)
+        e.a.missions.reconcile()
+        step(e)
         assert status(e,2740)=="verified"
         assert not e.model.calls
         assert len([x for x in e.tg.calls if x[1]["chat_id"]==STAFF])==1
 
 def test_staff_checklist_not_sent_without_today_tournament(local_env):
     e=local_env
-    with e.st.conn:e.st.conn.execute("INSERT INTO rshift_template(body,status,actor) VALUES(?,'active',?)",(json.dumps([["open","Проверить посуду"]],ensure_ascii=False),OWNER))
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO rshift_template(body,status,actor) VALUES(?,'active',?)",(json.dumps([["open","Проверить посуду"]],ensure_ascii=False),OWNER))
     with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[]):
         msg(e.a,2750,"Отправь Илье в STAFF чек-лист турнирного дня")
-        step(e);step(e);step(e)
+        step(e)
+        step(e)
+        step(e)
         assert status(e,2750)=="blocked"
         assert "турнир" in e.a.missions.row(2750)["final"]
         assert not e.model.calls

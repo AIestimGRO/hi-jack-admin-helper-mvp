@@ -1,6 +1,5 @@
 """R1.4 end-to-end contracts; no real Telegram/OpenAI/iiko calls."""
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 import json
 import hashlib
 
@@ -50,7 +49,8 @@ def callback(update,user,chat,message_id,data):
 
 def drain(settings,store,api):
     for _ in range(10):
-        if not store.pending_outgoing(): return
+        if not store.pending_outgoing():
+            return
         deliver_pending(api,settings,store)
     assert not store.pending_outgoing()
 
@@ -194,7 +194,7 @@ def test_unassigned_approved_task_routes_to_actual_shift(setup):
 
 def test_cards_scoped_and_boards_pinned_without_public_leaks(setup):
     s,store,agent,api=setup
-    n=create_task(setup)
+    create_task(setup)
     assert {r["target_chat_id"] for r in out(store,"r14:card:")}=={STAFF}
     assert {p["chat_id"] for m,p in api.calls if m=="pinChatMessage"}=={STAFF}
     assert all(p["chat_id"] not in {PUBLIC,COMMENTS,EXPRESS,DEALERS} for m,p in api.calls)
@@ -447,7 +447,7 @@ def test_stale_report_review_cannot_close_a_new_report(setup):
 
 def test_reminder_channel_switch_is_not_duplicate(setup):
     s,store,agent,api=setup
-    n=create_task(setup)
+    create_task(setup)
     assert len(out(store,"r14:group:reminder:assigned:"))==1
     agent.process(msg(20,ARTEM,ARTEM,"/start"))
     agent.staff_v14.tick(today())
@@ -622,7 +622,8 @@ def test_compact_shift_waits_for_confirmed_arrival_and_records_time(setup,monkey
     drain(s,store,api)
     prompt=out(store,"r14:attendance:clarify:")[0]["sent_message_id"]
     arrival=(datetime.now(MSK)-timedelta(minutes=1)).strftime("%H:%M")
-    if arrival>datetime.now(MSK).strftime("%H:%M"): arrival="00:00"
+    if arrival>datetime.now(MSK).strftime("%H:%M"):
+        arrival="00:00"
     a.process(msg(32,ILYA,STAFF,"Да, в "+arrival,reply_to_message={"message_id":prompt}))
     assert a.staff_v14.task(n)["user_id"] is None
     a.process(msg(33,ARTEM,STAFF,"Да, в "+arrival,reply_to_message={"message_id":prompt}))
@@ -661,7 +662,8 @@ def test_compact_assignment_and_deadline_digest_not_message_per_task(setup,monke
     now=datetime.now(timezone.utc)
     due=(now+timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
     store.conn.execute("UPDATE task_details SET due_at_utc=? WHERE item_id IN (?,?)",(due,n,q))
-    a.staff_v14.tick(now);a.staff_v14.tick(now)
+    a.staff_v14.tick(now)
+    a.staff_v14.tick(now)
     rows=out(store,"r14:group:compact-digest:")
     assert len(rows)==1
     assert f"#{n}" in rows[0]["text"] and f"#{q}" in rows[0]["text"]
@@ -747,7 +749,8 @@ def test_owner_progress_shift_assignment_and_existing_report_no_double_notice(se
     n,m=compact_proposal(setup,20,"Проверить воду","shift")
     assert not out(store,"r14:owner-progress:")
     a.staff_v14.mark_attendance(ARTEM,"На смене")
-    a.staff_v14.tick(today());a.staff_v14.tick(today())
+    a.staff_v14.tick(today())
+    a.staff_v14.tick(today())
     drain(s,store,api)
     assert len(out(store,"r14:owner-progress:"))==1
     a.process(msg(40,ARTEM,STAFF,f"/report {n} Вода проверена"))
@@ -755,7 +758,8 @@ def test_owner_progress_shift_assignment_and_existing_report_no_double_notice(se
     assert len([r for r in out(store,f"r14:review:{n}:") if r["target_chat_id"]==OWNER])==1
     drain(s,store,api)
     data=f"r14:close:{n}:{a.staff_v14.task(n)['revision']}"
-    a.staff_v14.tick(today());drain(s,store,api)
+    a.staff_v14.tick(today())
+    drain(s,store,api)
     a.process(callback(41,STAS,STAFF,button(store,STAFF,data),data))
     assert a.staff_v14.task(n)["status"]=="done"
     assert len(out(store,"r14:owner-progress:"))==2

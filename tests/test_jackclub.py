@@ -1,11 +1,12 @@
 import unittest
 from datetime import datetime,date,timedelta
 from decimal import Decimal as D
-from ops_agent.jackclub.engine import *
-from ops_agent.jackclub.schedule import *
+from ops_agent.jackclub.engine import MSK, Event, Rules, calculate, import_rows, Approval, authorized_payload, digest
+from ops_agent.jackclub.schedule import COPY_FIELDS, ScheduleItem, prepare, publication_payload
 
 T=datetime(2026,11,28,19,tzinfo=MSK)
-C='9990000001'; C2='9990000002'
+C='9990000001'
+C2='9990000002'
 def ev(dish,minutes=1,qty=1,c=C,order='a',comment='',sid=''):
     return Event(order,dish,T+timedelta(minutes=minutes),D(qty),c,'Player',comment,sid)
 def rules(**kw):
@@ -14,43 +15,78 @@ def calc(rows,r=None,known=(C,C2)):
     return calculate(rows,r or rules(),T,T+timedelta(hours=10),known)
 class TestEngine(unittest.TestCase):
     def test_bank_and_midnight(self):
-        x=calc([ev('Энтри'),ev('ФриАдон'),ev('Финишгейм',450),ev('Энтри',c=C2,order='b'),ev('Финишгейм',430,c=C2,order='b')]);self.assertEqual(x.bank,5300);self.assertEqual(x.players[0].rating,1590);self.assertTrue(x.ready)
+        x=calc([ev('Энтри'),ev('ФриАдон'),ev('Финишгейм',450),ev('Энтри',c=C2,order='b'),ev('Финишгейм',430,c=C2,order='b')])
+        self.assertEqual(x.bank,5300)
+        self.assertEqual(x.players[0].rating,1590)
+        self.assertTrue(x.ready)
     def test_late_closed_old_order_same_player(self):
         x=calc([ev('Энтри',-7*1440,order='old'),ev('БаунтиРед 1',-7*1440+30,order='old'),ev('Финишгейм',-7*1440+60,order='old'),ev('Энтри'),ev('Финишгейм',450)])
-        self.assertTrue(x.ready);self.assertEqual(x.bank,5100);self.assertEqual(x.players[0].kills,0);self.assertEqual(len(x.players),1);self.assertIn('prior_period_excluded',{i.code for i in x.issues})
+        self.assertTrue(x.ready)
+        self.assertEqual(x.bank,5100)
+        self.assertEqual(x.players[0].kills,0)
+        self.assertEqual(len(x.players),1)
+        self.assertIn('prior_period_excluded',{i.code for i in x.issues})
     def test_mixed_period_order_blocks_ambiguous_identity(self):
         x=calc([ev('Энтри',-1440),ev('Энтри'),ev('Финишгейм',60)])
-        self.assertFalse(x.ready);self.assertIn('mixed_period_order',{i.code for i in x.issues});self.assertEqual(x.bank,5100)
+        self.assertFalse(x.ready)
+        self.assertIn('mixed_period_order',{i.code for i in x.issues})
+        self.assertEqual(x.bank,5100)
     def test_after_interval_requires_review(self):
         x=calc([ev('Энтри'),ev('Финишгейм',60),ev('ФриАдон',601)])
-        self.assertFalse(x.ready);self.assertIn('after_period_excluded',{i.code for i in x.issues})
+        self.assertFalse(x.ready)
+        self.assertIn('after_period_excluded',{i.code for i in x.issues})
     def test_bounty_half_gold_and_double(self):
-        x=calc([ev('Энтри'),ev('БаунтиГрин 0.5'),ev('БаунтиГолд 1'),ev('Финишгейм',60)],rules(bounty_multiplier=2));self.assertEqual(x.players[0].rating,1655);self.assertEqual(x.players[0].kills,1)
+        x=calc([ev('Энтри'),ev('БаунтиГрин 0.5'),ev('БаунтиГолд 1'),ev('Финишгейм',60)],rules(bounty_multiplier=2))
+        self.assertEqual(x.players[0].rating,1655)
+        self.assertEqual(x.players[0].kills,1)
     def test_ko_and_avangard(self):
-        x=calc([ev('Энтри'),ev('КО',qty=3),ev('БаунтиРед 0.5'),ev('Финишгейм',60)],rules(knockout_mode='ko',rating_multiplier=D('1.2')));self.assertEqual(x.players[0].kills,3);self.assertEqual(x.players[0].rating,1896)
+        x=calc([ev('Энтри'),ev('КО',qty=3),ev('БаунтиРед 0.5'),ev('Финишгейм',60)],rules(knockout_mode='ko',rating_multiplier=D('1.2')))
+        self.assertEqual(x.players[0].kills,3)
+        self.assertEqual(x.players[0].rating,1896)
     def test_recover_comment(self):
-        x=calc([ev('Энтри',c='',comment='Алексей 8 (999) 000-00-01'),ev('Финишгейм',60,c='')]);self.assertTrue(x.ready);self.assertEqual(x.players[0].name,'Алексей');self.assertEqual(x.players[0].card,C)
+        x=calc([ev('Энтри',c='',comment='Алексей 8 (999) 000-00-01'),ev('Финишгейм',60,c='')])
+        self.assertTrue(x.ready)
+        self.assertEqual(x.players[0].name,'Алексей')
+        self.assertEqual(x.players[0].card,C)
     def test_conflict_blocks(self):
-        x=calc([ev('Энтри',comment='89990000002'),ev('Финишгейм',60)]);self.assertFalse(x.ready);self.assertRaises(ValueError,import_rows,x)
+        x=calc([ev('Энтри',comment='89990000002'),ev('Финишгейм',60)])
+        self.assertFalse(x.ready)
+        self.assertRaises(ValueError,import_rows,x)
     def test_missing_finish(self): self.assertFalse(calc([ev('Энтри')]).ready)
     def test_unknown_player(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60)],known=()).ready)
     def test_unverified_roster(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60)],known=None).ready)
     def test_no_ko(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60)],rules(knockout_mode='ko')).ready)
     def test_wrong_approval(self):
-        x=calc([ev('Энтри'),ev('Финишгейм',60)]);h=x.fingerprint();a=[Approval(h,1,'artem'),Approval(h,2,'owner')];self.assertEqual(authorized_payload(x,a,1,2)['rows'][0]['Phone'],'7'+C);self.assertRaises(ValueError,authorized_payload,x,a[::-1],1,2)
+        x=calc([ev('Энтри'),ev('Финишгейм',60)])
+        h=x.fingerprint()
+        a=[Approval(h,1,'artem'),Approval(h,2,'owner')]
+        self.assertEqual(authorized_payload(x,a,1,2)['rows'][0]['Phone'],'7'+C)
+        self.assertRaises(ValueError,authorized_payload,x,a[::-1],1,2)
     def test_changed_rules_invalidates(self):
-        x=calc([ev('Энтри'),ev('Финишгейм',60)]);h=x.fingerprint();y=calc([ev('Энтри'),ev('Финишгейм',60)],rules(tables=3));self.assertRaises(ValueError,authorized_payload,y,[Approval(h,1,'artem'),Approval(h,2,'owner')],1,2)
+        x=calc([ev('Энтри'),ev('Финишгейм',60)])
+        h=x.fingerprint()
+        y=calc([ev('Энтри'),ev('Финишгейм',60)],rules(tables=3))
+        self.assertRaises(ValueError,authorized_payload,y,[Approval(h,1,'artem'),Approval(h,2,'owner')],1,2)
     def test_place_15(self):
-        rows=[]; known=[]
+        rows=[]
+        known=[]
         for i in range(15):
-            c=f'999000{i:04d}';known.append(c);rows.extend([ev('Энтри',c=c,order=c),ev('Финишгейм',60+i,c=c,order=c),ev('БаунтиГолд 1',c=c,order=c)])
-        x=calc(rows,rules(tables=3),known);self.assertEqual(x.players[14].rating,100);self.assertEqual(x.players[14].kills,0)
+            c=f'999000{i:04d}'
+            known.append(c)
+            rows.extend([ev('Энтри',c=c,order=c),ev('Финишгейм',60+i,c=c,order=c),ev('БаунтиГолд 1',c=c,order=c)])
+        x=calc(rows,rules(tables=3),known)
+        self.assertEqual(x.players[14].rating,100)
+        self.assertEqual(x.players[14].kills,0)
     def test_duplicate_source(self): self.assertFalse(calc([ev('Энтри',sid='1'),ev('Энтри',sid='1'),ev('Финишгейм',60)]).ready)
     def test_same_finish(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60),ev('Энтри',c=C2,order='b'),ev('Финишгейм',60,c=C2,order='b')]).ready)
     def test_table_required(self): self.assertRaises(ValueError,rules,tables=0)
     def test_schedule(self):
         h=dict(id=1,status='INACTIVE',title='Classic',location='Club',max_participants=40,max_waitlist=10,icon='x',features=['a'],general_rules='rules',started_at=T)
-        d=prepare([ScheduleItem(date(2026,12,4),'classic'),ScheduleItem(date(2026,12,5),'classic')],[h]);self.assertIn('19:10',d[0]['started_at']);self.assertIn('19:00',d[1]['started_at']);self.assertEqual(d[0]['source_id'],1);self.assertEqual(publication_payload(d,1,2,digest(d),{1,2})['drafts'],d)
+        d=prepare([ScheduleItem(date(2026,12,4),'classic'),ScheduleItem(date(2026,12,5),'classic')],[h])
+        self.assertIn('19:10',d[0]['started_at'])
+        self.assertIn('19:00',d[1]['started_at'])
+        self.assertEqual(d[0]['source_id'],1)
+        self.assertEqual(publication_payload(d,1,2,digest(d),{1,2})['drafts'],d)
     def test_schedule_dev_fields(self):
         h=dict(id=1,status='INACTIVE',title='classic',started_at=datetime(2026,12,1,19,10,tzinfo=MSK),**{k:'x' for k in COPY_FIELDS if k!='title'},buy_in=1000,currency='RUB',registerable=True)
         d=prepare([ScheduleItem(date(2026,12,4),'classic')],[h])[0]
@@ -67,4 +103,5 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(draft['fields']['icon'],'latest')
         self.assertEqual(prepare([ScheduleItem((now+timedelta(days=5)).date(),'classic')],[future,active])[0]['status'],'needs_information')
     def test_schedule_unknown(self): self.assertEqual(prepare([ScheduleItem(date(2026,12,4),'new')],[])[0]['status'],'needs_information')
-if __name__=='__main__': unittest.main()
+if __name__=='__main__':
+    unittest.main()
