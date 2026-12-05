@@ -6,11 +6,12 @@ Never start a rating job or interpret a reply as an approval here.
 """
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from .multichat import observation_text
 from .owner_capabilities import authenticated
-from .jackclub.engine import card, classify, MSK
+from .jackclub.engine import card, classify, PHONE, MSK
 
 DOC=re.compile(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(?::(?:pre|watch))?(?::r[1-9]\d*)?")
 ANSWER=re.compile(r"owner-rating-issues:([1-9]\d*):[1-9]\d*")
@@ -55,6 +56,35 @@ def caption_summary(result):
     if len(counts)>5:parts.append("другие — в Excel")
     return "Причины: "+"; ".join(parts)+"."
 
+def player_events(result,snapshot,identity,kinds):
+    """Match the original engine's order identity and valid gaming rows."""
+    groups=defaultdict(list);seen=set()
+    for e in snapshot.get("events",[]):
+        try:
+            t=datetime.fromisoformat(e["time"])
+            if not result.start<=t<result.end:continue
+            sid=e.get("source_id")
+            if sid and sid in seen:continue
+            if sid:seen.add(sid)
+            if e.get("order"):groups[e["order"]].append((e,t))
+        except (KeyError,ValueError,TypeError):continue
+    rows=[]
+    for order,items in groups.items():
+        explicit={card(e.get("card")) for e,t in items if str(e.get("card") or "").strip()}
+        comments={card(m.group()) for e,t in items for m in PHONE.finditer(e.get("comment") or "")}
+        comments.discard(None)
+        if None in explicit or len(explicit)>1 or len(comments)>1 or (explicit and comments and explicit!=comments):continue
+        if (explicit or comments)!={identity}:continue
+        for e,t in items:
+            kind,factor=classify(e.get("dish",""))
+            if kind not in kinds:continue
+            try:
+                q=Decimal(str(e["quantity"]))
+                if not q.is_finite() or q<=0 or q>100000 or q!=q.to_integral_value():continue
+            except (InvalidOperation,KeyError,ValueError,TypeError):continue
+            rows.append((t,clean(e["dish"],60),q*factor,clean(order,100)))
+    return sorted(rows)
+
 def details(result,snapshot):
     rows=[]
     for i in result.issues:
@@ -64,7 +94,11 @@ def details(result,snapshot):
         if i.code=="entry_count" and player:
             label+=f": Entry {player.quantities[0]}, Free Entry {player.quantities[1]}; требуется суммарно 1"
         elif i.code=="finish_count" and player:
-            label+=": отсутствует" if player.finish is None else ": больше одного; требуется ровно 1"
+            events=player_events(result,snapshot,i.subject,{"финишгейм"})
+            if events or player.finish is None:
+                label+=f": {sum((e[2] for e in events),Decimal(0))}; требуется ровно 1"
+            else:
+                label+=": больше одного; требуется ровно 1"
         elif i.code=="missing_card":
             events=[]
             for e in snapshot.get("events",[]):
@@ -76,6 +110,12 @@ def details(result,snapshot):
                 except (KeyError,ValueError,TypeError):continue
             if events:
                 label+="; "+", ".join(f"{dish} ×{q} в {t.astimezone(MSK):%H:%M}" for t,dish,q in sorted(events)[:8])
+        if player and i.code in ("entry_count","finish_count"):
+            kinds={"энтри","фриэнтри"} if i.code=="entry_count" else {"финишгейм"}
+            evidence=player_events(result,snapshot,i.subject,kinds)
+            if evidence:
+                label+=". Записи: "+"; ".join(f"{dish} ×{q} в {t.astimezone(MSK):%d.%m %H:%M}, заказ {order}" for t,dish,q,order in evidence[:4])
+                if len(evidence)>4:label+="; остальные — в Excel"
         rows.append({"code":i.code,"subject":subject,"detail":label,"blocking":i.blocking})
     return rows
 
