@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from datetime import datetime, timezone
 import os, sqlite3
-from .engine import Approval, authorized_payload
+from .engine import Approval, authorized_payload, import_rows
 
 class ReviewStore:
     def __init__(self,path,artem_id,owner_id,supervisors=()):
@@ -64,3 +64,48 @@ class ReviewStore:
         if self.approved_by(result,file_hash)!=self.artem_id: raise ValueError('staging requires distinct reviewers')
         h=result.fingerprint()
         return authorized_payload(result,[Approval(h,self.artem_id,'artem'),Approval(h,self.owner_id,'owner')],self.artem_id,self.owner_id)
+
+    def submit_owner(self,result,file_hash):
+        """New owner-only policy; never fabricate employee audit entries."""
+        if not result.ready or result.rules.tables_confirmed_by not in self.preliminary_reviewers:
+            raise ValueError("unverified calculation")
+        if len(file_hash)!=64 or any(c not in "0123456789abcdef" for c in file_hash):
+            raise ValueError("invalid file hash")
+        t,h=result.rules.tournament_id,result.fingerprint()
+        with closing(self.connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            old=db.execute("SELECT digest,file_hash,state FROM reviews WHERE tournament=?",(t,)).fetchone()
+            if old and old[:2]==(h,file_hash) and old[2] in ("awaiting_owner_direct","approved_owner"):
+                return old[2]
+            db.execute("INSERT INTO reviews VALUES(?,?,?,?) ON CONFLICT(tournament) DO UPDATE SET digest=excluded.digest,file_hash=excluded.file_hash,state=excluded.state",(t,h,file_hash,"awaiting_owner_direct"))
+            self.log(db,t,h,0,"submit_owner")
+            return "awaiting_owner_direct"
+
+    def decide_owner(self,t,h,file_hash,actor,accept):
+        if type(actor) is not int or actor!=self.owner_id or type(accept) is not bool:
+            raise ValueError("owner required")
+        with closing(self.connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT digest,file_hash,state FROM reviews WHERE tournament=?",(str(t),)).fetchone()
+            if not row or row[:2]!=(h,file_hash):
+                raise ValueError("stale owner approval")
+            state=row[2]
+            new="approved_owner" if accept else "rejected"
+            if state==new:
+                return new
+            if state!="awaiting_owner_direct":
+                raise ValueError("wrong owner review state")
+            db.execute("UPDATE reviews SET state=? WHERE tournament=?",(new,str(t)))
+            self.log(db,str(t),h,actor,new)
+            return new
+
+    def owner_payload(self,result,file_hash):
+        t,h=result.rules.tournament_id,result.fingerprint()
+        with closing(self.connect()) as db:
+            row=db.execute("SELECT digest,file_hash,state FROM reviews WHERE tournament=?",(t,)).fetchone()
+            if row!=(h,file_hash,"approved_owner"):
+                raise ValueError("exact owner-approved file and calculation required")
+            actor=db.execute("SELECT actor FROM audit WHERE tournament=? AND digest=? AND action='approved_owner' ORDER BY id DESC LIMIT 1",(t,h)).fetchone()
+            if not actor or actor[0]!=self.owner_id:
+                raise ValueError("missing owner approval")
+        return {"tournament_id":t,"idempotency_key":h,"rows":import_rows(result)}
