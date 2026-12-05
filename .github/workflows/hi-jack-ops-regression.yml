@@ -11,11 +11,14 @@ on:
       - feature/hj-ops-production-foundation
       - feature/jack6-agent-runtime
       - feature/jack62-deterministic-schedule
+      - feature/jack8-unified-owner-control
   pull_request:
     paths:
       - 'ops_agent/**'
       - 'tests/test_ops_*.py'
       - 'tests/test_jackclub*.py'
+      - 'tests/test_jack7*.py'
+      - 'tests/test_jack8*.py'
       - 'deploy/jack6-*'
       - 'deploy/jack-dev-installer.py'
       - '.github/workflows/hi-jack-ops-regression.yml'
@@ -44,6 +47,6 @@ jobs:
       - name: Full R1 and R2.1 regression
         run: python -m pytest -q -p no:cacheprovider tests/test_ops_*.py
       - name: JACK CLUB regression
-        run: python -m pytest -q -p no:cacheprovider --noconftest tests/test_jackclub*.py
+        run: python -m pytest -q -p no:cacheprovider --noconftest tests/test_jackclub*.py tests/test_jack7*.py tests/test_jack8*.py
       - name: Offline demo
         run: python -m ops_agent.bot --demo
