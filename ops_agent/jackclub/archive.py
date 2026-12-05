@@ -29,7 +29,10 @@ class Archive:
         finally: os.unlink(tmp)
     def save(self,result,report,events,cards,preview=None,source_issues=(),corrections=()):
         key=result.fingerprint()
-        data={"rules":asdict(result.rules),"start":result.start.isoformat(),"end":result.end.isoformat(),
+        rules=asdict(result.rules)
+        if result.rules.bank_base is None:
+            rules.pop("bank_base");rules.pop("prize_places")
+        data={"rules":rules,"start":result.start.isoformat(),"end":result.end.isoformat(),
               "events":[asdict(e) for e in events],"roster":list(cards),"source":report,"preview":preview,"source_issues":[asdict(x) for x in source_issues],"corrections":list(corrections)}
         metadata=self.location(key,".json")
         encoded=json.dumps(data,default=str,ensure_ascii=False,sort_keys=True).encode()
