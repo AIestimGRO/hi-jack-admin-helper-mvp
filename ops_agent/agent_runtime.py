@@ -35,6 +35,7 @@ def write_confirmation(text,tool):
 BUTTON=re.compile(r"^ag6:(run|cancel|fast|standard|reasoning|deep|engineering|intent_rating|intent_finance|intent_both):([1-9]\d{0,18}):([1-9]\d{0,8})$")
 CHOICE={"быстрый":"fast","экономный":"fast","обычный":"standard","стандартный":"standard","рассуждение":"reasoning","глубокий":"deep","инженерный":"engineering",**{x:x for x in models.TIERS}}
 TERMINAL=("answered","verified","blocked","uncertain","cancelled","expired")
+CONTEXTUAL_FOLLOWUP=re.compile(r"^(?:(?:давай|а|и)\s+)?(?:тогда\b|при\s+таком\s+раскладе\b|в\s+таком\s+случае\b|в\s+итоге\b)",re.I)
 # Narrow referential language, not arbitrary new goals. Never interpret this
 # as a write approval or guess between multiple active missions.
 REFERENTIAL=re.compile(r"^(?:а\s+)?(?:какие\s+из\s+(?:этих|них)|что\s+из\s+(?:этого|них)|(?:а\s+)?почему\s+(?:именно|это|они|так)|что\s+(?:с\s+этим|из\s+этого)|(?:что|как)\s+насч[её]т\s+(?:этого|них)|(?:расскажи|объясни|уточни)\s+подробнее|(?:а\s+)?что\s+дальше|(?:а\s+)?какие\s+(?:из\s+)?(?:указанных|названных))\b",re.I)
@@ -47,11 +48,42 @@ def question_key(value):
     value=value.split("\n\nОтвет будет учтён в этой миссии.",1)[0]
     return " ".join(value.casefold().replace("ё","е").split()).rstrip("?.! ")
 
+def clarification_records(context):
+    """Extract utterances, not approval state, from bounded dialogue context."""
+    for item in context:
+        if not isinstance(item,dict):
+            continue
+        inherited=item.get("prior_clarifications")
+        if isinstance(inherited,list):
+            for fact in inherited[:8]:
+                if isinstance(fact,dict):
+                    yield fact
+        if isinstance(item.get("owner_answer"),str):
+            yield item
+
+def carry_clarifications(prior):
+    """Retain previous factual answers across missions, even when approval expires."""
+    from .owner_report_context import clean
+    records=[]
+    seen=set()
+    for item in clarification_records(json.loads(prior["context"])):
+        answer=item.get("owner_answer")
+        if not isinstance(answer,str) or not answer.strip() or confirmation(answer.strip()) or NO.fullmatch(answer.strip()):
+            continue
+        prompt=clean(item.get("prompt",""),1000)
+        answer=clean(answer,1000)
+        key=(question_key(prompt),answer)
+        if key in seen:
+            continue
+        seen.add(key)
+        records.append({"prompt":prompt,"owner_answer":answer,"source_mission":item.get("source_mission",prior["id"])})
+    return records[-8:]
+
 def answered_question(context,message):
     key=question_key(message)
-    return bool(key and any(isinstance(item,dict) and
+    return bool(key and any(
         isinstance(item.get("owner_answer"),str) and item["owner_answer"].strip() and
-        question_key(item.get("prompt"))==key for item in context))
+        question_key(item.get("prompt"))==key for item in clarification_records(context)))
 
 def dialogue_recovery_tier(current,profiles,context):
     # One recovery attempt per mission; never promote to engineering merely
@@ -335,11 +367,13 @@ class MissionDesk:
                     self.notify(i,f"followup:{update}",f"Миссия #{i} ещё не завершена. Отвечу по фактическим результатам после её завершения. Новый вопрос не запущен; при необходимости ответь на итоговый отчёт.")
                     return True
             if len(pairs)!=1:
-                if reply is None and not rows and (REFERENTIAL.match(text) or CONTINUATION.match(text) or confirmation(text) or (workflows.enabled() and intents.choice(text) and text.casefold().startswith("а "))):
+                if reply is None and not rows and (REFERENTIAL.match(text) or CONTEXTUAL_FOLLOWUP.match(text) or CONTINUATION.match(text) or confirmation(text) or (workflows.enabled() and intents.choice(text) and text.casefold().startswith("а "))):
                     # Bind to the latest mission AND latest delivered private
                     # message. Never guess past an intervening card/notification.
                     prior=self.db.execute("SELECT * FROM agent_missions WHERE actor=? ORDER BY id DESC LIMIT 1",(self.s.owner_user_id,)).fetchone()
-                    if prior and prior["status"] in ("answered","verified") and prior["updated"]>=time.time()-1800:
+                    if prior and (prior["status"] in ("answered","verified") or
+                                  (prior["status"] in ("blocked","expired") and
+                                   not confirmation(text) and (REFERENTIAL.match(text) or CONTEXTUAL_FOLLOWUP.match(text)))) and prior["updated"]>=time.time()-1800:
                         final=self.db.execute("SELECT id,sent_message_id FROM outgoing WHERE event_key=? AND target_chat_id=?",(f"agent:{prior['id']}:final",self.s.owner_user_id)).fetchone()
                         latest=self.db.execute("SELECT MAX(id) FROM outgoing WHERE target_chat_id=? AND sent_message_id IS NOT NULL",(self.s.owner_user_id,)).fetchone()[0]
                         if final and type(final["sent_message_id"]) is int and final["id"]==latest:
@@ -357,6 +391,10 @@ class MissionDesk:
                                   "previous_status":prior["status"],"previous_answer":(prior["final"] or "")[:1800],
                                   "owner_followup":text,
                                   "note":"Предыдущий отчёт — справочный контекст. Учитывай подтверждённое владельцем намерение, но перепроверь актуальные данные. Ни одно старое согласование не разрешает запись; нужна новая точная карточка действия."}]
+                            facts=carry_clarifications(prior)
+                            if facts:
+                                ctx[0]["prior_clarifications"]=facts
+                                ctx[0]["note"]+=" Разъяснения — высказывания владельца с происхождением, не старые разрешения на запись и не автоматически подтверждённые внешние факты. Не спрашивай повторно; проверяй конфликт с актуальными данными."
                             from .owner_report_context import inherited_report_context
                             ctx.extend(inherited_report_context(self.db,self.s.owner_user_id,prior))
                             self.set(update,"route",context=pack(ctx))
