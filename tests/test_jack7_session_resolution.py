@@ -137,3 +137,84 @@ def test_report_bound_proposal_rejects_invalid_context(archived_session,change):
         p["corrections"]=[patch()]
     with pytest.raises(ValueError):
         propose_report_session(archive,p,revision,artifact,pair,actor,"Подтверждено возобновление игры")
+
+
+@pytest.mark.parametrize("actor",[123,456])
+def test_confirmed_session_enters_existing_worker_once(archived_session,monkeypatch,actor):
+    import sqlite3
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from ops_agent.jackclub.desk import ClubDesk
+    from ops_agent.jackclub.engine import digest
+    from dataclasses import asdict
+    from ops_agent.jackclub.rating_worker import ensure_schema,run_one
+    archive,p,pair,_=archived_session
+    p.update(tables=2,title="Synthetic",raw_events_hash=digest([asdict(e) for e in sample()]))
+    desk=ClubDesk.__new__(ClubDesk)
+    desk.db=sqlite3.connect(":memory:")
+    desk.db.row_factory=sqlite3.Row
+    desk.db.executescript("""
+        CREATE TABLE jc_jobs(id INTEGER PRIMARY KEY,kind TEXT,state TEXT,payload TEXT);
+        CREATE TABLE jc_audit(job_id INTEGER,actor INTEGER,action TEXT);
+    """)
+    ensure_schema(desk.db)
+    desk.db.execute("INSERT INTO jc_jobs VALUES(1,'rating','blocked',?)",(json.dumps(p),))
+    desk.s=SimpleNamespace(owner_user_id=456)
+    desk.artem=123
+    desk.reviewers={123,456,789}
+    desk.staff=-100
+    desk.archive=Mock(return_value=archive)
+    desk.queue=Mock()
+    desk.ask_tables=Mock()
+    monkeypatch.setenv("HJOPS_RATING_WORKER_ENABLED","true")
+    with desk.db:
+        with pytest.raises(ValueError):
+            desk.accept_report_session(1,2,p["artifact"],pair,789,"Подтверждено возобновление игры")
+        desk.accept_report_session(1,2,p["artifact"],pair,actor,"Подтверждено возобновление игры")
+        with pytest.raises(ValueError):
+            desk.accept_report_session(1,2,p["artifact"],pair,actor,"Подтверждено возобновление игры")
+    _,state,queued=desk.get(1)
+    assert state=="calculating"
+    assert queued["session_recalc"]["tables_actor"]==123
+    assert queued["session_recalc"]["patch"]["actor"]==actor
+    assert desk.db.execute("SELECT COUNT(*) FROM jc_rating_work").fetchone()[0]==1
+    desk.compute_rating=Mock(side_effect=ValueError("source changed"))
+    assert run_one(desk,Mock())
+    assert desk.get(1)==("rating","blocked",p)
+    desk.ask_tables.assert_not_called()
+    assert not run_one(desk,Mock())
+
+
+def test_session_calculation_preserves_original_table_approval(archived_session,monkeypatch):
+    from dataclasses import asdict
+    from unittest.mock import Mock
+    from ops_agent.jackclub.desk import ClubDesk
+    from ops_agent.jackclub.engine import digest
+    archive,p,_,_=archived_session
+    rows=sample()
+    raw_hash=digest([asdict(e) for e in rows])
+    rule_hash=digest({"title":"Synthetic","description":"Synthetic"})
+    p.update(title="Synthetic",description="Synthetic",source_rule_hash=rule_hash,tables=2,
+             mechanics={"knockout_mode":"bounty","bounty_multiplier":1,"rating_multiplier":"1"},
+             session_recalc={"patch":dict(patch(),actor=456),"raw_hash":raw_hash,"tables_actor":123})
+    read=Mock()
+    read.get.return_value={"item":{"title":"Synthetic","general_rules":"Synthetic","features":[]}}
+    monkeypatch.setattr("ops_agent.jackclub.desk.clients",lambda:(read,None))
+    monkeypatch.setattr("ops_agent.jackclub.desk.source",lambda *args:({"items":[]},rows))
+    monkeypatch.setattr("ops_agent.jackclub.desk.roster",lambda read:[CARD])
+    monkeypatch.setattr("ops_agent.jackclub.desk.rating_writer",lambda:None)
+    desk=ClubDesk.__new__(ClubDesk)
+    desk.archive=Mock(return_value=archive)
+    changed=copy.deepcopy(p)
+    changed["session_recalc"]["raw_hash"]="0"*64
+    with pytest.raises(ValueError):
+        desk.compute_rating(1,changed,456,2)
+    new,result=desk.compute_rating(1,p,456,2)
+    assert result.rules.tables_confirmed_by==123
+    assert result.players[0].quantities[:4]==(D(1),D(0),D(4),D(0))
+    assert {i.code for i in result.issues if i.blocking}=={"missing_card"}
+    assert new["revision"]==3
+    assert "session_recalc" not in new
+    assert new["corrections"][0]["actor"]==456
+    assert archive.load(new["artifact"])[0].fingerprint()==result.fingerprint()

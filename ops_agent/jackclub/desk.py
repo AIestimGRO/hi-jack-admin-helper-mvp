@@ -226,6 +226,32 @@ class ClubDesk:
         self.queue(f"tables:{i}:{p['revision']}",self.staff,
             f"Артём или руководство, {p['title']} #{p['tid']}. Интервал: {p['start']} — {p['end']}.\nПодтверди, что все игровые счета закрыты, интервал верен, и сколько столов было одновременно.\nПредлагаемые правила: килы {m['knockout_mode']}, баунти ×{m['bounty_multiplier']}, рейтинг ×{m['rating_multiplier']}.\nЕсли правила или время не совпадают, не подтверждай — сообщи руководителю.",
             [("До 2 столов, данные верны",f"jc:t2:{i}"),("Более 2, данные верны",f"jc:t3:{i}"),("Есть вопросы",f"jc:reject:{i}")])
+    def accept_report_session(self,i,revision,artifact,issue_numbers,actor,reason):
+        """Reserve a confirmed, report-bound correction for the existing rating worker.
+
+        The caller must authenticate the private message and bind its report receipt.
+        Only the owner and Artem may resolve blocked sessions; never approve publication.
+        """
+        from .corrections import propose_report_session
+        from .rating_worker import enabled, enqueue, pending
+        if actor not in {self.s.owner_user_id,self.artem} or not enabled():
+            raise ValueError("session resolution unavailable")
+        kind,state,p=self.get(i)
+        if kind!="rating" or state!="blocked" or pending(self.db,i):
+            raise ValueError("report is not available for correction")
+        archive=self.archive()
+        patch=propose_report_session(archive,p,revision,artifact,issue_numbers,actor,reason)
+        old,_=archive.load(artifact)
+        if (p.get("tables")!=old.rules.tables or not p.get("raw_events_hash") or
+                old.rules.tables_confirmed_by not in self.reviewers):
+            raise ValueError("table confirmation or raw source unavailable")
+        p=dict(p,session_recalc={"patch":patch,"raw_hash":p["raw_events_hash"],
+                                "tables_actor":old.rules.tables_confirmed_by})
+        if not enqueue(self,i,p,actor,"prepare",tables=old.rules.tables):
+            raise ValueError("calculation already pending")
+        self.audit(i,actor,"session_clarification_accepted")
+        return i
+
     def prepare_rating(self,i,p,actor,tables):
         from .rating_worker import enabled, enqueue
         if enabled():
@@ -240,12 +266,20 @@ class ClubDesk:
         report,events=source(read,p["tid"],start,end);cards=roster(read)
         t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
         if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]: raise ValueError("Tournament rules changed")
+        session=p.get("session_recalc")
+        raw_events=list(events)
+        raw_hash=digest([asdict(e) for e in raw_events])
+        tables_actor=actor
+        if session:
+            if raw_hash!=session["raw_hash"] or p["tables"]!=tables:
+                raise ValueError("source changed since clarification")
+            tables_actor=session["tables_actor"]
+            p["corrections"]=[*p.get("corrections",[]),session["patch"]]
         p["revision"]+=1;p["tables"]=tables
         m=p["mechanics"]
         # The approved rule snapshot is independent of historical mutable settings.
-        rules=Rules(str(p["tid"]),p["title"],p["description"] or p["title"],f"jc:{i}:{p['revision']}",f"miniapp:{p['source_rule_hash']}; tables:telegram:{actor}; rules:{p.get('mechanics_evidence','description')}",tables,actor,m["knockout_mode"],m["bounty_multiplier"],Decimal(m["rating_multiplier"]))
-        raw_events=list(events)
-        p["raw_events_hash"]=digest([asdict(e) for e in raw_events])
+        rules=Rules(str(p["tid"]),p["title"],p["description"] or p["title"],f"jc:{i}:{p['revision']}",f"miniapp:{p['source_rule_hash']}; tables:telegram:{tables_actor}; rules:{p.get('mechanics_evidence','description')}",tables,tables_actor,m["knockout_mode"],m["bounty_multiplier"],Decimal(m["rating_multiplier"]))
+        p["raw_events_hash"]=raw_hash
         events,source_issues=apply_corrections(raw_events,p.get("corrections",[]),start,end)
         # Keep the canonical raw report; close time is checked independently of event time.
         current_ids={e.source_id for e in raw_events if start<=e.time<end and classify(e.dish)[0]}
@@ -273,6 +307,7 @@ class ClubDesk:
             except Exception: log.warning("JACK CLUB nickname summary unavailable")
         a=self.archive();key,fh=a.save(result,report,events,cards,p["preview"],source_issues,p.get("corrections",[]));p["artifact"]=key;p["file_hash"]=fh
         p["source_events_hash"]=digest([asdict(e) for e in events])
+        p.pop("session_recalc",None)
         return p,result
     def finish_rating(self,i,p,actor,result):
         fh=p["file_hash"]

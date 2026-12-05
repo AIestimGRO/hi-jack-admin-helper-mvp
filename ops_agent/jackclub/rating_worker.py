@@ -40,7 +40,11 @@ def enqueue(desk,i,p,actor,kind,*,tables=None):
         raise ValueError("Rating worker disabled")
     state=desk.get(i)[1]
     if kind=="prepare":
-        if state!="tables" or actor not in desk.reviewers or tables not in (2,3): raise ValueError("Invalid calculation request")
+        session=p.get("session_recalc")
+        allowed=(state=="tables" and not session) or (
+            state=="blocked" and session and actor in {desk.s.owner_user_id,desk.artem}
+            and tables==p.get("tables") and session["patch"]["actor"]==actor)
+        if not allowed or actor not in desk.reviewers or tables not in (2,3): raise ValueError("Invalid calculation request")
     elif kind=="publish":
         if state!="approved_pending" or actor!=desk.s.owner_user_id: raise ValueError("Invalid publication request")
     elif kind=="recheck":
@@ -79,9 +83,13 @@ def fail(desk,row,error):
         status="uncertain" if kind=="publish" and state=="approved_pending" else "failed"
         desk.db.execute("UPDATE jc_rating_work SET status=?,error=?,updated=? WHERE id=?",(status,error,time.time(),row["id"]))
         if kind=="prepare" and same and state=="calculating":
-            p["revision"]+=1
-            desk.save(row["job_id"],"tables",p,row["actor"])
-            desk.ask_tables(row["job_id"],p)
+            if p.pop("session_recalc",None):
+                desk.save(row["job_id"],"blocked",p,row["actor"])
+                desk.audit(row["job_id"],row["actor"],"session_clarification_recalculation_failed")
+            else:
+                p["revision"]+=1
+                desk.save(row["job_id"],"tables",p,row["actor"])
+                desk.ask_tables(row["job_id"],p)
         if kind=="recheck" and same and state=="rechecking":
             desk.save(row["job_id"],"recheck_failed",p,row["actor"])
         desk.queue(f"work-failure:{row['id']}",desk.s.owner_user_id,
