@@ -259,6 +259,42 @@ class ClubDesk:
         self.audit(i,actor,"session_clarification_accepted")
         return i
 
+    def accept_report_resolution(self,i,revision,selections,resolution_hash,actor):
+        """Apply an exact owner-authorized local resolution, never publish."""
+        from .resolution import resolution
+        from .rating_worker import enabled,enqueue,pending
+        if actor!=self.s.owner_user_id or not enabled():
+            raise ValueError("owner resolution worker unavailable")
+        kind,state,p=self.get(i)
+        if kind!="rating" or state!="blocked" or p.get("revision")!=revision or pending(self.db,i):
+            raise ValueError("stale or unavailable rating resolution")
+        if not p.get("raw_events_hash") or p.get("write_wire"):
+            raise ValueError("source or write reconciliation required")
+        preview,patches=resolution(self.archive(),p,selections,actor)
+        if preview["resolution_hash"]!=resolution_hash:
+            raise ValueError("resolution changed")
+        # Never silently restart a manually published tournament.
+        read,_=clients()
+        regs=list(read.pages(f"/tournaments/{p['tid']}/participants/"))
+        if any(x.get("rankings_calculated") is not False for x in regs):
+            raise ValueError("Mini App already contains results or unknown publication state; explicit recheck required")
+        if preview["legacy_rule_grid"]:
+            # The next owner card selects the independent bank and prize grid.
+            # Bind these exact overlays to the original raw source on that calculation.
+            p["corrections"]=[*p.get("corrections",[]),*patches]
+            p["correction_raw_hash"]=p["raw_events_hash"]
+            self.reviews().invalidate(p["tid"],actor)
+            p["revision"]+=1
+            self.save(i,"tables",p,actor)
+            self.ask_tables(i,p)
+            return "tables"
+        p["session_recalc"]={"patch":patches[0],"additional_patches":patches[1:],
+                            "raw_hash":p["raw_events_hash"],"tables_actor":self.archive().load(p["artifact"])[0].rules.tables_confirmed_by}
+        if not enqueue(self,i,p,actor,"prepare",tables=p["tables"]):
+            raise ValueError("calculation already pending")
+        self.audit(i,actor,"owner_resolution_accepted")
+        return "calculating"
+
     def handle_session_clarification(self,update,message,chat,sender,text):
         """Accept only explicit human confirmation bound to a delivered private report."""
         if not self.cfg or not self.s.sending_enabled:
@@ -317,12 +353,15 @@ class ClubDesk:
         session=p.get("session_recalc")
         raw_events=list(events)
         raw_hash=digest([asdict(e) for e in raw_events])
+        if p.get("correction_raw_hash") and p["correction_raw_hash"]!=raw_hash:
+            raise ValueError("source changed since owner resolution")
         tables_actor=actor
         if session:
             if raw_hash!=session["raw_hash"] or p["tables"]!=tables:
                 raise ValueError("source changed since clarification")
             tables_actor=session["tables_actor"]
-            p["corrections"]=[*p.get("corrections",[]),session["patch"]]
+            p["corrections"]=[*p.get("corrections",[]),session["patch"],*session.get("additional_patches",[])]
+            p["correction_raw_hash"]=raw_hash
         p["revision"]+=1;p["tables"]=tables
         m=p["mechanics"]
         # The approved rule snapshot is independent of historical mutable settings.
