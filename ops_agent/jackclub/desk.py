@@ -294,6 +294,9 @@ class ClubDesk:
         else:
             self.reviews().invalidate(p["tid"],actor)
             self.save(i,"blocked",p,actor)
+            from ..owner_report_context import caption_summary
+            summary=caption_summary(result)
+            if summary: text+="\n"+summary+"\n"
             if live and result.ready and not p["preview"]: text+=" Mini App не подтвердил предварительный импорт."
             self.doc(i,p,self.artem,text+" Исправь данные в iiko или уточни у руководителя. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             for reviewer in sorted(self.approvers-{self.artem}):
