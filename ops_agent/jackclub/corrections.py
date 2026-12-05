@@ -2,7 +2,55 @@
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
-from .engine import Issue,card,stamp
+from collections import defaultdict
+from .engine import Issue,card,stamp,classify,PHONE,FINISH,ENTRY
+
+def _resolve_session(events,target,fields,start,end):
+    """Apply a reviewed selection of exact source rows; do not infer duplicates."""
+    identity=card(target)
+    if not identity or set(fields)!={"primary_ids","finish_ids","keep_primary","keep_finish"}:
+        raise ValueError("invalid session evidence")
+    for key,keep in (("primary_ids","keep_primary"),("finish_ids","keep_finish")):
+        ids=fields[key]
+        if not isinstance(ids,list) or not 1<=len(ids)<=100 or any(not isinstance(x,str) or not x for x in ids) or len(set(ids))!=len(ids) or fields[keep] not in ids:
+            raise ValueError("exact source rows required")
+    if set(fields["primary_ids"]) & set(fields["finish_ids"]):
+        raise ValueError("overlapping session rows")
+    groups=defaultdict(list)
+    for e in events:
+        if start<=stamp(e.time)<end and e.order:
+            groups[e.order].append(e)
+    eligible=[]
+    for order,rows in groups.items():
+        explicit={card(e.card) for e in rows if str(e.card or "").strip()}
+        comments={card(m.group()) for e in rows for m in PHONE.finditer(e.comment or "")}
+        comments.discard(None)
+        if None in explicit or len(explicit)>1 or len(comments)>1 or (explicit and comments and explicit!=comments):
+            continue
+        if (explicit or comments)=={identity}:
+            eligible.extend(rows)
+    primary=[e for e in eligible if classify(e.dish)[0] in ("энтри","фриэнтри")]
+    finish=[e for e in eligible if classify(e.dish)[0]==FINISH]
+    if len({e.order for e in primary+finish})<2 or len(finish)<2:
+        raise ValueError("multiple orders and finishes required")
+    for rows,key in ((primary,"primary_ids"),(finish,"finish_ids")):
+        ids=[e.source_id for e in rows]
+        if len(ids)!=len(set(ids)) or set(ids)!=set(fields[key]) or any(Decimal(str(e.quantity))!=1 for e in rows):
+            raise ValueError("session source changed or quantities ambiguous")
+    expected=set(fields["primary_ids"])|set(fields["finish_ids"])
+    if any(sum(e.source_id==sid for e in events)!=1 for sid in expected):
+        raise ValueError("source identity not unique")
+    kept=next(e for e in finish if e.source_id==fields["keep_finish"])
+    if any(stamp(e.time)>=stamp(kept.time) for e in finish if e is not kept):
+        raise ValueError("latest finish must be unique")
+    earlier=max(stamp(e.time) for e in finish if e is not kept)
+    if not any(classify(e.dish)[0] in ENTRY and e.source_id!=fields["keep_primary"] and earlier<stamp(e.time)<stamp(kept.time) for e in eligible):
+        raise ValueError("resumed play not supported by source")
+    selected=next(e for e in primary if e.source_id==fields["keep_primary"])
+    if stamp(selected.time)>=stamp(kept.time):
+        raise ValueError("primary entry after finish")
+    drop=expected-{fields["keep_primary"],fields["keep_finish"]}
+    return [e for e in events if e.source_id not in drop]
 
 def apply_corrections(events,corrections,start,end):
     events=list(events);issues=[]
@@ -11,6 +59,10 @@ def apply_corrections(events,corrections,start,end):
         if not isinstance(patch,dict) or set(patch)!={"kind","target","fields","reason","actor"}: raise ValueError("invalid correction")
         kind,target,fields,reason,actor=(patch[k] for k in ("kind","target","fields","reason","actor"))
         if not isinstance(target,str) or not target or not isinstance(reason,str) or not 3<=len(reason)<=500 or type(actor) is not int or actor<=0 or not isinstance(fields,dict) or not fields: raise ValueError("correction evidence required")
+        if kind=="resumed_session":
+            events=_resolve_session(events,target,fields,start,end)
+            issues.append(Issue("manual_correction",target,f"Подтверждённое объединение игровой сессии {actor}: {reason}",False))
+            continue
         if kind=="order":
             if not set(fields)<={"card","name"} or "card" not in fields: raise ValueError("order correction must identify player")
             indices=[i for i,e in enumerate(events) if e.order==target and start<=stamp(e.time)<end]
