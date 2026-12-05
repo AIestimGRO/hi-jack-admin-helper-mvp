@@ -82,9 +82,11 @@ TOOLS=(
  Tool("rating_period","Топ рейтинга Mini App за период; явно выбери учётный месяц или фактическую дату","read",{"start":D,"end":D,"basis":E("actual_date","rating_month")},"rating_period"),
  Tool("rating_jobs","Локальные операции расчёта рейтинга, не статус публикации Mini App; без личных данных игроков","read",{},"rating_jobs"),
  Tool("rating_issues","Проверенный архив рейтинга: вопросы, полный подсчёт игровых позиций проблемного игрока в affected_player_evidence (Entry, Re-entry, Add-on, баунти, Finishgame), и условные варианты при повторном Entry. Сначала используй эти факты, не спрашивай владельца о количестве уже доступных позиций. Условные варианты не являются принятыми исправлениями. player_ref привязан к версии отчёта; при продолжении используй report_message_id; [[P1]] раскрывается локально только владельцу. Без записи","read",{"tournament_id":I(),"report_message_id":I(2**53-1,True)},"rating_issues"),
+ Tool("rating_resolution_preview","Локальный проверяемый пересчёт по точным разъяснениям владельца, без записи. selections: JSON массива объектов {kind,issues:[номера]} из rating_issues; kind repeat_entry (реальный повторный вход), duplicate_entry (технический дубль), unlinked_participant (отдельный игрок учитывается в банке и местах, не импортируется). Не угадывай решения владельца. Возвращает точный хеш и остаточные вопросы.","read",{"tournament_id":I(),"revision":I(),"selections":T(2200)},"rating_resolution_preview"),
+ Tool("rating_resolution_apply","Применить только точный предварительный расчёт rating_resolution_preview этой миссии к локальной операции. После единственного подтверждения владельца запускает локальный пересчёт или выбор независимых правил; ничего не публикует и не создаёт пользователей.","write",{"preview_step":I(2**53-1)},"rating_resolution_apply"),
  Tool("schedule_preview","Подготовить параметры будущего турнира по проверенному аналогу. Не создаёт турнир. Опциональные изменения задаются только явно согласованными параметрами; время по умолчанию 19:10 в будни, 19:00 в выходные","read",{"day":D,"title":T(64),"clock":T(5,True),"max_participants":I(500,True),"max_waitlist":Field("nonnegative",500,optional=True),"buy_in":Field("nonnegative",10000000,optional=True),"registerable":Field("bool",optional=True),"location":T(128,True),"rating_month":Field("date",optional=True)},"schedule_preview"),
  Tool("tournament_create","Создать турнир в production по точному подготовленному preview_step этой же миссии. Только после подтверждения владельцем, отдельного разрешения API и живого диспетчера. Проверяет ID, параметры, синхронизацию с партнёром и квитанцию брокера","write",{"preview_step":I(2**53-1)},"tournament_create"),
- Tool("task_create","Создать поручение на сотрудника или смену. Подтверждение владельца обязательно; задача остаётся в штатном процессе согласования","write",{"assignee":T(40),"summary":T(350)},"task_create"),
+ Tool("task_create","Создать поручение на сотрудника или смену. Подтверждение владельца сразу утверждает поручение, без дополнительного сотрудника","write",{"assignee":T(40),"summary":T(350)},"task_create"),
  Tool("task_snapshot","Точная карточка одного поручения, история, состояние и отпечаток для согласования закрытия; включая закрытые","read",{"task_id":I()},"task_snapshot"),
  Tool("task_resolve","Закрыть конкретное поручение как выполненное либо отменённое по явному решению владельца. Сначала task_snapshot; fingerprint из свежей карточки. Отмена не означает выполнение. Требуется отдельное подтверждение","write",{"task_id":I(),"fingerprint":T(64),"outcome":E("completed","cancelled"),"reason":T(350)},"task_resolve"),
  Tool("task_resolve_group","Одним согласованием закрыть связанные задачи с индивидуальными итогами. decisions — JSON массива 2–5 объектов task_id,fingerprint,outcome,reason из свежих task_snapshot. Все переходы атомарны; не отмечай отменённое выполненным","write",{"decisions":T(1700)},"task_resolve_group"),
@@ -92,9 +94,9 @@ TOOLS=(
  Tool("knowledge_save","Сохранить или изменить постоянное правило только по явной просьбе владельца, после knowledge_entry и отдельного подтверждения. Не хранить разовые события как нормативы и не менять полномочия","write",{"key":T(45),"fingerprint":T(64),"value":T(1500)},"knowledge_save"),
  Tool("rating_abandon_local","Отменить только предварительную локальную операцию рейтинга в состоянии tables, revision 0; не изменяет Mini App, не подтверждает правильность рейтинга. Требуется отдельное решение владельца и отпечаток из rating_jobs","write",{"job_id":I(),"fingerprint":T(64),"reason":T(350)},"rating_abandon_local"),
  Tool("review_rating","Проверить публикацию результатов завершённого турнира за конкретную дату МСК, список кандидатов при неоднозначности и состояние локального расчёта. Не запускает расчёт","read",{"day":D},"review_rating"),
- Tool("rating_prepare","Запустить штатную подготовку расчёта одного завершённого турнира после свежей проверки отсутствия публикации и незакрытых операций. Не импортирует рейтинг; отдельное согласование владельца и штатные проверки персонала обязательны","write",{"day":D,"tournament_id":I(),"fingerprint":T(64)},"rating_prepare"),
+ Tool("rating_prepare","Запустить штатную подготовку расчёта одного завершённого турнира после свежей проверки отсутствия публикации и незакрытых операций. Не импортирует рейтинг; достаточно решения владельца, проверки данных обязательны","write",{"day":D,"tournament_id":I(),"fingerprint":T(64)},"rating_prepare"),
  Tool("rating_publication","Текущая публикация рейтинга конкретного турнира в Mini App: агрегированные признаки расчёта, без данных игроков; не проверка правильности очков","read",{"tournament_id":I()},"rating_publication"),
- Tool("rating_start","Запустить штатный процесс расчёта завершённого турнира. Требуется подтверждение исходных данных в STAFF и независимые согласования Excel","write",{"tournament_id":I()},"rating_start"),
+ Tool("rating_start","Запустить штатный процесс расчёта завершённого турнира. Требуется проверка исходных данных и точное решение владельца, сотрудник не обязателен","write",{"tournament_id":I()},"rating_start"),
  Tool("rating_recheck","Запустить штатную перепроверку правил существующего расчёта. Старые согласования сбрасываются только в штатном процессе","write",{"tournament_id":I()},"rating_recheck"),
  Tool("staff_checklist_message","Подготовить сообщение сотруднику в единственный разрешённый STAFF из утверждённого чек-листа, расписания и открытых поручений; только чтение","read",{"employee":E("ilya","artem"),"day":D},"staff_checklist_message"),
  Tool("shift_checklist","Утверждённый шаблон чек-листа смены; не придумывай пункты при его отсутствии","read",{},"shift_checklist"),
@@ -311,6 +313,33 @@ class DomainTools:
             data=read_receipt(self.db,archive,self.s.owner_user_id,anchor,a["tournament_id"]) if anchor is not None else read_latest(self.db,archive,a["tournament_id"])
             return result(data)
         except (OSError,ValueError,TypeError,KeyError):raise ToolBlocked("Проверенный архив расчёта недоступен или версия не совпадает") from None
+    def rating_resolution_preview(self,a,s):
+        from .owner_report_context import latest_job
+        from .jackclub.resolution import resolution
+        try:
+            found=latest_job(self.db,a["tournament_id"])
+            if not found: raise ValueError("report unavailable")
+            j,p=found
+            if j["state"]!="blocked" or p["revision"]!=a["revision"]:
+                raise ValueError("stale revision")
+            selections=json.loads(a["selections"])
+            preview,_=resolution(self.domain().jackclub.archive(),p,selections,self.s.owner_user_id)
+            return result({**preview,"job_id":j["id"]})
+        except (ValueError,TypeError,KeyError,OSError) as exc:
+            raise ToolBlocked("Разъяснение не соответствует актуальному отчёту или требует точного выбора: "+type(exc).__name__) from None
+    def rating_resolution_apply(self,a,s):
+        row=self.db.execute("SELECT result,updated FROM agent_steps WHERE id=? AND mission_id=? AND tool='rating_resolution_preview' AND state='done'",(a["preview_step"],s["mission_id"])).fetchone()
+        if not row or time.time()-row["updated"]>900:
+            raise ToolBlocked("Нужен свежий точный предварительный расчёт этой миссии")
+        d=json.loads(row["result"])["data"]
+        if s["actor"]!=self.s.owner_user_id:
+            raise ToolBlocked("Требуется владелец")
+        with self.db:
+            try:
+                state=self.domain().jackclub.accept_report_resolution(d["job_id"],d["revision"],d["selections"],d["resolution_hash"],s["actor"])
+            except (ValueError,TypeError,KeyError,OSError) as exc:
+                raise ToolBlocked("Локальная операция недоступна или требует сверки: "+type(exc).__name__) from None
+        return result({"job_id":d["job_id"],"tournament_id":d["tournament_id"],"local_state":state,"publication_performed":False})
     def rating_jobs(self,a,s):
         rows=self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' ORDER BY id DESC LIMIT 30").fetchall()
         return result([{"job_id":r[0],"state":r[1],
@@ -608,9 +637,13 @@ class DomainTools:
         with self.db:
             row=self.db.execute("SELECT id,summary,status FROM work_items WHERE update_id=?",(uid,)).fetchone()
             if not row:
-                answer=desk.newtask(self.s.owner_user_id,uid,a["assignee"]+" | "+a["summary"])
+                answer=desk.newtask(self.s.owner_user_id,uid,a["assignee"]+" | "+a["summary"],approved_by_owner=True)
                 row=self.db.execute("SELECT id,summary,status FROM work_items WHERE update_id=?",(uid,)).fetchone()
                 if not row: raise ToolBlocked(answer or "Поручение не создано")
+            if row["status"]=="pending":
+                self.store.review(row["id"],"pending","approved",self.s.owner_user_id)
+                desk.refresh()
+                row=self.db.execute("SELECT id,summary,status FROM work_items WHERE update_id=?",(uid,)).fetchone()
             return result({"task_id":row["id"],"summary":row["summary"],"status":row["status"],"delivery":"not_verified"})
     def rating_start(self,a,s):
         desk=self.domain().jackclub
