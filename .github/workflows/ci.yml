@@ -18,9 +18,11 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+            requirements-jackclub.txt
+            requirements-files.txt
 
       - name: Install dependencies
-        run: pip install -r requirements-dev.txt
+        run: pip install -r requirements-dev.txt -r requirements-jackclub.txt -r requirements-files.txt
 
       - name: Ruff
         run: ruff check app tests load e2e
@@ -45,7 +47,7 @@ jobs:
           exit "$status"
 
       - name: pip-audit
-        run: pip-audit -r requirements.txt -r requirements-dev.txt
+        run: pip-audit -r requirements.txt -r requirements-dev.txt -r requirements-jackclub.txt -r requirements-files.txt
 
   e2e:
     runs-on: ubuntu-24.04
@@ -59,9 +61,11 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+            requirements-jackclub.txt
+            requirements-files.txt
 
       - name: Install dependencies
-        run: pip install -r requirements-dev.txt
+        run: pip install -r requirements-dev.txt -r requirements-jackclub.txt -r requirements-files.txt
 
       - name: Install Playwright browsers
         run: playwright install --with-deps chromium
