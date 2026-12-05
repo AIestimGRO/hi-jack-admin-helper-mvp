@@ -125,7 +125,11 @@ def archived(archive,artifact,file_hash,tid):
     if str(result.rules.tournament_id)!=str(tid):raise ValueError("archive tournament mismatch")
     return result,details(result,snapshot)
 
+def rating_schema_available(db):
+    return db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('jc_jobs','jc_documents')").fetchone()[0]==2
+
 def latest_job(db,tid):
+    if not rating_schema_available(db):return None
     for j in db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC"):
         p=json.loads(j["payload"])
         if p.get("tid")==tid:return j,p
@@ -156,7 +160,7 @@ def report_doc(db,owner,row):
         row=db.execute("SELECT * FROM outgoing WHERE id=? AND target_chat_id=? AND sent_message_id IS NOT NULL",(int(previous[1]),owner)).fetchone()
         if row is None:return None
     match=DOC.fullmatch(row["event_key"])
-    if not match or int(match[3])!=owner:return None
+    if not match or int(match[3])!=owner or not rating_schema_available(db):return None
     doc=db.execute("SELECT artifact,file_hash FROM jc_documents WHERE outgoing_id=? AND target=?",(row["id"],owner)).fetchone()
     job=db.execute("SELECT id,state,payload FROM jc_jobs WHERE id=? AND kind='rating'",(int(match[1]),)).fetchone()
     if not doc or not job:return None
