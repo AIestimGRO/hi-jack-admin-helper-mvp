@@ -391,7 +391,7 @@ class ClubDesk:
                     try:
                         cfg=read.get(f"/tournaments/{p['tid']}/rating/configuration/")
                         if cfg.get("tournament_id")==p["tid"]:
-                            keys=("write_enabled","production_database","tournament_allowed","separate_writer_configured","owner_only_supported","explicit_places_supported")
+                            keys=("write_enabled","production_database","tournament_allowed","separate_writer_configured","owner_only_supported")
                             failed=[key for key in keys if cfg.get(key) is not True]
                             p["preview_error"]+="; "+(", ".join(failed) if failed else "проверь соответствие отдельного токена записи")
                     except Exception:
