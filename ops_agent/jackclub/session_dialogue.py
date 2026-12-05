@@ -108,7 +108,7 @@ def name_matches(name,text):
     if any(len(n)>=3 and n in words for n in names):
         return True
     # Local nickname/case equivalence; the selected identity is still verified and confirmed.
-    dmitry={"дмитрий","дмитрия","дмитрию","дмитрием","дима","диму","димы","диме","димой"}
+    dmitry={"дмитрий","дмитрия","дмитрию","дмитрием","дима","диму","димы","диме","димой","dmitry","dmitriy","dmitrii","dima"}
     return bool(names & dmitry and words & dmitry)
 
 def authorized(desk,message,chat,sender):
