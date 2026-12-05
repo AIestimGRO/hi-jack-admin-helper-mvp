@@ -154,8 +154,13 @@ class MissionDesk:
         if not models.enabled() or not cap.authenticated(self.s,message): return False
         with self.db:
             if not self.store.record_update(update): return True
-            local=workflows.resolve_workflow(text) if workflows.enabled() and not message.get("reply_to_message") else None
+            from .owner_report_context import mission_context
+            context=mission_context(self.db,self.s.owner_user_id,message,text)
+            local=workflows.resolve_workflow(text) if workflows.enabled() and not message.get("reply_to_message") and not context else None
             self.admit(update,text,local=local)
+            row=self.row(update)
+            if context and row and row["status"]=="route":
+                self.set(update,"route",context=pack(context))
         return True
     def admit(self,update,text,*,local=None):
             """Caller owns authentication, update deduplication and transaction."""
