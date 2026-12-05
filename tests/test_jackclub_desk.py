@@ -91,7 +91,7 @@ class DeskTests(unittest.TestCase):
         self.assertIn("/jc_repost 125",out)
 
 
-    def test_finish_rating_uses_archive_hash_and_sends_both_review_copies(self):
+    def test_finish_rating_uses_archive_hash_and_sends_owner_approval(self):
         from unittest.mock import Mock
         from types import SimpleNamespace
         from ops_agent.jackclub.desk import ClubDesk
@@ -108,10 +108,11 @@ class DeskTests(unittest.TestCase):
            "open_rows":0,"title":"Synthetic","tid":125,"revision":3}
         result=SimpleNamespace(issues=[],players=[],bank=5000,ready=True)
         desk.finish_rating(1,p,456,result)
-        desk.reviews.return_value.submit.assert_called_once_with(result,"hash")
-        desk.save.assert_called_once_with(1,"artem",p,456)
-        self.assertEqual([call.args[2] for call in desk.doc.call_args_list],[123,456])
-        self.assertTrue(desk.doc.call_args_list[-1].kwargs["watch"])
+        desk.reviews.return_value.submit_owner.assert_called_once_with(result,"hash")
+        desk.save.assert_called_once_with(1,"owner",p,456)
+        self.assertEqual([call.args[2] for call in desk.doc.call_args_list],[456])
+        self.assertEqual(desk.doc.call_args.args[4][0][1],"jc:owner:1")
+        self.assertEqual(p["approval_policy"],"owner_only")
         desk.archive.return_value.file_hash.return_value="changed"
         with self.assertRaises(ValueError):
             desk.finish_rating(1,p,456,result)
