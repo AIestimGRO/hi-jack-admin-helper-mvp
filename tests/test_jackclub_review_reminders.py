@@ -19,7 +19,8 @@ def fixture():
     start=datetime(2026,12,3,10,tzinfo=timezone.utc)
     db.execute("INSERT INTO outgoing VALUES(1,'jc:doc:1:1:123',123,'Excel',?,42)",(start.isoformat(),))
     desk=ClubDesk.__new__(ClubDesk)
-    desk.db=db;desk.artem=123
+    desk.db=db
+    desk.artem=123
     def queue(key,target,text):
         db.execute("INSERT OR IGNORE INTO outgoing(event_key,target_chat_id,text) VALUES(?,?,?)",("jc:"+key,target,text))
     desk.queue=queue

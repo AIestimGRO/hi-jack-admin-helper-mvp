@@ -1,14 +1,13 @@
 """R2.2 regression: policy views only, confirmed tournament days, real shift recipients."""
 import json
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
-from ops_agent.ai import Finding, RuleAnalyzer
+from ops_agent.ai import RuleAnalyzer
 from ops_agent.bot import deliver_pending
 from ops_agent.core import OperationsAgent, Settings, Store
-from ops_agent.iiko_analytics import report, stock_issues, discrepancy_text
+from ops_agent.iiko_analytics import stock_issues, discrepancy_text
 from ops_agent.iiko_scheduler import prepare
 from ops_agent.iiko_storage import InventoryStore
 from ops_agent.manager import MSK
@@ -42,15 +41,19 @@ def callback(update,user,chat,mid,data):
 
 
 class API:
-    def __init__(self): self.calls=[];self.n=1000
+    def __init__(self):
+        self.calls=[]
+        self.n=1000
     def call(self,method,payload):
-        self.calls.append((method,payload));self.n+=1
+        self.calls.append((method,payload))
+        self.n+=1
         return {"message_id":payload.get("message_id",self.n)}
 
 
 def drain(s,store,api):
     for _ in range(10):
-        if not store.pending_outgoing(): return
+        if not store.pending_outgoing():
+            return
         deliver_pending(api,s,store)
     assert not store.pending_outgoing()
 
@@ -96,7 +99,8 @@ def env(tmp_path,monkeypatch):
     agent=OperationsAgent(s,store,analyzer=RuleAnalyzer())
     agent.process(msg(1,OWNER,OWNER,f"/team_setup {ARTEM} {ILYA}"))
     yield s,store,agent,inv,API()
-    store.conn.close();inv.close()
+    store.conn.close()
+    inv.close()
 
 
 def out(store,prefix):

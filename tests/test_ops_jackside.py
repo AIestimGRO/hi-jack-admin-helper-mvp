@@ -1,6 +1,5 @@
 from contextlib import closing
 from datetime import datetime, timezone
-from types import SimpleNamespace
 import sqlite3
 
 import pytest

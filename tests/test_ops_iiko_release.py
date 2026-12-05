@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from ops_agent.iiko_analytics import day_rows, purchase_prices, stock_issues, report
+from ops_agent.iiko_analytics import day_rows, purchase_prices, report
 from ops_agent.iiko_history import history_start, windows, prepare_history
 from ops_agent.iiko_scheduler import prepare, latest_slot, enabled_jobs, run_due, CORE_JOBS
 from ops_agent.iiko_finance import collect_finance

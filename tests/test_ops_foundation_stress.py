@@ -8,7 +8,8 @@ from ops_agent.core import Store
 def test_burst_10000_events_four_producers_and_subscriber(tmp_path):
     path=tmp_path/"stress.sqlite"
     store=Store(path)
-    with store.conn: foundation_runtime.install(store.conn)
+    with store.conn:
+        foundation_runtime.install(store.conn)
     started=time.monotonic()
     def producer(worker):
         db=sqlite3.connect(path,timeout=30)
@@ -18,7 +19,8 @@ def test_burst_10000_events_four_producers_and_subscriber(tmp_path):
                     for n in range(offset,offset+100):
                         i=worker*2500+n
                         event_bus.publish(db,f"stress:{i}","task.state",i,{"state":"done"})
-        finally: db.close()
+        finally:
+            db.close()
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(producer,range(4)))
     while store.conn.execute("SELECT 1 FROM foundation_deliveries WHERE state='pending' LIMIT 1").fetchone():
@@ -44,7 +46,8 @@ def test_full_database_rolls_back_business_state_and_event(tmp_path):
             db.execute("INSERT INTO business VALUES(2,zeroblob(2000000))")
     except sqlite3.OperationalError as exc:
         assert "full" in str(exc).lower()
-    else: raise AssertionError("Expected SQLite full")
+    else:
+        raise AssertionError("Expected SQLite full")
     assert db.execute("SELECT COUNT(*) FROM business").fetchone()[0]==1
     assert db.execute("SELECT COUNT(*) FROM foundation_events").fetchone()[0]==1
     assert db.execute("PRAGMA integrity_check").fetchone()[0]=="ok"

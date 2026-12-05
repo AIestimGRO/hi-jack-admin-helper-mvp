@@ -175,7 +175,6 @@ def test_systemd_credential_gate_requires_exact_context_and_acl(tmp_path, monkey
 def test_systemd_acl_load_and_group_denial(tmp_path,monkeypatch):
     import os
     import stat
-    import struct
     import ops_agent.iiko as module
     # Real POSIX ACL on the CI filesystem; simulate only systemd's directory
     # ownership and service UID if the test runner is not root.

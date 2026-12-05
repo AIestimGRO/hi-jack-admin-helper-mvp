@@ -9,7 +9,6 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
 
 from ops_agent.ai import Finding, OpenAIAnalyzer
 from ops_agent.bot import deliver_pending, poll_once

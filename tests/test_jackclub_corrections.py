@@ -1,6 +1,6 @@
 from unittest import TestCase
 from datetime import timedelta
-from test_jackclub import ev,T,C,calc,rules
+from test_jackclub import ev, T, C, rules
 from ops_agent.jackclub.corrections import apply_corrections
 from ops_agent.jackclub.engine import calculate,Issue
 class CorrectionsTests(TestCase):

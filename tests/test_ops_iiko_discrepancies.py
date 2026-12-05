@@ -98,4 +98,5 @@ def test_explicit_alias_without_suffix_requires_id_approval():
     assert result["parallel_balances"]==[{"product_id":"alias","quantity":"-3"}]
     assert result["unverified_physical_estimate"]=="16"
     bad=[products[0],dict(products[1],amountUnitId="litre"),products[2]]
-    with pytest.raises(ValueError):audit(rows,{"alias":"main"},bad)
+    with pytest.raises(ValueError):
+        audit(rows,{"alias":"main"},bad)
