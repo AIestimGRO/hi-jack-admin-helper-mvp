@@ -23,7 +23,7 @@ def _session_events(events,identity,start,end):
     return eligible
 
 
-def propose_resumed_session(events,target,start,end,actor,reason):
+def propose_resumed_session(events,target,start,end,actor,reason,*,reentry_ids=()):
     """Build a source-bound proposal; no mutation or external write occurs.
 
     Keep the uniquely earliest primary entry and uniquely latest finish.
@@ -48,6 +48,8 @@ def propose_resumed_session(events,target,start,end,actor,reason):
            "fields":{"primary_ids":[e.source_id for e in primary],
                      "finish_ids":[e.source_id for e in finish],
                      "keep_primary":primary[0].source_id,"keep_finish":finish[-1].source_id}}
+    if reentry_ids:
+        patch['fields']['reentry_ids']=list(reentry_ids)
     apply_corrections(events,[patch],start,end)
     return patch
 
@@ -55,7 +57,8 @@ def propose_resumed_session(events,target,start,end,actor,reason):
 def _resolve_session(events,target,fields,start,end):
     """Apply a reviewed selection of exact source rows; do not infer duplicates."""
     identity=card(target)
-    if not identity or set(fields)!={"primary_ids","finish_ids","keep_primary","keep_finish"}:
+    required={"primary_ids","finish_ids","keep_primary","keep_finish"}
+    if not identity or not required<=set(fields)<=required|{"reentry_ids"}:
         raise ValueError("invalid session evidence")
     for key,keep in (("primary_ids","keep_primary"),("finish_ids","keep_finish")):
         ids=fields[key]
@@ -85,7 +88,17 @@ def _resolve_session(events,target,fields,start,end):
     if stamp(selected.time)>=stamp(kept.time):
         raise ValueError("primary entry after finish")
     drop=expected-{fields["keep_primary"],fields["keep_finish"]}
-    retained=[e for e in events if e.source_id not in drop]
+    # Explicit, source-bound owner classification; old overlays remain reproducible.
+    reentry_ids=fields.get("reentry_ids",[])
+    if (not isinstance(reentry_ids,list) or any(not isinstance(x,str) for x in reentry_ids)
+            or len(reentry_ids)!=len(set(reentry_ids))
+            or not set(reentry_ids)<=set(fields["primary_ids"])-{fields["keep_primary"]}):
+        raise ValueError("invalid reentry selection")
+    conversion=set(reentry_ids)
+    if any(classify(e.dish)[0]!="энтри" for e in primary if e.source_id in conversion):
+        raise ValueError("free entry conversion requires separate classification")
+    retained=[replace(e,dish="РеЭнтри") if e.source_id in conversion else e
+              for e in events if e.source_id not in drop or e.source_id in conversion]
     # Do not remove the only identity evidence for any remaining gaming order.
     for order in {e.order for e in eligible}:
         rows=[e for e in retained if e.order==order and start<=stamp(e.time)<end]
@@ -134,7 +147,7 @@ def apply_corrections(events,corrections,start,end):
         issues.append(Issue("manual_correction",target,f"Подтверждённое исправление владельца {actor}: {reason}",False))
     return events,issues
 
-def propose_report_session(archive,payload,revision,artifact,issue_numbers,actor,reason):
+def propose_report_session(archive,payload,revision,artifact,issue_numbers,actor,reason,*,reentry_ids=()):
     """Prepare a correction only from the current immutable report and exact issue pair.
 
     Caller must authenticate the human and resolve the report receipt first.
@@ -174,4 +187,4 @@ def propose_report_session(archive,payload,revision,artifact,issue_numbers,actor
     from dataclasses import asdict
     if digest([asdict(e) for e in events])!=payload.get("source_events_hash"):
         raise ValueError("report events changed")
-    return propose_resumed_session(events,identity,result.start,result.end,actor,reason)
+    return propose_resumed_session(events,identity,result.start,result.end,actor,reason,reentry_ids=reentry_ids)
