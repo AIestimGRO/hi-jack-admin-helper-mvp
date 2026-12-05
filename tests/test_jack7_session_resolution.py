@@ -1,0 +1,61 @@
+"""Regression coverage for the explicit session overlay; synthetic rows only."""
+from datetime import datetime,timedelta,timezone
+from decimal import Decimal as D
+import copy
+import pytest
+
+from ops_agent.jackclub.engine import Event,Rules,calculate
+from ops_agent.jackclub.corrections import apply_corrections
+
+CARD="9000000001"
+START=datetime(2026,12,4,16,tzinfo=timezone.utc)
+END=START+timedelta(hours=10)
+
+def sample():
+    def row(order,dish,minute,sid,quantity=1,identity=CARD):
+        return Event(order,dish,START+timedelta(minutes=minute),D(quantity),card=identity,source_id=sid)
+    return [row("a","Энтри",1,"e1"),row("a","Реэнтри",10,"r1",2),
+            row("a","Финишгейм",30,"f1"),row("b","Энтри",40,"e2"),
+            row("b","Реэнтри",50,"r2",2),row("b","Финишгейм",60,"f2"),
+            row("c","Энтри",2,"unknown",identity="")]
+
+def patch():
+    return {"kind":"resumed_session","target":CARD,"actor":123,"reason":"Подтверждено возобновление игры",
+            "fields":{"primary_ids":["e1","e2"],"finish_ids":["f1","f2"],"keep_primary":"e1","keep_finish":"f2"}}
+
+def test_session_recalculates_without_changing_source_or_unknown_player():
+    source=sample()
+    original=copy.deepcopy(source)
+    result,issues=apply_corrections(source,[patch()],START,END)
+    assert source==original
+    assert [e.source_id for e in result]==["e1","r1","r2","f2","unknown"]
+    rules=Rules("1","Synthetic","Synthetic","v2","test",2,123,"bounty")
+    initial=calculate(source,rules,START,END,[CARD])
+    corrected=calculate(result,rules,START,END,[CARD],source_issues=issues)
+    assert corrected.players[0].quantities[:4]==(D(1),D(0),D(4),D(0))
+    assert corrected.players[0].finish==source[5].time
+    assert corrected.bank==initial.bank-100
+    assert {i.code for i in corrected.issues if i.blocking}=={"missing_card"}
+    assert not corrected.ready and corrected.fingerprint()!=initial.fingerprint()
+    assert any(i.code=="manual_correction" and not i.blocking for i in corrected.issues)
+
+@pytest.mark.parametrize("field,value",[
+    ("keep_finish","f1"),("primary_ids",["e1"]),("finish_ids",["f1","f2","unknown"]),
+    ("keep_primary","r1"),("finish_ids",["f1","f1"])
+])
+def test_rejects_changed_or_wrong_evidence(field,value):
+    p=patch()
+    p["fields"][field]=value
+    with pytest.raises(ValueError):
+        apply_corrections(sample(),[p],START,END)
+
+def test_duplicate_source_id_blocks_overlay():
+    rows=sample()
+    with pytest.raises(ValueError):
+        apply_corrections(rows+[rows[0]],[patch()],START,END)
+
+def test_unknown_identity_not_merged():
+    p=patch()
+    p["target"]="9000000002"
+    with pytest.raises(ValueError):
+        apply_corrections(sample(),[p],START,END)
