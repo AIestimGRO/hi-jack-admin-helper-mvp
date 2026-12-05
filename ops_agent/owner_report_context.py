@@ -90,6 +90,41 @@ def player_events(result,snapshot,identity,kinds):
             rows.append((t,clean(e["dish"],60),q*factor,clean(order,100)))
     return sorted(rows)
 
+def player_evidence(result,snapshot):
+    """Complete per-player aggregate from verified archive, not issue-only rows.
+    
+    References are local to the exact report revision; no names, phones,
+    order identifiers or comments are included here. Conditional counts
+    describe alternatives, not an accepted correction.
+    """
+    from .jackclub.engine import ENTRY,COLORS,FINISH
+    affected={i.subject for i in result.issues if i.blocking}
+    out=[]
+    for n,p in enumerate(result.players,1):
+        if p.card not in affected:
+            continue
+        rows=player_events(result,snapshot,p.card,set(ENTRY)|set(COLORS)|{FINISH,"ко"})
+        counts={k:Decimal(0) for k in (*ENTRY,*COLORS,FINISH,"ко")}
+        for t,dish,q,order in rows:
+            kind,_=classify(dish)
+            counts[kind]+=q
+        def count(k):return str(counts[k])
+        evidence={"player_ref":f"P{n}","entry":count("энтри"),
+                  "free_entry":count("фриэнтри"),"reentry":count("реэнтри"),
+                  "free_reentry":count("фриреэнтри"),"addon":count("адон"),
+                  "free_addon":count("фриадон"),"finish_count":count(FINISH),
+                  "bounty":{k:count(k) for k in COLORS},"ko":count("ко"),
+                  "gaming_rows":len(rows),
+                  "last_finish_msk":max((t.astimezone(MSK).isoformat() for t,d,q,o in rows if classify(d)[0]==FINISH),default=None)}
+        if counts["энтри"]==2 and counts["фриэнтри"]==0 and counts[FINISH]>=2:
+            evidence["conditional_reentry"]={
+                "if_later_entry_is_technical_duplicate":count("реэнтри"),
+                "if_later_entry_is_confirmed_paid_reentry":str(counts["реэнтри"]+1),
+                "note":"Только варианты подсчёта; необходима подтверждённая классификация и проверка точных строк перед исправлением."}
+        out.append(evidence)
+    return out
+
+
 def details(result,snapshot):
     rows=[]
     refs={p.card:f"P{n}" for n,p in enumerate(result.players,1)}
@@ -148,9 +183,10 @@ def read_latest(db,archive,tid):
     j,p=found
     if not p.get("artifact") or not p.get("file_hash"):raise ValueError("no archived calculation")
     result,issues=archived(archive,p["artifact"],p["file_hash"],tid)
+    _,snapshot=archive.load(p["artifact"])
     return {"tournament_id":tid,"title":clean(result.rules.title,100),"revision":p["revision"],
             "local_state":j["state"],"players":len(result.players),"bank":result.bank,
-            "issues":issues,"source":"verified immutable local archive; not current Mini App publication"}
+            "issues":issues,"affected_player_evidence":player_evidence(result,snapshot),"source":"verified immutable local archive; not current Mini App publication"}
 
 def receipt(db,owner,message,*,implicit=False):
     reply=message.get("reply_to_message")
@@ -231,9 +267,11 @@ def read_receipt(db,archive,owner,message_id,tid):
     row,j,p,doc,revision=resolved
     if p["tid"]!=tid:raise ValueError("receipt tournament mismatch")
     result,issues=archived(archive,doc["artifact"],doc["file_hash"],tid)
+    _,snapshot=archive.load(doc["artifact"])
     return {"tournament_id":tid,"title":clean(result.rules.title,100),"revision":revision,
             "historical":p["revision"]!=revision or j["state"]=="superseded",
             "players":len(result.players),"bank":result.bank,"issues":issues,
+            "affected_player_evidence":player_evidence(result,snapshot),
             "report_message_id":row["sent_message_id"],
             "source":"verified archived report; not current Mini App publication"}
 
