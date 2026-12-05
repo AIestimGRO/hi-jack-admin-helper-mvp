@@ -388,14 +388,7 @@ class ClubDesk:
                 from .client import ApiError
                 p["preview_error"]=str(exc) if isinstance(exc,ApiError) and re.fullmatch(r"HTTP [1-5][0-9]{2}|circuit open",str(exc)) else type(exc).__name__
                 if live and p["preview_error"]=="HTTP 403":
-                    try:
-                        cfg=read.get(f"/tournaments/{p['tid']}/rating/configuration/")
-                        if cfg.get("tournament_id")==p["tid"]:
-                            keys=("write_enabled","production_database","tournament_allowed","separate_writer_configured","owner_only_supported")
-                            failed=[key for key in keys if cfg.get(key) is not True]
-                            p["preview_error"]+="; "+(", ".join(failed) if failed else "проверь соответствие отдельного токена записи")
-                    except Exception:
-                        p["preview_error"]+="; диагностический API ещё недоступен"
+                    p["preview_error"]+="; проверь разрешение на этот турнир и настройки отдельного токена записи"
                 log.warning("JACK CLUB rating preview rejected: %s",p["preview_error"])
         p["top3"]=[]
         if result.ready:
