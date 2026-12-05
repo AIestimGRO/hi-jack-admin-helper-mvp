@@ -121,6 +121,23 @@ def apply_corrections(events,corrections,start,end):
             events=_resolve_session(events,target,fields,start,end)
             issues.append(Issue("manual_correction",target,f"Подтверждённое объединение игровой сессии {actor}: {reason}",False))
             continue
+        if kind=="unlinked_participant":
+            # The owner confirms that this exact order represents one distinct
+            # participant, included in gameplay but not in the account import.
+            if set(fields)!={"source_ids"} or not isinstance(fields["source_ids"],list):
+                raise ValueError("exact unlinked order rows required")
+            ids=fields["source_ids"]
+            selected=[e for e in events if e.order==target and start<=stamp(e.time)<end]
+            gaming=[e for e in selected if classify(e.dish)[0]]
+            actual=[e.source_id for e in gaming]
+            if not ids or any(not isinstance(x,str) or not x for x in ids) or len(set(ids))!=len(ids) or set(actual)!=set(ids) or len(actual)!=len(ids):
+                raise ValueError("unlinked source changed")
+            if any(sum(e.source_id==sid for e in events)!=1 for sid in ids):
+                raise ValueError("ambiguous unlinked source")
+            if any(i.code=="unlinked_participant" and i.subject==target for i in issues):
+                raise ValueError("duplicate unlinked order approval")
+            issues.append(Issue("unlinked_participant",target,f"Игрок учтён в банке и местах, не импортируется; решение владельца {actor}: {reason}",False))
+            continue
         if kind=="order":
             if not set(fields)<={"card","name"} or "card" not in fields: raise ValueError("order correction must identify player")
             indices=[i for i,e in enumerate(events) if e.order==target and start<=stamp(e.time)<end]
