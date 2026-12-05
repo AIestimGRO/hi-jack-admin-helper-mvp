@@ -609,11 +609,11 @@ class OperationsAgent:
         # A narrow report-bound confirmation must precede general AI intent routing.
         if event_type=="message":
             with self.store.conn:
-                if self.jackclub.handle_session_clarification(update_id,message,chat_id,sender_id,text):
+                from .jackclub import resolution_dialogue
+                if resolution_dialogue.handle(self.jackclub,update_id,message,chat_id,sender_id,text):
                     return
-                from .jackclub import session_dialogue
-                if session_dialogue.handle(self.jackclub,update_id,message,chat_id,sender_id,text):
-                    return
+                # A session statement alone no longer authorizes discarding a later Entry.
+                # Other phrasing is handled by the typed resolution tools, not legacy implicit overlays.
         # Normalize only an authenticated owner's own message; never forwarded
         # instructions, group messages, or synthetic Telegram identities.
         if event_type=="message" and private_owner and owner_capabilities.authenticated(self.settings,message):
