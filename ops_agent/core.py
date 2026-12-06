@@ -1091,7 +1091,7 @@ class OperationsAgent:
                 "/signals — вопросы и жалобы игроков\n"
                 "/replydraft ID — приватный черновик ответа, без отправки игроку\n"
                 "/postdraft ЗАДАЧА — приватный черновик поста канала\n"
-                "/learn — предложения знаний из чатов; /learn_approve ID, /learn_reject ID\n"
+                "/learn — предложения знаний из чатов; /learn_refresh — найти новые; /learn_approve ID, /learn_reject ID\n"
                 "/style_add ТЕКСТ — сохранить твой пример письма\n"
                 "/style_rule ПРАВИЛО, /style_list, /style_forget ID — стиль\n"
                 "/letter ЗАДАЧА — создать черновик письма\n"
@@ -1134,9 +1134,9 @@ class OperationsAgent:
             answer = self.composer.begin(owner_id, "post")
         elif command == "/postdraft":
             answer = self.multichat.post_draft(text.partition(" ")[2], self.analyzer)
-        elif command == "/learn":
+        elif command in {"/learn", "/learn_refresh"}:
             from .knowledge_review import inbox
-            answer = inbox(self.multichat, self.analyzer, str(update_id))
+            answer = inbox(self.multichat, self.analyzer, str(update_id), refresh=command == "/learn_refresh")
         elif command in {"/learn_approve", "/learn_reject", "/learn_replace"}:
             answer = self.multichat.review(int(parts[1]), command != "/learn_reject", owner_id, replace=command=="/learn_replace") if len(parts) > 1 and parts[1].isdigit() else f"Формат: {command} ID"
         elif command in {"/board", "/tasks", "/task_proposals", "/assign", "/due", "/history", "/remember", "/knowledge"}:
