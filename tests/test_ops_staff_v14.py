@@ -763,3 +763,35 @@ def test_owner_progress_shift_assignment_and_existing_report_no_double_notice(se
     a.process(callback(41,STAS,STAFF,button(store,STAFF,data),data))
     assert a.staff_v14.task(n)["status"]=="done"
     assert len(out(store,"r14:owner-progress:"))==2
+
+
+@pytest.mark.parametrize("message",[
+    "13:55 пришел","В 13:55 пришёл","Я в 13:55 уже в клубе",
+    "13:55 на месте","Пришёл в 13:55","Я приехал в клуб в 13:55",
+])
+def test_explicit_arrival_clock_word_order(setup,monkeypatch,message):
+    from ops_agent.staff_v14 import explicit_arrival_clock
+    from ops_agent.attendance_recovery import decode
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED","true")
+    monkeypatch.setenv("HJOPS_AGENT_DETERMINISTIC_ENABLED","true")
+    s,store,agent,api=setup
+    desk=agent.staff_v14
+    now=today(13,58)
+    assert explicit_arrival_clock(message).groups()==("13","55")
+    assert decode(message,now)==("present","","13:55")
+    assert desk.clarify_attendance(200,{"message_id":200},STAFF,ARTEM,message,now)
+    assert desk.attendance(now)[ARTEM][0]=="present"
+    assert store.conn.execute("SELECT clock FROM r14_arrivals WHERE user_id=?",(ARTEM,)).fetchone()[0]=="13:55"
+    desk.tick(today(14))
+    prompts=out(store,"r14:attendance:ask:")
+    assert len(prompts)==1 and "Илья" in prompts[0]["text"] and "Артём" not in prompts[0]["text"]
+
+@pytest.mark.parametrize("message",[
+    "13:55 приду","13:55 буду на месте","13:55 не пришел",
+    "13:55 пришел Артём","Вчера в 13:55 пришел","13:55 пришел?",
+])
+def test_explicit_arrival_does_not_infer_from_future_or_third_person(message):
+    from ops_agent.staff_v14 import explicit_arrival_clock
+    from ops_agent.attendance_recovery import decode
+    assert explicit_arrival_clock(message) is None
+    assert decode(message,today(13,58)) is None
