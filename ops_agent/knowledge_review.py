@@ -79,13 +79,13 @@ def queue_cards(desk, batch, *, unseen=False):
     return len(rows)
 
 
-def inbox(desk, analyzer, batch):
+def inbox(desk, analyzer, batch, *, refresh=False):
     if not desk.settings.multichat_enabled:
         return "Мультичат отключён."
     count = desk.store.conn.execute(
         "SELECT COUNT(*) FROM knowledge_candidates WHERE status='pending'"
     ).fetchone()[0]
-    if not count:
+    if refresh or not count:
         result = desk.learn(analyzer)
         count = desk.store.conn.execute(
             "SELECT COUNT(*) FROM knowledge_candidates WHERE status='pending'"
@@ -93,7 +93,8 @@ def inbox(desk, analyzer, batch):
         if not count:
             return result
     queue_cards(desk, batch)
-    return f"Наблюдений на согласовании: {count}. Карточки ниже (до 10). Ничего не утверждено."
+    return (f"Наблюдений на согласовании: {count}. Карточки (до 10) отправлены. "
+            "Ничего не утверждено. /learn_refresh — найти новые предложения.")
 
 
 def _source(desk, row):
@@ -235,6 +236,8 @@ def _parse(text, bound):
     clean = _normalize(text).casefold().replace("ё", "е").rstrip(".!")
     if clean in _LIST:
         return ("list", 0)
+    if clean in {"найди новые наблюдения", "найди новые предложения знаний", "обнови наблюдения"}:
+        return ("refresh", 0)
     if bound and clean.rstrip("?") in {
             "покажи источник", "почему ты так решил", "откуда это", "на основании чего",
             "покажи, на основании какой переписки ты сделал такой вывод"}:
@@ -313,6 +316,8 @@ def handle(desk, update, message, text, analyzer):
         action, number = parsed
         if action == "list":
             _send(desk, update, inbox(desk, analyzer, str(update)))
+        elif action == "refresh":
+            _send(desk, update, inbox(desk, analyzer, str(update), refresh=True))
         elif action == "ambiguous":
             _send(desk, update, "Уточни номер и решение или ответь на карточку: «утверждаю», «отклони», «уточни», «источник». Ничего не изменено.")
         else:
