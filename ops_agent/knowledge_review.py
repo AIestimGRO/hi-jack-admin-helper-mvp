@@ -13,7 +13,6 @@ from .multichat import observation_text
 
 _CARD = re.compile(r"knowledge-card:[^:]+:([1-9]\d{0,8})")
 _EDIT = re.compile(r"knowledge-edit:([1-9]\d{0,8}):\d+")
-_PREVIEW = re.compile(r"knowledge-preview:([1-9]\d{0,8}):(\d+)")
 _PREFIX = "Новая формулировка:\n"
 _ORDINALS = {
     "первое": 1, "второе": 2, "третье": 3, "четвертое": 4,
@@ -205,6 +204,14 @@ def callback(desk, update, query):
         if not desk.store.record_update(update):
             return
         if action in {"apply", "cancel"}:
+            # Superseded previews and cancellations can never become approvals.
+            latest = desk.store.conn.execute(
+                "SELECT event_key FROM outgoing WHERE event_key LIKE ? ORDER BY id DESC LIMIT 1",
+                (f"knowledge-preview:{number}:%",),
+            ).fetchone()
+            if not latest or latest[0] != origin["event_key"]:
+                _send(desk, update, "Есть более новая формулировка. Ничего не изменено.")
+                return
             # One decision per preview; cancellation invalidates old buttons.
             desk.store.conn.execute(
                 "CREATE TABLE IF NOT EXISTS knowledge_preview_decisions "
@@ -228,12 +235,16 @@ def _parse(text, bound):
     clean = _normalize(text).casefold().replace("ё", "е").rstrip(".!")
     if clean in _LIST:
         return ("list", 0)
-    if bound and clean in {"покажи источник", "почему ты так решил", "откуда это", "на основании чего"}:
+    if bound and clean.rstrip("?") in {
+            "покажи источник", "почему ты так решил", "откуда это", "на основании чего",
+            "покажи, на основании какой переписки ты сделал такой вывод"}:
         return ("source", bound)
     # A proposal may be referenced by number or by a reply to the bot's own
     # delivered card. Never infer an approval from an arbitrary sentence.
     for ordinal, number in _ORDINALS.items():
         clean = re.sub(rf"\b{ordinal}\s+(наблюдение|предложение)\b", rf"\1 {number}", clean)
+        if bound:
+            clean = re.sub(rf"^{ordinal}\s+", f"наблюдение {number} ", clean)
     patterns = (
         rf"{_ACTION}\s+(?:наблюдение|предложение)\s*{_NUMBER}",
         rf"(?:наблюдение|предложение)\s*{_NUMBER}\s+{_ACTION}",
@@ -248,6 +259,11 @@ def _parse(text, bound):
             break
     if not action and bound and re.fullmatch(_ACTION, clean):
         action, number = clean, str(bound)
+    if not action:
+        # A plain explicit rejection with a reason is not a conditional approval.
+        reason = re.fullmatch(r"(.*(?:отклони|отклоняю)(?:\s+(?:наблюдение|предложение)\s*"+_NUMBER+r")?)[,:]\s*(?:это\s+)?разовая ситуация", clean)
+        if reason:
+            return _parse(reason[1], bound)
     if action:
         if bound and int(number) != bound:
             return ("ambiguous", 0)
