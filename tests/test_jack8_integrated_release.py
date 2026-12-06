@@ -72,8 +72,10 @@ def test_owner_only_approval(case,tmp_path):
     review=ReviewStore(tmp_path/"review.sqlite",123,OWNER)
     fh="a"*64
     review.submit_owner(result,fh)
-    with pytest.raises(ValueError):review.decide_owner("126",result.fingerprint(),fh,123,True)
-    with pytest.raises(ValueError):review.owner_payload(result,fh)
+    with pytest.raises(ValueError):
+        review.decide_owner("126",result.fingerprint(),fh,123,True)
+    with pytest.raises(ValueError):
+        review.owner_payload(result,fh)
     review.decide_owner("126",result.fingerprint(),fh,OWNER,True)
     assert review.owner_payload(result,fh)["rows"]==import_rows(result)
     assert all(set(r)=={"Phone","ИГР Рейт","ИГР Кил"} for r in import_rows(result))
@@ -101,7 +103,8 @@ def test_owner_conversation_preserves_classification_and_unlinked_fact(case):
     desk.store.record_update.return_value=True
     def msg(n,text,reply=None,actor=OWNER):
         m={"chat":{"type":"private","id":actor},"from":{"id":actor,"is_bot":False}}
-        if reply is not None:m["reply_to_message"]={"message_id":reply}
+        if reply is not None:
+            m["reply_to_message"]={"message_id":reply}
         return handle(desk,n,m,actor,actor,text)
     assert msg(1,"Джек, по поводу Димы на турнире HI, ROLLERS! №126. Ему закрыли первый счёт, но потом он продолжил играть и ему открыли новый. По факту это одна игровая сессия. Как нам правильно учесть это при расчёте рейтинга?")
     assert "3 Re-entry" in sent[-1] and "реальный повторный вход — 4" in sent[-1]
