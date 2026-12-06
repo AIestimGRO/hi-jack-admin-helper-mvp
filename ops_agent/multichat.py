@@ -360,8 +360,8 @@ class MultichatDesk:
                 for source in json.loads(row["evidence_json"]):
                     current=self.store.conn.execute("SELECT body FROM observations WHERE chat_id=? AND message_id=?",(source["chat_id"],source["message_id"])).fetchone()
                     if not current or hashlib.sha256(current[0].encode()).hexdigest()!=source.get("body_hash"):
-                        return "Источник предложения изменился, устарел или не имеет контрольного хэша. Запусти /learn заново."
-            except (ValueError,TypeError,KeyError):return "Не удалось проверить источник правила. Запусти /learn заново."
+                        return "Источник предложения изменился, устарел или не имеет контрольного хэша. Запусти /learn_refresh для нового анализа."
+            except (ValueError,TypeError,KeyError):return "Не удалось проверить источник правила. Запусти /learn_refresh для нового анализа."
         value = row["value"] if corrected_value is None else corrected_value
         if corrected_value is not None and (
                 not approve or not 10 <= len(value) <= 1500 or observation_text(value) != value):
