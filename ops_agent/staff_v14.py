@@ -24,6 +24,13 @@ ARRIVAL = re.compile(r"^(?:я\s+)?(?:уже\s+)?(?:на месте|на рабо
 LATE = re.compile(r"\b(?:опаздываю|задерживаюсь|буду|подъеду|приеду|еду)\b", re.I)
 ETA = re.compile(r"(?:через\s+\d{1,3}\s*(?:мин(?:ут[уы]?)?|час(?:а|ов)?)|(?:в|к)\s+\d{1,2}[:.]\d{2})", re.I)
 EXPLICIT_ARRIVAL_CLOCK = re.compile(r"^(?:джек[, !:]+\s*)?(?:я\s+)?(?:уже\s+)?(?:приш[её]л(?:\s+на\s+работу)?|приехал(?:\s+в\s+клуб)?|на\s+месте\s+с|на\s+смене\s+с)\s*[,:\-–—]?\s*(?:в\s+)?(\d{1,2})[:.;](\d{2})[.!✅ ]*$",re.I)
+# Explicit completed-arrival declarations accept the clock before or after the verb.
+# Keep the same two capture groups for the live and archived recovery paths.
+CLOCK_FIRST_ARRIVAL = re.compile(r"^(?:джек[, !:]+\s*)?(?:я\s+)?(?:уже\s+)?(?:в\s+)?(\d{1,2})[:.;](\d{2})\s*[,:\-–—]?\s+(?:я\s+)?(?:уже\s+)?(?:приш[её]л(?:\s+на\s+работу|\s+в\s+клуб)?|приехал(?:\s+в\s+клуб)?|на\s+месте|на\s+смене)[.!✅ ]*$",re.I)
+
+def explicit_arrival_clock(text):
+    return EXPLICIT_ARRIVAL_CLOCK.fullmatch(text.strip()) or CLOCK_FIRST_ARRIVAL.fullmatch(text.strip())
+
 LATE_EXPLICIT = re.compile(r"\b(?:опоздаю|опаздываю|задержусь|задерживаюсь|в пути|(?:еду|приеду|подъеду|буду)\s+(?:в клуб|на работу|на месте|на смене))\b",re.I)
 LATE_CLOCK = re.compile(r"\b(до|к|в)\s*(\d{1,2})[:.;](\d{2})\b",re.I)
 DIRECT_RUDENESS = re.compile(r"^(?:джек[, !:]+\s*)?(?:я\s+)?(?:уже\s+)?(?:сказал(?:а)?|говорил(?:а)?|писал(?:а)?|написал(?:а)?)\s+(?:же\s+)?тебе\s+(?:же\s+)?бля(?:ть)?[.! ]*$|^(?:джек[, !:]+\s*)?(?:ты\s+)?(?:тупой|дебил|идиот|долбо[её]б|мудак)[.!? ]*$|^(?:джек[, !:]+\s*)?(?:иди|пош[её]л)\s+(?:нахуй|на хуй)[.! ]*$",re.I)
@@ -301,7 +308,7 @@ class StaffDesk:
         value=text.strip()
         from .agent_workflows import enabled as local_intents_enabled
         if local_intents_enabled():
-            clock=EXPLICIT_ARRIVAL_CLOCK.fullmatch(value)
+            clock=explicit_arrival_clock(value)
             if clock:
                 local=now.astimezone(MSK)
                 h,m=map(int,clock.groups())
