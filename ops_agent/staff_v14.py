@@ -26,7 +26,7 @@ ETA = re.compile(r"(?:через\s+\d{1,3}\s*(?:мин(?:ут[уы]?)?|час(?:
 EXPLICIT_ARRIVAL_CLOCK = re.compile(r"^(?:джек[, !:]+\s*)?(?:я\s+)?(?:уже\s+)?(?:приш[её]л(?:\s+на\s+работу)?|приехал(?:\s+в\s+клуб)?|на\s+месте\s+с|на\s+смене\s+с)\s*[,:\-–—]?\s*(?:в\s+)?(\d{1,2})[:.;](\d{2})[.!✅ ]*$",re.I)
 # Explicit completed-arrival declarations accept the clock before or after the verb.
 # Keep the same two capture groups for the live and archived recovery paths.
-CLOCK_FIRST_ARRIVAL = re.compile(r"^(?:джек[, !:]+\s*)?(?:я\s+)?(?:уже\s+)?(?:в\s+)?(\d{1,2})[:.;](\d{2})\s*[,:\-–—]?\s+(?:я\s+)?(?:уже\s+)?(?:приш[её]л(?:\s+на\s+работу|\s+в\s+клуб)?|приехал(?:\s+в\s+клуб)?|на\s+месте|на\s+смене)[.!✅ ]*$",re.I)
+CLOCK_FIRST_ARRIVAL = re.compile(r"^(?:джек[, !:]+\s*)?(?:я\s+)?(?:уже\s+)?(?:в\s+)?(\d{1,2})[:.;](\d{2})\s*[,:\-–—]?\s+(?:я\s+)?(?:уже\s+)?(?:приш[её]л(?:\s+на\s+работу|\s+в\s+клуб)?|приехал(?:\s+в\s+клуб)?|на\s+месте|на\s+смене|в\s+клубе)[.!✅ ]*$",re.I)
 
 def explicit_arrival_clock(text):
     return EXPLICIT_ARRIVAL_CLOCK.fullmatch(text.strip()) or CLOCK_FIRST_ARRIVAL.fullmatch(text.strip())
