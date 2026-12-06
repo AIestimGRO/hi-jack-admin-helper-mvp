@@ -361,6 +361,96 @@ class MultichatTest(unittest.TestCase):
         agent.process(owner(5, "/learn_approve 1"))
         self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0], 1)
 
+    def _learning_card(self, store, candidate=1):
+        row = store.conn.execute(
+            "SELECT id,reply_markup_json FROM outgoing WHERE event_key LIKE ? ORDER BY id DESC LIMIT 1",
+            (f"knowledge-card:%:{candidate}",),
+        ).fetchone()
+        self.assertIsNotNone(row)
+        store.conn.execute("UPDATE outgoing SET sent_message_id=? WHERE id=?", (901, row["id"]))
+        return json.loads(row["reply_markup_json"])
+
+    def _learning_click(self, agent, update, data, message_id=901, actor=101, chat=101):
+        agent.process({"update_id": update, "callback_query": {
+            "id": str(update), "from": {"id": actor, "is_bot": False},
+            "message": {"message_id": message_id, "chat": {"id": chat, "type": "private"}},
+            "data": data,
+        }})
+
+    def test_learning_inbox_cards_and_callback_authorization(self):
+        _, store, agent = self.make()
+        agent.process(group(1, -1001, 202, "Артём, нужно проверить остатки воды"))
+        agent.process(owner(2, "/learn"))
+        markup = self._learning_card(store)
+        self.assertEqual(len(markup["inline_keyboard"]), 2)
+        agent.process(owner(3, "/learn"))
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM knowledge_candidates").fetchone()[0], 1)
+        self._learning_click(agent, 4, "kl8:1:approve", actor=202)
+        self._learning_click(agent, 5, "kl8:1:approve", chat=-1001)
+        self._learning_click(agent, 6, "kl8:1:approve", message_id=999)
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0], 0)
+        self._learning_click(agent, 7, "kl8:1:approve")
+        self._learning_click(agent, 7, "kl8:1:approve")
+        self._learning_click(agent, 8, "kl8:1:reject")
+        self.assertEqual(store.conn.execute("SELECT status FROM knowledge_candidates").fetchone()[0], "approved")
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0], 1)
+
+    def test_learning_natural_language_requires_bound_or_explicit_candidate(self):
+        from unittest.mock import patch
+        from ops_agent.knowledge_review import _parse
+        self.assertIsNone(_parse("утверди 8", None))
+        self.assertIsNone(_parse("утверждаю", None))
+        self.assertEqual(_parse("Джек, восьмое наблюдение утверждаю", None), ("approve", 8))
+        self.assertEqual(_parse("отклони наблюдение №9", None), ("reject", 9))
+        self.assertEqual(_parse("утверждаю, но оплата другая", 8), ("edit", 8))
+        self.assertEqual(_parse("утверди наблюдение №9", 8), ("ambiguous", 0))
+        _, store, agent = self.make()
+        agent.process(group(1, -1001, 202, "Артём, нужно проверить остатки воды"))
+        agent.process(owner(2, "/learn"))
+        self._learning_card(store)
+        with patch.dict(os.environ, {"HJOPS_OWNER_CONTROL_ENABLED": "true"}):
+            agent.process(owner(3, "утверждаю", reply_to_message={"message_id": 901}))
+        self.assertEqual(store.conn.execute("SELECT status FROM knowledge_candidates").fetchone()[0], "approved")
+
+    def test_learning_corrected_text_requires_preview_and_explicit_confirmation(self):
+        from unittest.mock import patch
+        _, store, agent = self.make()
+        agent.process(group(1, -1001, 202, "Артём, нужно проверить остатки воды"))
+        agent.process(owner(2, "/learn"))
+        self._learning_card(store)
+        self._learning_click(agent, 3, "kl8:1:edit")
+        store.conn.execute("UPDATE outgoing SET sent_message_id=902 WHERE event_key='knowledge-edit:1:3'")
+        corrected = "Дежурный сотрудник проверяет запасы воды перед открытием клуба."
+        with patch.dict(os.environ, {"HJOPS_OWNER_CONTROL_ENABLED": "true"}):
+            agent.process(owner(4, corrected, reply_to_message={"message_id": 902}))
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0], 0)
+        store.conn.execute("UPDATE outgoing SET sent_message_id=903 WHERE event_key='knowledge-preview:1:4'")
+        self._learning_click(agent, 5, "kl8:1:apply:4", message_id=903, actor=202)
+        self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0], 0)
+        self._learning_click(agent, 6, "kl8:1:apply:4", message_id=903)
+        self.assertEqual(store.conn.execute("SELECT value FROM knowledge").fetchone()[0], corrected)
+        self.assertEqual(store.conn.execute("SELECT value FROM knowledge_candidate_corrections").fetchone()[0], corrected)
+        self.assertEqual(store.conn.execute("SELECT value FROM knowledge_candidates").fetchone()[0],
+                         "Артём проверяет остатки перед турниром")
+
+    def test_learning_source_is_private_and_stale_evidence_prevents_approval(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"HJOPS_FOUNDATION_ENABLED": "true"}):
+            _, store, agent = self.make()
+            agent.process(group(1, -1001, 202, "Артём, нужно проверить остатки воды"))
+            agent.process(owner(2, "/learn"))
+            self._learning_card(store)
+            self._learning_click(agent, 3, "kl8:1:source")
+            answer = store.conn.execute(
+                "SELECT target_chat_id,text FROM outgoing WHERE event_key='knowledge-response:3'"
+            ).fetchone()
+            self.assertEqual(answer[0], 101)
+            self.assertIn("нужно проверить остатки воды", answer[1])
+            store.conn.execute("UPDATE observations SET body='Изменённый источник'")
+            self._learning_click(agent, 4, "kl8:1:approve")
+            self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0], 0)
+            self.assertEqual(store.conn.execute("SELECT status FROM knowledge_candidates").fetchone()[0], "pending")
+
     def test_hallucinated_evidence_is_rejected(self):
         class BadAnalyzer(Analyzer):
             def suggest_rules(self, observations):
