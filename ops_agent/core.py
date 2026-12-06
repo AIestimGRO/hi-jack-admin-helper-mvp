@@ -619,7 +619,9 @@ class OperationsAgent:
         if event_type=="message" and private_owner and owner_capabilities.authenticated(self.settings,message):
             composing=not text.startswith("/") and self.store.conn.execute(
                 "SELECT 1 FROM owner_composer WHERE owner_id=? AND created_at>=datetime('now','-30 minutes')",(sender_id,)).fetchone()
-            from . import owner_report_context
+            from . import knowledge_review, owner_report_context
+            if not composing and knowledge_review.handle(self.multichat, update_id, message, text, self.analyzer):
+                return
             if not composing and not development_request(text) and owner_report_context.handle(self,update_id,message,text): return
             if agent_enabled() and not composing and not development_request(text):
                 from .agent_documents import capture
@@ -868,6 +870,10 @@ class OperationsAgent:
         if not isinstance(source, dict) or not isinstance(chat, dict):
             return
         data = callback.get("data")
+        if isinstance(data, str) and data.startswith("kl8:"):
+            from .knowledge_review import callback as knowledge_callback
+            knowledge_callback(self.multichat, update_id, callback)
+            return
         if isinstance(data,str) and data.startswith("agvoice:"):
             from .agent_media import callback as voice_callback
             voice_callback(self.missions,self.media_v1,update_id,callback)
@@ -1129,7 +1135,8 @@ class OperationsAgent:
         elif command == "/postdraft":
             answer = self.multichat.post_draft(text.partition(" ")[2], self.analyzer)
         elif command == "/learn":
-            answer = self.multichat.learn(self.analyzer)
+            from .knowledge_review import inbox
+            answer = inbox(self.multichat, self.analyzer, str(update_id))
         elif command in {"/learn_approve", "/learn_reject", "/learn_replace"}:
             answer = self.multichat.review(int(parts[1]), command != "/learn_reject", owner_id, replace=command=="/learn_replace") if len(parts) > 1 and parts[1].isdigit() else f"Формат: {command} ID"
         elif command in {"/board", "/tasks", "/task_proposals", "/assign", "/due", "/history", "/remember", "/knowledge"}:
