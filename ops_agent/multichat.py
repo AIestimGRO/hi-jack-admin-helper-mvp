@@ -344,7 +344,8 @@ class MultichatDesk:
         return ("Предложения для памяти клуба (пока НЕ действуют):\n" +
                 "\n".join(created) + "\n/learn_approve ID — принять; /learn_reject ID — отклонить")[:3800]
 
-    def review(self, candidate_id: int, approve: bool, owner: int, *, replace=False) -> str:
+    def review(self, candidate_id: int, approve: bool, owner: int, *, replace=False,
+               corrected_value: str | None = None) -> str:
         if not self.settings.multichat_enabled or owner != self.settings.owner_user_id:
             return "Недостаточно прав."
         row = self.store.conn.execute(
@@ -361,28 +362,52 @@ class MultichatDesk:
                     if not current or hashlib.sha256(current[0].encode()).hexdigest()!=source.get("body_hash"):
                         return "Источник предложения изменился, устарел или не имеет контрольного хэша. Запусти /learn заново."
             except (ValueError,TypeError,KeyError):return "Не удалось проверить источник правила. Запусти /learn заново."
+        value = row["value"] if corrected_value is None else corrected_value
+        if corrected_value is not None and (
+                not approve or not 10 <= len(value) <= 1500 or observation_text(value) != value):
+            return "Некорректная новая формулировка. Ничего не изменено."
         if approve:
             existing=self.store.conn.execute("SELECT value FROM knowledge WHERE key=?",(row["key"],)).fetchone()
-            if existing and existing[0]!=row["value"] and not replace:
+            if existing and existing[0]!=value and not replace:
+                if corrected_value is not None:
+                    return "Есть отличающееся действующее правило. Сначала проверь его через /knowledge; новая формулировка не сохранена."
                 return f"Правило уже существует и отличается. /learn_replace {candidate_id} — осознанно заменить; /learn_reject {candidate_id} — отклонить."
             if os.getenv("HJOPS_FOUNDATION_ENABLED")=="true":
                 from .memory_journal import install
                 install(self.store.conn)
         status = "approved" if approve else "rejected"
-        self.store.conn.execute(
+        changed = self.store.conn.execute(
             "UPDATE knowledge_candidates SET status=?,reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP "
             "WHERE id=? AND status='pending'", (status, owner, candidate_id),
         )
+        if not changed.rowcount:
+            return "Предложение уже рассмотрено."
         if approve:
+            if corrected_value is not None:
+                self.store.conn.execute(
+                    "CREATE TABLE IF NOT EXISTS knowledge_candidate_corrections "
+                    "(candidate_id INTEGER PRIMARY KEY, value TEXT NOT NULL, actor INTEGER NOT NULL, "
+                    "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+                )
+                self.store.conn.execute(
+                    "INSERT INTO knowledge_candidate_corrections(candidate_id,value,actor) VALUES(?,?,?)",
+                    (candidate_id, value, owner),
+                )
             self.store.conn.execute(
                 "INSERT INTO knowledge(key,value,approved_by) VALUES(?,?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value,"
                 "approved_by=excluded.approved_by,updated_at=CURRENT_TIMESTAMP",
-                (row["key"], row["value"], owner),
+                (row["key"], value, owner),
             )
             if os.getenv("HJOPS_FOUNDATION_ENABLED")=="true":
                 from .memory_journal import evidence
-                evidence(self.store.conn,row["key"],row["value"],candidate_id)
+                evidence(self.store.conn,row["key"],value,candidate_id)
+                if corrected_value is not None:
+                    self.store.conn.execute(
+                        "UPDATE foundation_memory_versions SET source='owner_correction' "
+                        "WHERE id=(SELECT MAX(id) FROM foundation_memory_versions WHERE key=? AND value=?)",
+                        (row["key"], value),
+                    )
             return f"Утверждено правило «{row['key']}»."
         return f"Предложение #{candidate_id} отклонено."
 
@@ -417,4 +442,6 @@ class MultichatDesk:
                 lines.append("\n" + self.learn(analyzer)[:1500])
             self.store.queue(f"multichat-daily:{day}", self.settings.owner_user_id,
                              "\n".join(lines))
+            from .knowledge_review import queue_cards
+            queue_cards(self, f"daily-{day}", unseen=True)
         return 1
