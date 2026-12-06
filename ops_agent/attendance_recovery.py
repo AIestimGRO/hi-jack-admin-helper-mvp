@@ -6,13 +6,13 @@ employee prompts. Multiple inconsistent reports require a human decision.
 """
 from datetime import datetime,date,time,timedelta,timezone
 import re
-from .staff_v14 import task_groups,EXPLICIT_ARRIVAL_CLOCK,LATE_EXPLICIT,LATE_CLOCK,ARRIVAL,LEAVE,MSK
+from .staff_v14 import task_groups,explicit_arrival_clock,LATE_EXPLICIT,LATE_CLOCK,ARRIVAL,LEAVE,MSK
 
 def decode(body,received):
     text=body.strip()
     if not text or len(text)>300 or re.search(r"\?|(?:\b(?:если|вчера|завтра|не)\b)",text,re.I):
         return None
-    clock=EXPLICIT_ARRIVAL_CLOCK.fullmatch(text)
+    clock=explicit_arrival_clock(text)
     if clock:
         h,m=map(int,clock.groups())
         local=received.astimezone(MSK)
