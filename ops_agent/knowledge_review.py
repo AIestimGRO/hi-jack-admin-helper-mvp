@@ -206,14 +206,17 @@ def callback(desk, update, query):
             return
         if action in {"apply", "cancel"}:
             # One decision per preview; cancellation invalidates old buttons.
+            desk.store.conn.execute(
+                "CREATE TABLE IF NOT EXISTS knowledge_preview_decisions "
+                "(version INTEGER PRIMARY KEY, actor INTEGER NOT NULL, action TEXT NOT NULL)"
+            )
             consumed = desk.store.conn.execute(
-                "SELECT 1 FROM outgoing WHERE event_key=?", (f"knowledge-consumed:{version}",)
-            ).fetchone()
-            if consumed:
+                "INSERT OR IGNORE INTO knowledge_preview_decisions VALUES(?,?,?)",
+                (int(version), desk.settings.owner_user_id, action),
+            )
+            if not consumed.rowcount:
                 _send(desk, update, "Эта версия уже рассмотрена.")
                 return
-            desk.store.queue(f"knowledge-consumed:{version}", desk.settings.owner_user_id,
-                             "Решение по версии зафиксировано.")
         _perform(desk, update, int(number), action, preview=origin)
 
 
@@ -225,6 +228,8 @@ def _parse(text, bound):
     clean = _normalize(text).casefold().replace("ё", "е").rstrip(".!")
     if clean in _LIST:
         return ("list", 0)
+    if bound and clean in {"покажи источник", "почему ты так решил", "откуда это", "на основании чего"}:
+        return ("source", bound)
     # A proposal may be referenced by number or by a reply to the bot's own
     # delivered card. Never infer an approval from an arbitrary sentence.
     for ordinal, number in _ORDINALS.items():
@@ -232,7 +237,7 @@ def _parse(text, bound):
     patterns = (
         rf"{_ACTION}\s+(?:наблюдение|предложение)\s*{_NUMBER}",
         rf"(?:наблюдение|предложение)\s*{_NUMBER}\s+{_ACTION}",
-        rf"{_ACTION}\s+{_NUMBER}",
+        *((rf"{_ACTION}\s+{_NUMBER}",) if bound else ()),
     )
     action = None
     number = None
@@ -254,8 +259,12 @@ def _parse(text, bound):
             return ("edit", int(number))
         return ("approve", int(number))
     # Conditional approval must not become an approval of the old text.
-    if bound and re.search(r"\b(?:но|однако|если|при условии)\b", clean):
-        return ("edit", bound)
+    if re.search(r"\b(?:но|однако|если|при условии)\b", clean):
+        explicit = re.search(r"\b(?:наблюдение|предложение)\s*"+_NUMBER, clean)
+        if bound and (not explicit or int(explicit[1]) == bound):
+            return ("edit", bound)
+        if not bound and explicit:
+            return ("edit", int(explicit[1]))
     if bound or re.search(r"\b(?:наблюдение|предложение)\s*"+_NUMBER, clean):
         return ("ambiguous", 0)
     return None
