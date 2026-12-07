@@ -102,6 +102,23 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(draft['fields']['buy_in'],1000)
         self.assertEqual(draft['fields']['icon'],'latest')
         self.assertEqual(prepare([ScheduleItem((now+timedelta(days=5)).date(),'classic')],[future,active])[0]['status'],'needs_information')
+    def test_production_schedule_uses_latest_confirmed_future_card(self):
+        now=datetime.now(MSK)
+        base=dict(id=119,status='INACTIVE',title='FREE ROLL!',location='Club',
+                  max_participants=40,max_waitlist=10,icon='old',features=[],
+                  general_rules='rules',started_at=now-timedelta(days=14),
+                  buy_in=0,currency='RUB',registerable=True)
+        queued=dict(base,id=133,status='IN_QUEUE',started_at=now+timedelta(days=7),icon='new')
+        target=ScheduleItem((now+timedelta(days=14)).date(),'FREE ROLL!')
+        draft=prepare([target],[base,queued],production=True)[0]
+        self.assertEqual(draft['source_id'],133)
+        self.assertEqual(draft['fields']['icon'],'new')
+        self.assertEqual(draft['fields']['buy_in'],0)
+        self.assertEqual(prepare([target],[base,queued])[0]['source_id'],119)
+        ambiguous=dict(queued,status='ACTIVE')
+        self.assertEqual(prepare([target],[base,ambiguous],production=True)[0]['status'],'needs_information')
+        duplicate=dict(queued,id=140,started_at=datetime.combine(target.day,datetime.min.time(),MSK)+timedelta(hours=19))
+        self.assertEqual(prepare([target],[base,queued,duplicate],production=True)[0]['status'],'already_exists')
     def test_schedule_unknown(self): self.assertEqual(prepare([ScheduleItem(date(2026,12,4),'new')],[])[0]['status'],'needs_information')
 if __name__=='__main__':
     unittest.main()
