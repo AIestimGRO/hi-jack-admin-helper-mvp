@@ -7,6 +7,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import os
+import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -47,6 +49,8 @@ class StockDesk:
     def __init__(self, settings, store, iiko, staff):
         self.s,self.store,self.iiko,self.staff=settings,store,iiko,staff
         self.db=store.conn
+        self._calendar_snapshot=None
+        self._calendar_checked=None
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS r22_policy(
           organization_id TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('products','groups')),
@@ -224,12 +228,35 @@ class StockDesk:
         except Exception:
             return "Данные временно недоступны. Проверь синхронизацию iiko."
 
+    def confirmed_start(self,day):
+        """Read existing schedule only; do not generate or modify tournaments.
+        Cache the successful calendar for ten minutes. Unavailable data is
+        never interpreted as an empty verified calendar.
+        """
+        row=self.db.execute("SELECT min(start) FROM r22_tournaments WHERE day=?",(day,)).fetchone()
+        starts=[row[0]] if row and row[0] else []
+        if os.getenv("HJOPS_JACKCLUB_ENABLED")=="true":
+            tick=time.monotonic()
+            if self._calendar_checked is None or tick-self._calendar_checked>=600:
+                self._calendar_checked=tick
+                try:
+                    from .jackclub.transport import clients,history
+                    read,_=clients()
+                    self._calendar_snapshot=history(read)
+                except Exception:
+                    self._calendar_snapshot=None
+            for t in self._calendar_snapshot or []:
+                start=t["started_at"].astimezone(MSK)
+                if start.date().isoformat()==day and t["status"] in {"IN_QUEUE","ACTIVE","INACTIVE"}:
+                    starts.append(start.strftime("%H:%M"))
+        return min(starts) if starts else None
+
     def operational_day(self,now):
         local=now.astimezone(MSK)
         day=local.date().isoformat()
         prev=(local.date()-timedelta(days=1)).isoformat()
         # Close after midnight may belong to the previous confirmed tournament.
-        if local.hour<6 and self.db.execute("SELECT 1 FROM r22_tournaments WHERE day=?",(prev,)).fetchone():
+        if local.hour<6 and self.confirmed_start(prev):
             return prev
         return day
 
@@ -300,7 +327,7 @@ class StockDesk:
             phase=phase.strip().casefold();body=clean(body,800)
             if not sep or phase not in PHASES or not body:
                 answer="Формат: /perish_check open | что есть и что докупить; pre | готовность; close | остатки и списания."
-            elif not self.db.execute("SELECT 1 FROM r22_tournaments WHERE day=?",(day,)).fetchone():
+            elif not self.confirmed_start(day):
                 answer="На эту дату нет подтверждённого турнира. Закупки и списания можно записывать отдельно."
             elif not self.can_report(day,phase,sender):
                 answer="Сначала подтверди фактический выход на смену в STAFF."
@@ -370,9 +397,9 @@ class StockDesk:
         now=now or datetime.now(timezone.utc)
         local=now.astimezone(MSK);day=self.operational_day(now)
         with self.db:
-            row=self.db.execute("SELECT min(start) FROM r22_tournaments WHERE day=?",(day,)).fetchone()
-            if not row or not row[0]: return
-            start=datetime.fromisoformat(day+"T"+row[0]).replace(tzinfo=MSK)
+            clock=self.confirmed_start(day)
+            if not clock: return
+            start=datetime.fromisoformat(day+"T"+clock).replace(tzinfo=MSK)
             chat=min(self.s.task_suggestion_chat_ids)
             attendance={r["user_id"]:r["status"] for r in self.db.execute("SELECT user_id,status FROM r14_attendance WHERE day=?",(day,))}
             team=set(self.staff.team().values())
