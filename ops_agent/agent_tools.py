@@ -362,6 +362,11 @@ class DomainTools:
             hour,minute=map(int,a["clock"].split(":"));start=start.replace(hour=hour,minute=minute)
         if start<=now: raise ToolBlocked("Время начала уже прошло")
         overrides={k:v for k,v in a.items() if k not in ("day","title","clock")}
+        # The tournament month follows the Moscow calendar of the new event,
+        # not the template's month. Explicit owner overrides remain supported.
+        overrides.setdefault("rating_month",start.astimezone(MSK).date().replace(day=1).isoformat())
+        if date.fromisoformat(overrides["rating_month"]).day!=1:
+            raise ToolBlocked("Турнирный месяц указывается первым числом месяца")
         request={"source_id":d["source_id"],"started_at":start.isoformat(),"overrides":overrides}
         writer=schedule_writer()
         if not writer:
@@ -380,7 +385,7 @@ class DomainTools:
         draft=p.get("draft");ph=p.get("preview_hash")
         if p.get("production") is not True or not isinstance(draft,dict) or draft.get("source_id")!=d["source_id"] or not isinstance(ph,str) or not re.fullmatch(r"[a-f0-9]{64}",ph):
             raise ToolBlocked("Сервер не подтвердил точный preview")
-        expected={**d["fields"],"rating_month":None,**overrides}
+        expected={**d["fields"],**overrides}
         if datetime.fromisoformat(draft["started_at"])!=start or any(draft["fields"].get(k)!=v for k,v in expected.items()):
             raise ToolBlocked("Параметры preview отличаются")
         raw=json.dumps(draft,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
