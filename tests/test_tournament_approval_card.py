@@ -47,7 +47,7 @@ class TestTournamentApprovalCard(unittest.TestCase):
             self.assertNotIn(technical,text)
         self.assertEqual(markup["inline_keyboard"][0][0]["text"],"Создать турнир")
         self.assertEqual(markup["inline_keyboard"][0][0]["callback_data"],"ag6:run:1:1")
-        self.assertEqual(m["prompt_hash"],hash_value({"text":text,"markup":markup}))
+        self.assertEqual(m["prompt_hash"],hash_value({"text":text,"markup":markup,"approval_digest":self.desk.approval_digest(m,step)}))
 
     def test_current_legacy_and_tampered_text(self):
         m,step=self.propose()
@@ -79,6 +79,20 @@ class TestTournamentApprovalCard(unittest.TestCase):
         approval=self.db.execute("SELECT * FROM agent_step_approvals").fetchone()
         self.assertEqual(approval["digest"],self.desk.approval_digest(m,step))
         self.assertEqual(self.desk.row(1)["status"],"execute")
+
+    def test_delivered_card_binds_hidden_parameters(self):
+        m,step=self.propose()
+        _,_,text,markup=self.desk.notify.call_args.args
+        self.db.execute("""CREATE TABLE IF NOT EXISTS outgoing(
+            id INTEGER PRIMARY KEY,target_chat_id INTEGER,sent_message_id INTEGER,
+            reply_markup_json TEXT,text TEXT)""")
+        self.db.execute("INSERT INTO outgoing(id,target_chat_id,sent_message_id,reply_markup_json,text) VALUES(?,?,?,?,?)",
+            (501,17,701,pack(markup),text))
+        self.assertIsNotNone(self.desk.delivered(m))
+        self.draft["fields"]["icon"]="another.svg"
+        self.db.execute("UPDATE agent_schedule_previews SET draft=?,preview_hash=? WHERE step_id=76",(pack(self.draft),"a"*64))
+        self.assertEqual(self.desk.approval_text(m,step),text)
+        self.assertIsNone(self.desk.delivered(m))
 
     def test_unknown_business_field_is_not_hidden(self):
         self.draft["fields"]["new_parameter"]=True
