@@ -39,7 +39,7 @@ def gaming_name(value):
     from .jackclub.engine import classify
     name=norm(value)
     compact=re.sub(r"[\s_\-–—]+","",name)
-    return bool(classify(name)[0] or compact in {
+    return bool(re.match(r"^чай\s+дил(?:ер(?:а|ов|ский)?)?(?:\b|[._-])",name) or classify(name)[0] or compact in {
         "entry","reentry","addon","freeentry","freereentry","freeaddon",
         "энтри","реэнтри","аддон","адон","фриэнтри","фриреэнтри","фриаддон","фриадон",
         "финишгейм","finishgame","ко","ko","баунтигрин","баунтиблю","баунтиред","баунтиголд"
@@ -63,6 +63,10 @@ def mode(product, config=None):
     maps=policy_maps(config)
     if gaming_name(product.get("name")) or product.get("productId") in (config or {}).get("gaming_catalog_ids",()):
         return "excluded"
+    # Owner policy: actual milk SKU names may include fat percentage or packaging.
+    # Do not silently include them in automated negative/minimum stock tasks.
+    if re.fullmatch(r"молоко(?:\s+(?:\d+(?:[,.]\d+)?\s*%|\d+(?:[,.]\d+)?\s*(?:л|мл|кг|г)|пастеризованное|ультрапастеризованное|стерилизованное))*",norm(product.get("name"))):
+        return "simplified"
     return maps["products"].get(product.get("productId"),
         maps["groups"].get(product.get("parentGroupId"),
         DEFAULT_NAMES.get(norm(product.get("name")),"standard")))
