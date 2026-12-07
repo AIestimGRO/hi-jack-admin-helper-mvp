@@ -12,7 +12,7 @@ class ScheduleItem:
     title: str
 
 
-def prepare(items, history, aliases=None):
+def prepare(items, history, aliases=None, *, production=False):
     """History must be a complete, verified snapshot; no fuzzy auto-match."""
     aliases=aliases or {}; output=[]; seen=set()
     now=datetime.now(MSK)
@@ -29,14 +29,26 @@ def prepare(items, history, aliases=None):
         candidates=[h for h in history if aliases.get(norm(h['title']),norm(h['title']))==key]
         if any(h['started_at'].astimezone(MSK).date()==item.day for h in candidates):
             output.append({'title':item.title,'started_at':start.isoformat(),'status':'already_exists'}); continue
-        prior=[h for h in candidates if h.get("status")=="INACTIVE"
-               and h["started_at"].astimezone(MSK)<min(start,now)
-               and (h["started_at"].astimezone(MSK).date()<closed_day or h.get("olap_report_completed") is True)]
+        def finished(h):
+            return (h.get("status")=="INACTIVE"
+                    and h["started_at"].astimezone(MSK)<min(start,now)
+                    and (h["started_at"].astimezone(MSK).date()<closed_day or h.get("olap_report_completed") is True))
+        if production:
+            # The live API rejects an older template if another exact-title
+            # tournament already exists before the requested date. A fully
+            # scheduled future card is a legitimate template; it is not evidence
+            # of completed play. Never silently fall back past an ambiguous card.
+            prior=[h for h in candidates if h["started_at"].astimezone(MSK)<start]
+        else:
+            prior=[h for h in candidates if finished(h)]
         if not prior: output.append({'title':item.title,'started_at':start.isoformat(),'status':'needs_information'}); continue
         latest=max(h['started_at'] for h in prior); matches=[h for h in prior if h['started_at']==latest]
         if len(matches)!=1 or any(k not in matches[0] for k in COPY_FIELDS):
             output.append({'title':item.title,'started_at':start.isoformat(),'status':'needs_information'}); continue
-        source=matches[0]; output.append({'status':'draft','source_id':source['id'],'started_at':start.isoformat(),'fields':{k:source[k] for k in COPY_FIELDS+OPTIONAL_COPY_FIELDS if k in source}})
+        source=matches[0]
+        if production and not (finished(source) or (source.get("status")=="IN_QUEUE" and source["started_at"].astimezone(MSK)>now)):
+            output.append({'title':item.title,'started_at':start.isoformat(),'status':'needs_information'}); continue
+        output.append({'status':'draft','source_id':source['id'],'started_at':start.isoformat(),'fields':{k:source[k] for k in COPY_FIELDS+OPTIONAL_COPY_FIELDS if k in source}})
     return output
 
 
