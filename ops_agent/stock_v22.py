@@ -381,7 +381,8 @@ class StockDesk:
         label={"open":"Проверь наличие и свежесть перед турниром.",
                "pre":"Проверь, докупили ли недостающее и всё ли готово к турниру.",
                "close":"Укажи фактические остатки и списания при закрытии смены."}[phase]
-        text=", ".join(self.staff.mention(u) for u in missing)+", "+esc(label)+"\nМолоко • сметана • лимон • лайм.\nДостаточно одного отчёта на смену."
+        products="Сметана • лимон • лайм." if phase=="close" else "Молоко • сметана • лимон • лайм."
+        text=", ".join(self.staff.mention(u) for u in missing)+", "+esc(label)+"\n"+products+"\nДостаточно одного отчёта на смену."
         buttons=[]
         if phase!="close": buttons.append([{"text":"✅ Всё в наличии","callback_data":f"r22:{phase}:ok:{day}"}])
         buttons.append([{"text":"🛒 Докупить","callback_data":f"r22:{phase}:buy:{day}"},
