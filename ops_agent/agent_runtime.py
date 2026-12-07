@@ -181,10 +181,10 @@ class MissionDesk:
         allowed={"tier","recommended","prompt_id","prompt_hash","active_step","final","context","revision"}
         if not set(kw)<=allowed: raise ValueError("Invalid mission update")
         self.db.execute("UPDATE agent_missions SET status=?,updated=?"+ "".join(","+k+"=?" for k in kw)+" WHERE id=?",(status,time.time(),*kw.values(),i))
-    def prompt(self,m,status,text,actions=()):
+    def prompt(self,m,status,text,actions=(),*,complete=False):
         rev=m["revision"]+1
         markup={"inline_keyboard":[[{"text":label,"callback_data":f"ag6:{action}:{m['id']}:{rev}"}] for action,label in actions]} if actions else None
-        text=f"JACK • миссия #{m['id']}\n"+text
+        if not complete:text=f"JACK • миссия #{m['id']}\n"+text
         oid=self.notify(m["id"],f"prompt:{rev}",text,markup)
         self.set(m["id"],status,prompt_id=oid,prompt_hash=hash_value({"text":text,"markup":markup}),revision=rev)
     def terminal(self,i,status,text):
@@ -306,7 +306,8 @@ class MissionDesk:
             return True
         if m["status"]=="wait_approval" and action=="run":
             step=self.db.execute("SELECT * FROM agent_steps WHERE id=? AND mission_id=? AND state='proposed'",(m["active_step"],m["id"])).fetchone()
-            if not step or not models.write_allowed(step["tool"]) or self.approval_text(m,step)!=self.delivered(m)["text"]: return False
+            if not step or not models.write_allowed(step["tool"]): return False
+            if not self.approval_text_matches(m,step,self.delivered(m)["text"]): return False
             self.db.execute("INSERT INTO agent_step_approvals VALUES(?,?,?,?)",(step["id"],m["actor"],self.approval_digest(m,step),time.time()))
             self.db.execute("UPDATE agent_steps SET state='approved',updated=? WHERE id=?",(time.time(),step["id"]))
             self.set(m["id"],"execute",prompt_id=None,prompt_hash=None)
@@ -466,7 +467,13 @@ class MissionDesk:
             if not p:raise ToolBlocked("Образец не найден")
             value["preview"]=dict(p)
         return hash_value(value)
-    def approval_text(self,m,step):
+    def approval_text_matches(self,m,step,text):
+        # The delivered receipt, callback revision and exact preview digest
+        # are still mandatory. Allow the pre-redesign wording for cards
+        # issued before a presentation-only deployment.
+        if self.approval_text(m,step)==text:return True
+        return step["tool"]=="tournament_create" and self.approval_text(m,step,legacy=True)==text
+    def approval_text(self,m,step,*,legacy=False):
         extra=""
         if step["tool"] in ("task_resolve","task_resolve_group"):
             raw=json.loads(step["args"])
@@ -493,9 +500,47 @@ class MissionDesk:
             r=self.db.execute("SELECT * FROM agent_schedule_previews WHERE step_id=? AND mission_id=?",(sid,m["id"])).fetchone()
             if not r:raise ToolBlocked("Нужен preview этой миссии")
             draft=json.loads(r["draft"]);f=draft["fields"]
+            if not legacy:
+                return self.schedule_approval_card(draft)
             shown={k:v for k,v in f.items() if k not in ("general_rules","features","icon")}
             extra="\nПараметры: "+pack(shown)+"\nНачало: "+draft["started_at"]+"\nПравила, особенности и иконка из образца #"+str(draft["source_id"])+"\nХеш согласованного образца: "+r["preview_hash"]+"\nЗапуск по штатной политике; Nenadengi — обязательная синхронизация."
         return f"JACK • миссия #{m['id']}\nПодтверди действие: {step['tool']}\n{step['args']}{extra}\nБудет запущен только этот инструмент. Твоего подтверждения достаточно; технические проверки сохраняются."
+    @staticmethod
+    def schedule_approval_card(draft):
+        f=draft["fields"]
+        # Never silently hide a new business parameter from approval.
+        known={"title","location","max_participants","max_waitlist","buy_in","currency","registerable","rating_month","general_rules","features","icon"}
+        if set(f)-known:raise ToolBlocked("В карточке есть новый параметр; нужна проверка интерфейса")
+        start=datetime.fromisoformat(draft["started_at"])
+        if start.tzinfo is None:raise ToolBlocked("Время турнира без часового пояса")
+        start=start.astimezone(MSK)
+        months=("января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря")
+        weekdays=("понедельник","вторник","среда","четверг","пятница","суббота","воскресенье")
+        if type(f["buy_in"]) is not int or f["buy_in"]<0 or type(f["registerable"]) is not bool:
+            raise ToolBlocked("Не подтверждены взнос или режим регистрации")
+        amount=f"{f['buy_in']:,}".replace(","," ")
+        currency="₽" if f["currency"]=="RUB" else str(f["currency"])
+        fee=f"{amount} {currency}"+(" (бесплатно)" if f["buy_in"]==0 else "")
+        lines=[
+            "JACK • ТУРНИРЫ",
+            "",
+            str(f["title"]),
+            "Создание нового турнира",
+            "",
+            f"Дата: {start.day} {months[start.month-1]} {start.year}, {weekdays[start.weekday()]}",
+            f"Начало: {start:%H:%M} МСК",
+            f"Места: {f['max_participants']} + {f['max_waitlist']} резерв",
+            f"Взнос: {fee}",
+            "Регистрация: "+("разрешена" if f["registerable"] else "закрыта"),
+            "Адрес: "+str(f["location"]),
+            "Месяц рейтинга: "+str(f["rating_month"] or "не задан"),
+            "",
+            f"Правила, особенности и эмблема — из турнира №{draft['source_id']}.",
+            "Внешняя синхронизация — по действующей обязательной политике.",
+            "",
+            "Проверь параметры. Турнир ещё не создан.",
+        ]
+        return "\n".join(lines)
     def recover(self):
         with self.db:
             for m in self.db.execute("SELECT * FROM agent_missions WHERE status='executing'").fetchall():
@@ -722,8 +767,11 @@ class MissionDesk:
             if tool.effect=="write":
                 step=self.db.execute("SELECT * FROM agent_steps WHERE id=?",(sid,)).fetchone()
                 fresh=self.row(m["id"])
-                body=self.approval_text(fresh,step).split("\n",1)[1]
-                self.prompt(fresh,"wait_approval",body,[("run","Подтвердить действие"),("cancel","Отмена")])
+                text=self.approval_text(fresh,step)
+                if name=="tournament_create":
+                    self.prompt(fresh,"wait_approval",text,[("run","Создать турнир"),("cancel","Отменить")],complete=True)
+                else:
+                    self.prompt(fresh,"wait_approval",text.split("\n",1)[1],[("run","Подтвердить действие"),("cancel","Отмена")])
     def local_plan(self,m,definition):
         if not workflows.enabled() or definition.get("version")!=workflows.VERSION:raise ToolBlocked("Готовый сценарий отключён или изменился")
         ev=self.evidence(m["id"])
