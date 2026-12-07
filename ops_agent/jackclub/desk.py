@@ -837,6 +837,7 @@ class ClubDesk:
             known={json.loads(x[0]).get("tid") for x in self.db.execute("SELECT payload FROM jc_jobs WHERE kind='rating'")}
             for t in history(read):
                 a=t["started_at"];start=a.replace(hour=16,minute=0,second=0,microsecond=0);end=start+timedelta(hours=12)
-                if t["id"] in known or t["status"]!="INACTIVE" or not start<=a<end or not end<=now<=end+timedelta(hours=36): continue
+                if (a.astimezone(MSK).date()!=now.date()-timedelta(days=1) or t["id"] in known
+                    or t["status"]!="INACTIVE" or not start<=a<end or not end<=now): continue
                 with self.db: self.begin_rating(t["id"],start,end,0)
         except Exception as exc: log.warning("JACK CLUB auto review failed: %s",type(exc).__name__)
