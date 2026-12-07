@@ -362,7 +362,11 @@ def test_production_schedule_receipt_no_replay(env,timeout):
         drain(e)
         m=e.a.missions.row(110)
         card=e.st.conn.execute("SELECT text FROM outgoing WHERE id=?",(m["prompt_id"],)).fetchone()[0]
-        assert '"max_participants":40' in card
+        assert "Места: 40 + 10 резерв" in card
+        assert '"max_participants"' not in card
+        assert "tournament_create" not in card
+        assert receipt["preview_hash"] not in card
+        assert e.a.missions.delivered(m) is not None
         assert calls.count("/schedule/publish/")==0
         click(e,111,110,"run")
         step(e)
