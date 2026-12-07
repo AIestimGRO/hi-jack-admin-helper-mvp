@@ -54,8 +54,22 @@ class IikoDesk:
 
     def daily_report(self, db, today, config):
         _,fields=report_profiles.current(self.store.conn)
-        return report_profiles.render(db,self.org,today,[f for f in (fields or report_profiles.DEFAULT) if f not in ("stock","finance","writeoffs")],config,
-            rating_text=report_profiles.tournament_summary(self.store.conn,today-timedelta(days=1)),compact=True)
+        selected=[f for f in (fields or report_profiles.DEFAULT) if f not in ("stock","finance","writeoffs")]
+        rating_text=None
+        if "rating" in selected:
+            day=today-timedelta(days=1)
+            if os.getenv("HJOPS_JACKCLUB_ENABLED")=="true":
+                try:
+                    from .jackclub.transport import clients,history
+                    read,_=clients()
+                    scheduled=any(t["started_at"].astimezone(MSK).date()==day for t in history(read))
+                    rating_text=report_profiles.tournament_summary(self.store.conn,day) if scheduled else ""
+                except Exception as exc:
+                    log.warning("Rating calendar unavailable: %s",type(exc).__name__)
+                    rating_text="Рейтинг: расписание недоступно; отсутствие турнира не подтверждено."
+            else:
+                rating_text=report_profiles.tournament_summary(self.store.conn,day)
+        return report_profiles.render(db,self.org,today,selected,config,rating_text=rating_text,compact=True)
 
     def preference(self, update, message, role, chat, sender, text, private_owner):
         if not self.settings.sending_enabled or sender!=self.settings.owner_user_id: return False
