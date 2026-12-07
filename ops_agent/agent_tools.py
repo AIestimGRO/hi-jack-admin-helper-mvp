@@ -353,7 +353,7 @@ class DomainTools:
         day=date.fromisoformat(a["day"]);now=datetime.now(MSK)
         if not now.date()<=day<=now.date()+timedelta(days=60): raise ToolBlocked("Дата вне будущих 60 дней")
         aliases=json.loads(os.getenv("HJOPS_JACKCLUB_ALIASES","{}"))
-        drafts=prepare([ScheduleItem(day,a["title"])],history(self.read_client()),aliases)
+        drafts=prepare([ScheduleItem(day,a["title"])],history(self.read_client()),aliases,production=True)
         d=drafts[0]
         if d["status"]!="draft": return result({"draft":d,"production_write_available":False})
         start=datetime.fromisoformat(d["started_at"])
