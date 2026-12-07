@@ -332,7 +332,7 @@ def test_production_schedule_receipt_no_replay(env,timeout):
     day=(now+timedelta(days=10)).date()
     source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":[],"icon":"x","buy_in":1000,"currency":"RUB","registerable":True}
     fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
-    fields.update(max_participants=40,rating_month=None)
+    fields.update(max_participants=40,rating_month=day.replace(day=1).isoformat())
     calls=[]
     receipt={}
     def post(path,payload):
@@ -1113,7 +1113,7 @@ def test_jack62_deterministic_production_schedule(local_env,mode,monkeypatch):
     day=(now+timedelta(days=10)).date()
     source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":["X"],"icon":"icons/sample.png","buy_in":1000,"currency":"RUB","registerable":True}
     fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
-    fields["rating_month"]=None
+    fields["rating_month"]=day.replace(day=1).isoformat()
     calls=[]
     receipt={}
     def post(path,payload):
@@ -1898,10 +1898,10 @@ def test_live_legacy_price_preview_no_publish(local_env):
     rules="Формат Турнира:\r\n- стек 40.000 = 200 bb\r\nОрганизационный сбор – 1.000 р.\r\n(entry, re-entry, 1 MAX re-entry, add-on)"
     source={"id":79,"title":"HONOR & MORE","started_at":now-timedelta(days=5),"status":"INACTIVE","location":"Люсиновская 53 к2","max_participants":40,"max_waitlist":10,"general_rules":rules,"features":["1 re-entry + add-on"],"icon":"tournaments/icons/2_Honormore_3l9kmf7.png","buy_in":None,"currency":"RUB","registerable":True}
     fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
-    fields.update(buy_in=1000,rating_month=None)
+    fields.update(buy_in=1000,rating_month=day.replace(day=1).isoformat())
     def post(path,payload):
         assert path=="/schedule/preview/"
-        assert payload["source_id"]==79 and payload["overrides"]=={"buy_in":1000}
+        assert payload["source_id"]==79 and payload["overrides"]=={"buy_in":1000,"rating_month":day.replace(day=1).isoformat()}
         draft={"source_id":79,"source_hash":"a"*64,"started_at":payload["started_at"],"fields":fields,"lifecycle_policy":"legacy-two-minute","partner_policy":"required"}
         return {"production":True,"draft":draft,"preview_hash":hash_value(draft),"dispatcher_ready":True}
     writer=Mock()
@@ -1914,6 +1914,7 @@ def test_live_legacy_price_preview_no_publish(local_env):
         assert writer.post.call_count==1 and not e.model.calls
         r=e.st.conn.execute("SELECT request,draft FROM agent_schedule_previews WHERE mission_id=2700").fetchone()
         assert json.loads(r["request"])["overrides"]["buy_in"]==1000
+        assert json.loads(r["draft"])["fields"]["rating_month"]==day.replace(day=1).isoformat()
         assert json.loads(r["draft"])["fields"]["icon"]==source["icon"]
     assert legacy_buy_in({"currency":"RUB","general_rules":"Стек 40000"}) is None
     assert legacy_buy_in({"currency":"RUB","general_rules":"Организационный сбор – 1.000 р. или 500 р."}) is None
