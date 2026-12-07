@@ -347,3 +347,55 @@ def test_after_midnight_explicit_departure_closes_previous_tournament(env):
     a.staff_v14.mark_attendance(ILYA,"Смену закончил",nextday+timedelta(minutes=1))
     a.stock_v22.tick(nextday+timedelta(minutes=1))
     assert len(reminders(store,"close"))==1
+
+
+def test_dealer_tea_and_milk_variants_excluded_from_all_stock_alerts():
+    from ops_agent.stock_policy import mode
+    items=[product("tea"+str(i),name,"bar") for i,name in enumerate(
+        ("Чай Дил Роман","Чай Дил Крис","Чай дил хончи","Чай дил приглашенный","Чай дил Никитосик","Чай дил. Новый"))]
+    items += [product("milk35","Молоко 3,5%","food"),
+              product("milk1","Молоко 2.5% 1 л","food"),
+              product("tea","Чай горный","bar"),product("shake","Молочный коктейль","bar")]
+    cat={"products":items,"stores":CAT["stores"]}
+    st={"stock":[{"productId":p["productId"],"storeId":"s","quantity":-1} for p in items]}
+    assert {row[1] for row in stock_issues(cat,st)}=={"tea","shake"}
+    assert {row[1] for row in stock_issues(cat,st,include_low=True)}=={"tea","shake"}
+    assert mode(items[6])=="simplified"
+    assert mode(items[0])=="excluded"
+    assert len(st["stock"])==10
+
+
+def test_freshness_uses_real_tournament_calendar_without_manual_setup(env,monkeypatch):
+    from ops_agent.jackclub import transport
+    _,store,a,_,_=env
+    monkeypatch.setenv("HJOPS_JACKCLUB_ENABLED","true")
+    monkeypatch.setattr(transport,"clients",lambda:(object(),None))
+    monkeypatch.setattr(transport,"history",lambda read:[
+        {"id":129,"started_at":at(19,10),"status":"IN_QUEUE"}])
+    attend(a,ARTEM)
+    assert not store.conn.execute("SELECT 1 FROM r22_tournaments").fetchone()
+    a.stock_v22.tick(at(14))
+    assert len(reminders(store,"open"))==1
+    assert "Молоко" in reminders(store,"open")[0]["text"]
+    assert a.stock_v22.confirmed_start(day().isoformat())=="19:10"
+    assert a.stock_v22.confirmed_start((day()-timedelta(days=1)).isoformat()) is None
+
+
+def test_verified_no_tournament_omits_rating_section(env,monkeypatch):
+    from ops_agent.jackclub import transport
+    _,_,a,inv,_=env
+    monkeypatch.setenv("HJOPS_JACKCLUB_ENABLED","true")
+    monkeypatch.setattr(transport,"clients",lambda:(object(),None))
+    monkeypatch.setattr(transport,"history",lambda read:[
+        {"id":127,"started_at":at(19)-timedelta(days=2),"status":"INACTIVE"},
+        {"id":129,"started_at":at(19,10),"status":"IN_QUEUE"}])
+    text=a.iiko.daily_report(inv.conn,day(),a.iiko.audit_config())
+    assert "Рейтинг" not in text
+    assert "Выручка" in text
+    monkeypatch.setattr(transport,"history",lambda read:[
+        {"id":128,"started_at":at(19)-timedelta(days=1),"status":"INACTIVE"}])
+    assert "Рейтинг" in a.iiko.daily_report(inv.conn,day(),a.iiko.audit_config())
+    def unavailable(read):
+        raise OSError("synthetic")
+    monkeypatch.setattr(transport,"history",unavailable)
+    assert "расписание недоступно" in a.iiko.daily_report(inv.conn,day(),a.iiko.audit_config())
