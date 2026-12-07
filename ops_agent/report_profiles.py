@@ -77,7 +77,8 @@ def render(db,org,today,fields,audit_config=None,*,rating_text=None,compact=Fals
             catalog,cat_at,_=latest(db,org,"catalog");stock,stock_at,_=latest(db,org,"stock")
             lines.append("Отрицательные учётные остатки: "+(str(len(stock_issues(catalog,stock,audit_config=audit_config))) if cat_at and stock_at else "н/д"))
         elif field=="rating":
-            lines.append(rating_text or "Рейтинг: расчёт пока недоступен.")
+            if rating_text!="":
+                lines.append(rating_text or "Рейтинг: расчёт пока недоступен.")
         elif field=="finance":
             finance,at,_=latest(db,org,"finance");lines.append("Финансовые проводки: "+(str(len(finance["finance"]))+" счетов" if at else "н/д"))
     return "\n".join(lines)
@@ -89,7 +90,7 @@ def tournament_summary(db,day):
     from .jackclub.engine import MSK,PHONE
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jc_jobs'").fetchone():
         return "Рейтинг: расчёт пока недоступен."
-    labels={"artem":"рассчитан, ждёт проверки Артёма","owner":"ожидает утверждения","approved_read_only":"утверждён, не загружен","approved_pending":"утверждён, запись не подтверждена","verified":"записан и сверён","published":"запись требует сверки","blocked":"требуется проверка","rejected":"требуется исправление","tables":"ожидает подтверждения столов"}
+    labels={"artem":"рассчитан, ожидает решения владельца","owner":"ожидает утверждения","approved_read_only":"утверждён, не загружен","approved_pending":"утверждён, запись не подтверждена","verified":"записан и сверён","published":"запись требует сверки","blocked":"требуется проверка","rejected":"требуется исправление","tables":"ожидает подтверждения столов"}
     seen=set();lines=[]
     for state,raw in db.execute("SELECT state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC"):
         p=json.loads(raw)
