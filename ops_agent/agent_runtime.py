@@ -181,12 +181,14 @@ class MissionDesk:
         allowed={"tier","recommended","prompt_id","prompt_hash","active_step","final","context","revision"}
         if not set(kw)<=allowed: raise ValueError("Invalid mission update")
         self.db.execute("UPDATE agent_missions SET status=?,updated=?"+ "".join(","+k+"=?" for k in kw)+" WHERE id=?",(status,time.time(),*kw.values(),i))
-    def prompt(self,m,status,text,actions=(),*,complete=False):
+    def prompt(self,m,status,text,actions=(),*,complete=False,binding=None):
         rev=m["revision"]+1
         markup={"inline_keyboard":[[{"text":label,"callback_data":f"ag6:{action}:{m['id']}:{rev}"}] for action,label in actions]} if actions else None
         if not complete:text=f"JACK • миссия #{m['id']}\n"+text
         oid=self.notify(m["id"],f"prompt:{rev}",text,markup)
-        self.set(m["id"],status,prompt_id=oid,prompt_hash=hash_value({"text":text,"markup":markup}),revision=rev)
+        receipt={"text":text,"markup":markup}
+        if binding is not None:receipt["approval_digest"]=binding
+        self.set(m["id"],status,prompt_id=oid,prompt_hash=hash_value(receipt),revision=rev)
     def terminal(self,i,status,text):
         if status not in TERMINAL: raise ValueError("Invalid terminal")
         self.set(i,status,final=text[:3400],prompt_id=None,prompt_hash=None)
@@ -273,7 +275,16 @@ class MissionDesk:
         r=self.db.execute("SELECT * FROM outgoing WHERE id=? AND target_chat_id=?",(m["prompt_id"],self.s.owner_user_id)).fetchone()
         if not r or type(r["sent_message_id"]) is not int or time.time()-m["updated"]>APPROVAL_TTL: return None
         markup=json.loads(r["reply_markup_json"]) if r["reply_markup_json"] else None
-        if hash_value({"text":r["text"],"markup":markup})!=m["prompt_hash"]: return None
+        receipt={"text":r["text"],"markup":markup}
+        if r["text"].startswith("JACK • ТУРНИРЫ\n"):
+            # New presentation hides the preview hash, but the delivered
+            # receipt commits to every exact preview field, including media.
+            if m["status"]!="wait_approval":return None
+            step=self.db.execute("SELECT * FROM agent_steps WHERE id=? AND mission_id=? AND state='proposed' AND tool='tournament_create'",(m["active_step"],m["id"])).fetchone()
+            if not step:return None
+            try:receipt["approval_digest"]=self.approval_digest(m,step)
+            except (ToolBlocked,KeyError,ValueError,TypeError):return None
+        if hash_value(receipt)!=m["prompt_hash"]: return None
         return r
     def decide(self,m,action):
         if m["actor"]!=self.s.owner_user_id or not self.delivered(m): return False
@@ -769,7 +780,7 @@ class MissionDesk:
                 fresh=self.row(m["id"])
                 text=self.approval_text(fresh,step)
                 if name=="tournament_create":
-                    self.prompt(fresh,"wait_approval",text,[("run","Создать турнир"),("cancel","Отменить")],complete=True)
+                    self.prompt(fresh,"wait_approval",text,[("run","Создать турнир"),("cancel","Отменить")],complete=True,binding=self.approval_digest(fresh,step))
                 else:
                     self.prompt(fresh,"wait_approval",text.split("\n",1)[1],[("run","Подтвердить действие"),("cancel","Отмена")])
     def local_plan(self,m,definition):
