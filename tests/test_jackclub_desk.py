@@ -116,3 +116,32 @@ class DeskTests(unittest.TestCase):
         desk.archive.return_value.file_hash.return_value="changed"
         with self.assertRaises(ValueError):
             desk.finish_rating(1,p,456,result)
+
+
+    def test_auto_rating_uses_previous_moscow_calendar_day_only(self):
+        import sqlite3
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from ops_agent.jackclub.desk import ClubDesk
+        db=sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE jc_jobs(kind TEXT,payload TEXT)")
+        desk=ClubDesk.__new__(ClubDesk)
+        desk.db=db
+        desk.cfg=True
+        desk.s=SimpleNamespace(sending_enabled=True)
+        desk.next_tick=0
+        desk.begin_rating=Mock()
+        now=datetime(2026,12,7,9,56,tzinfo=MSK)
+        tournaments=[{"id":127,"started_at":datetime(2026,12,5,19,tzinfo=MSK),"status":"INACTIVE"},
+                     {"id":129,"started_at":datetime(2026,12,7,19,10,tzinfo=MSK),"status":"IN_QUEUE"}]
+        with patch.dict("os.environ",{"HJOPS_JACKCLUB_AUTO_RATING":"true"}), \
+             patch("ops_agent.jackclub.desk.datetime") as clock, \
+             patch("ops_agent.jackclub.desk.clients",return_value=(object(),None)), \
+             patch("ops_agent.jackclub.desk.history",return_value=tournaments):
+            clock.now.return_value=now
+            desk.tick()
+            desk.begin_rating.assert_not_called()
+            tournaments.append({"id":128,"started_at":datetime(2026,12,6,19,tzinfo=MSK),"status":"INACTIVE"})
+            desk.next_tick=0
+            desk.tick()
+            desk.begin_rating.assert_called_once_with(128,datetime(2026,12,6,16,tzinfo=MSK),datetime(2026,12,7,4,tzinfo=MSK),0)
