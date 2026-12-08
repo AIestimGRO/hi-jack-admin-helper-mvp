@@ -112,7 +112,7 @@ def test_delivery_once_only_owner_and_no_tournament_dependency(tmp_path, monkeyp
         slot = latest_slot(audit.JOB, NOW).astimezone(timezone.utc).isoformat()
         db.execute("INSERT INTO iiko_sync_runs VALUES(?,?,?,?,?,?,?,?,?)", (ORG, audit.JOB, slot, "ok", 1, slot, slot, json.dumps(data), None))
     store = Store(tmp_path / "ops.sqlite")
-    settings = Settings(owner_user_id=101, sending_enabled=True)
+    settings = Settings(owner_user_id=101, operations_chat_ids=frozenset({-100}), sending_enabled=True)
     assert not audit.queue_daily(store, settings, db_path, ORG, NOW - timedelta(minutes=1))
     assert audit.queue_daily(store, settings, db_path, ORG, NOW)
     assert not audit.queue_daily(store, settings, db_path, ORG, NOW)
@@ -131,7 +131,7 @@ def test_delivery_once_only_owner_and_no_tournament_dependency(tmp_path, monkeyp
 
 def test_missing_snapshot_is_not_zero_then_retries(tmp_path):
     store = Store(tmp_path / "ops.sqlite")
-    settings = Settings(owner_user_id=101, sending_enabled=True)
+    settings = Settings(owner_user_id=101, operations_chat_ids=frozenset({-100}), sending_enabled=True)
     assert not audit.queue_daily(store, settings, tmp_path / "absent.sqlite", ORG, NOW + timedelta(minutes=15))
     assert not audit.queue_daily(store, settings, tmp_path / "absent.sqlite", ORG, NOW + timedelta(minutes=16))
     rows = store.conn.execute("SELECT target_chat_id,text FROM outgoing").fetchall()
