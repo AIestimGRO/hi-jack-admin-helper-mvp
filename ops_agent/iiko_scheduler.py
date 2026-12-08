@@ -153,6 +153,67 @@ def run_due(store, client, org, *, clock=lambda: datetime.now(timezone.utc), job
     return results
 
 
+def prepare_refresh(conn):
+    """Owner/control-plane request, consumed only by the credentialed scheduler."""
+    prepare(conn)
+    conn.execute("""CREATE TABLE IF NOT EXISTS iiko_manual_refresh (
+        organization_id TEXT NOT NULL, request_id TEXT NOT NULL,
+        requested_at TEXT NOT NULL, status TEXT NOT NULL
+            CHECK(status IN ('pending','ok','failed')),
+        finished_at TEXT, error TEXT,
+        PRIMARY KEY(organization_id,request_id))""")
+    conn.commit()
+
+
+def request_refresh(conn,org,request_id,now=None):
+    if not org or not isinstance(request_id,str) or not 1<=len(request_id)<=100:
+        raise ValueError("Invalid manual refresh request")
+    prepare_refresh(conn)
+    with conn:
+        if conn.execute("SELECT 1 FROM iiko_manual_refresh WHERE organization_id=? AND status='pending'",(org,)).fetchone():
+            return False
+        return conn.execute("INSERT OR IGNORE INTO iiko_manual_refresh(organization_id,request_id,requested_at,status) VALUES(?,?,?,'pending')",
+            (org,request_id,_utc(now or datetime.now(timezone.utc)))).rowcount==1
+
+
+def run_manual_refresh(store,client,org,*,clock=lambda:datetime.now(timezone.utc)):
+    """Caller holds existing sync lock. Fetch catalog and stock, publish together.
+    Never overwrite a scheduled observation or call iiko write endpoints.
+    """
+    conn=store.conn
+    prepare_refresh(conn)
+    row=conn.execute("SELECT request_id FROM iiko_manual_refresh WHERE organization_id=? AND status='pending' ORDER BY requested_at LIMIT 1",(org,)).fetchone()
+    if not row:return None
+    now=clock()
+    recent=conn.execute("""SELECT finished_at FROM iiko_sync_runs WHERE organization_id=?
+        AND status='failed' AND (error LIKE '%HTTP 429%' OR error LIKE '%HTTP 401%')
+        ORDER BY finished_at DESC LIMIT 1""",(org,)).fetchone()
+    if recent and now-datetime.fromisoformat(recent[0])<RETRY_DELAY:return "retry cooldown"
+    request_id=row[0]
+    stamp=_utc(now)
+    # The slot is a unique actual observation time, not an artificial
+    # future slot. If a scheduled slot already exists, wait for the next tick.
+    if conn.execute("SELECT 1 FROM iiko_sync_runs WHERE organization_id=? AND job IN ('catalog','stock') AND slot_at=?",(org,stamp)).fetchone():
+        return "retry cooldown"
+    job="catalog"
+    try:
+        cat=collect(client,org,job,now)
+        job="stock"
+        stock=collect(client,org,job,now)
+        packed=[(name,json.dumps(data,ensure_ascii=False,sort_keys=True,allow_nan=False)) for name,data in (("catalog",cat),("stock",stock))]
+    except Exception as exc:
+        error=str(exc) if isinstance(exc,IikoError) else type(exc).__name__
+        with conn:
+            conn.execute("INSERT INTO iiko_sync_runs VALUES(?,?,?,?,?,?,?,?,?)",(org,job,stamp,"failed",1,stamp,_utc(clock()),None,error))
+            conn.execute("UPDATE iiko_manual_refresh SET status='failed',finished_at=?,error=? WHERE organization_id=? AND request_id=?",(_utc(clock()),error,org,request_id))
+        return "failed: "+error
+    with conn:
+        for name,payload in packed:
+            conn.execute("INSERT INTO iiko_sync_runs VALUES(?,?,?,?,?,?,?,?,?)",(org,name,stamp,"ok",1,stamp,_utc(clock()),payload,None))
+        conn.execute("UPDATE iiko_manual_refresh SET status='ok',finished_at=? WHERE organization_id=? AND request_id=?",(_utc(clock()),org,request_id))
+    return "ok: catalog and stock"
+
+
 def main():
     parser = argparse.ArgumentParser(description="iiko inventory scheduler, one tick")
     parser.add_argument("--run", action="store_true", help="Execute due jobs (default: show plan)")
@@ -190,6 +251,8 @@ def main():
                 print("New history windows:", backfill(store, client, args.organization))
                 return
             results = run_due(store, client, args.organization, jobs=jobs)
+            manual=run_manual_refresh(store,client,args.organization)
+            if manual is not None:results["manual_refresh"]=manual
             for job, result in results.items():
                 print(job, result)
             integrity = store.conn.execute("PRAGMA integrity_check").fetchone()[0]
