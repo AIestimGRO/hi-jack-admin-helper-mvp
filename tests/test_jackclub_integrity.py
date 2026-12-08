@@ -43,7 +43,7 @@ def test_late_old_and_future_events_not_current():
 
 def test_deleted_order_and_storno_and_unknown():
     rows = [row("Энтри", 1, order="DELETED"), row("Энтри", 2, "DELETED_WITH_WRITEOFF"), row("Энтри", 0, storned="TRUE")]
-    assert not compare_accounting(rows, 1, [], START, END)
+    assert not compare_accounting(rows, 1, [event("Энтри", 0)], START, END)
     assert compare_accounting([row("Энтри", 1, storned="TRUE")], 1, [], START, END)[0].code == "integrity_status_unknown"
     assert compare_accounting([row("Энтри", 1, status=None)], 1, [], START, END)[0].blocking
     assert compare_accounting([], 0, [], START, END)[0].code == "integrity_unavailable"
