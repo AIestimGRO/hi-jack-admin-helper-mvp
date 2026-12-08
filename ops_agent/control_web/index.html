@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#111313">
+<title>JACK CONTROL · HI, JACK CLUB</title>
+<link rel="stylesheet" href="./app.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script defer src="./app.js"></script>
+</head><body>
+<div class="shell">
+<aside class="rail" aria-label="Разделы"><div class="brand"><div class="mark">J<span>.</span></div><div>JACK CONTROL<small>HI, JACK CLUB</small></div></div><div class="rail-nav" id="rail"></div><div class="rail-foot"><span class="dot"></span> OWNER ACCESS</div></aside>
+<div class="workspace">
+<header class="topbar"><button class="brand mobile-brand" data-nav="home"><span class="mark">J<span>.</span></span><span>JACK<small>CONTROL</small></span></button><div class="desktop-title">OWNER / CONTROL CENTER</div><div class="top-right"><span id="connection" class="connection"><span class="dot"></span> Подключение</span><button class="icon-btn" id="refresh" aria-label="Обновить экран" title="Обновить экран">↻</button></div></header>
+<main id="main" tabindex="-1" aria-live="polite"></main>
+<form id="composer" class="composer"><label class="sr-only" for="goal">Поручение Джеку</label><span class="composer-symbol">J.</span><textarea id="goal" rows="1" maxlength="2400" placeholder="Что поручить Джеку?" required></textarea><button type="submit" class="send" aria-label="Отправить поручение">↑</button></form>
+<nav class="bottom" id="bottom" aria-label="Главные разделы"></nav>
+</div></div>
+<dialog id="dialog"><div id="dialog-content"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<noscript>Для работы JACK CONTROL необходим JavaScript.</noscript>
+</body></html>
