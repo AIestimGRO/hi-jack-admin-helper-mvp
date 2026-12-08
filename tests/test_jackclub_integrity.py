@@ -55,3 +55,23 @@ def test_raw_snapshot_precedes_owner_correction():
     corrected = [event("Энтри", 1), event("Финишгейм", 1)]
     assert not compare_accounting(rows, 1, raw, START, END)
     assert compare_accounting(rows, 1, corrected, START, END)[0].blocking
+
+
+def test_daily_report_excludes_deleted_without_changing_revenue(monkeypatch):
+    from ops_agent import report_profiles
+    active = dict(row("ФриЭнтри", 23), DishDiscountSumInt=0, DishReturnSum=0, **{"ProductCostBase.ProductCost": 0})
+    deleted = dict(row("Энтри", 4, "DELETED_WITHOUT_WRITEOFF"), DishDiscountSumInt=4000, DishReturnSum=0, **{"ProductCostBase.ProductCost": 0})
+    monkeypatch.setattr(report_profiles, "day_rows", lambda *args: ([active, deleted], 1))
+    rendered = report_profiles.render(None, "club", END.date(), ["revenue", "gaming"])
+    assert "Игровые позиции OLAP: 23.00 ед." in rendered
+    assert "Удалённые игровые позиции (не входят в рейтинг): 4.00 ед." in rendered
+    assert "  Энтри:" not in rendered
+    assert "  ФриЭнтри: 23.00" in rendered
+    assert "Выручка (OLAP): 4 000.00" in rendered
+
+
+def test_daily_report_unknown_status_is_not_presented_as_zero(monkeypatch):
+    from ops_agent import report_profiles
+    monkeypatch.setattr(report_profiles, "day_rows", lambda *args: ([row("Энтри", 4, status=None)], 1))
+    rendered = report_profiles.render(None, "club", END.date(), ["gaming"])
+    assert "н/д (нет надёжной сверки статусов)" in rendered
