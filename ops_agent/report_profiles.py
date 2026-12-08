@@ -4,7 +4,7 @@ from collections import defaultdict
 from decimal import Decimal
 from datetime import timedelta
 from .iiko_analytics import day_rows,sales_metrics,fmt,number,latest,stock_issues
-from .jackclub.engine import classify
+from .jackclub.integrity import accounting_positions, accounting_counts
 FIELDS={"revenue":"Выручка","gaming":"Игровые позиции","cost":"Общая себестоимость","returns":"Возвраты","invoices":"Приходные документы","writeoffs":"Списания","stock":"Остатки","finance":"Финансовые проводки","rating":"Рейтинг турнира"}
 DEFAULT=("revenue","cost","invoices","gaming","returns","rating")
 PATTERNS={"revenue":r"выручк\w*|сумм\w* продаж","gaming":r"игров\w* позици\w*","cost":r"себестоимост\w*","returns":r"возврат\w*","invoices":r"приходн\w* документ\w*|накладн\w*","writeoffs":r"списани\w*","stock":r"остатк\w*|остаток|склад\w*","finance":r"проводк\w*","rating":r"рейтинг\w*|топ.3"}
@@ -58,19 +58,25 @@ def render(db,org,today,fields,audit_config=None,*,rating_text=None,compact=Fals
             if field=="returns" and compact and value==0: continue
             lines.append(FIELDS[field]+" (OLAP): "+(fmt(value)+" ₽" if value is not None else "н/д"))
         elif field=="gaming":
+            active, excluded, uncertain=accounting_positions(sales)
             groups=defaultdict(list)
-            for row in sales:
-                if classify(row.get("DishName",""))[0]: groups[row["DishName"]].append(row)
-            if not covered or not groups: lines.append("Игровые позиции: н/д (нет распознанных строк)")
+            for row in active:
+                groups[row["DishName"]].append(row)
+            if not covered or uncertain:
+                lines.append("Игровые позиции OLAP: н/д (нет надёжной сверки статусов)")
+            elif not groups and not excluded:
+                lines.append("Игровые позиции: н/д (нет распознанных строк)")
             else:
-                amounts=[number(row.get("DishDiscountSumInt")) for rows in groups.values() for row in rows]
-                quantities=[number(row.get("DishAmountInt")) for rows in groups.values() for row in rows]
+                amounts=[number(row.get("DishDiscountSumInt")) for row in active]
                 amt=sum(amounts,Decimal(0)) if all(x is not None for x in amounts) else None
-                qty=sum(quantities,Decimal(0)) if all(x is not None for x in quantities) else None
-                lines.append("Игровые позиции OLAP: "+fmt(qty)+" ед.; сумма "+fmt(amt)+" ₽")
+                qty=sum(accounting_counts(active).values(),Decimal(0))
+                lines.append("Игровые позиции OLAP: "+fmt(qty)+" ед.; сумма "+fmt(amt)+" ₽ (действительные)")
                 for name,rows in sorted(groups.items()):
                     q=[number(row.get("DishAmountInt")) for row in rows]
                     lines.append("  "+name+": "+fmt(sum(q,Decimal(0)) if all(x is not None for x in q) else None))
+                removed=sum(accounting_counts(excluded).values(),Decimal(0))
+                if removed:
+                    lines.append("Удалённые игровые позиции (не входят в рейтинг): "+fmt(removed)+" ед.")
         elif field in ("invoices","writeoffs"):
             docs,c=day_rows(db,org,field,yesterday,today);lines.append(FIELDS[field]+": "+(str(len(docs)) if c else "н/д"))
         elif field=="stock":
@@ -90,7 +96,7 @@ def tournament_summary(db,day):
     from .jackclub.engine import MSK,PHONE
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jc_jobs'").fetchone():
         return "Рейтинг: расчёт пока недоступен."
-    labels={"artem":"рассчитан, ожидает решения владельца","owner":"ожидает утверждения","approved_read_only":"утверждён, не загружен","approved_pending":"утверждён, запись не подтверждена","verified":"записан и сверён","published":"запись требует сверки","blocked":"требуется проверка","rejected":"требуется исправление","tables":"ожидает подтверждения столов"}
+    labels={"artem":"рассчитан, ожидает решения владельца","owner":"ожидает утверждения","approved_read_only":"утверждён, не загружен","approved_pending":"утверждён, запись не подтверждена","verified":"записан и сверён с Mini App","published":"запись требует сверки","blocked":"требуется проверка","rejected":"требуется исправление","tables":"ожидает подтверждения столов"}
     seen=set();lines=[]
     for state,raw in db.execute("SELECT state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC"):
         p=json.loads(raw)
