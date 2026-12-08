@@ -4,6 +4,7 @@ Accounting-day totals are a cross-check, not evidence of individual player
 identity. A mismatch is never repaired by guessing or adding deleted items.
 """
 import os
+import sqlite3
 from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
@@ -93,5 +94,5 @@ def source_integrity_issues(events, start, end):
         with open_readonly(os.getenv("HJOPS_IIKO_DATABASE", "/var/lib/hi-jack-ops-iiko-test/inventory.sqlite")) as db:
             rows, covered = day_rows(db, org, "sales", day, day + timedelta(days=1))
         return compare_accounting(rows, covered, events, start, end)
-    except (OSError, ValueError, KeyError, ArithmeticError, __import__("sqlite3").Error):
+    except (OSError, ValueError, KeyError, ArithmeticError, sqlite3.Error):
         return [Issue("integrity_unavailable", "OLAP", "Независимая бухгалтерская выгрузка недоступна. Повтори после синхронизации.")]
