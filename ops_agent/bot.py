@@ -232,6 +232,10 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
         # operational. A stale test-chat reminder must not leak on upgrade.
         from .manager import routine_targets
         key=str(row["event_key"])
+        if key.startswith(("iiko-deletion:", "iiko-deletion-error:", "files:doc:iiko-deletion:")):
+            if target != settings.owner_user_id or os.getenv("HJOPS_IIKO_ENABLED","").lower()!="true":
+                store.sent(row["id"])
+                continue
         if key.startswith("routine:"):
             scope=routine_targets(settings,store.conn)
             old_open=re.fullmatch(r"routine:opening-no-report:(-?\d+):\d{4}-\d{2}-\d{2}",key)

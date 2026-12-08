@@ -16,6 +16,7 @@ from .iiko_storage import InventoryStore, _normalize, _utc
 from .iiko_feeds import collect_feed
 from .iiko_finance import collect_directory, collect_finance
 from .iiko_history import backfill
+from . import iiko_deletion_audit
 
 # Only implemented jobs are enabled. Future sales/invoice/finance/report
 # jobs must not appear successful before their collectors exist.
@@ -35,6 +36,9 @@ def latest_slot(job, now):
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("Timezone-aware time required")
     local = now.astimezone(MSK)
+    if job == iiko_deletion_audit.JOB:
+        noon = local.replace(hour=12, minute=0, second=0, microsecond=0)
+        return noon if noon <= local else noon - timedelta(days=1)
     if job == "directory":
         monday = (local - timedelta(days=local.weekday())).replace(hour=3, minute=0, second=0, microsecond=0)
         return monday if monday <= local else monday - timedelta(days=7)
@@ -60,6 +64,8 @@ def collect_catalog(client, org):
 
 
 def collect(client, org, job, at):
+    if job == iiko_deletion_audit.JOB:
+        return iiko_deletion_audit.collect(client, org, at)
     if job == "catalog":
         data = collect_catalog(client, org)
     elif job == "stock":
@@ -251,6 +257,9 @@ def main():
                 print("New history windows:", backfill(store, client, args.organization))
                 return
             results = run_due(store, client, args.organization, jobs=jobs)
+            # Separate audit snapshot at noon, ready for the 13:00 report.
+            if datetime.now(MSK).hour >= 12 and not any("HTTP 429" in v or "HTTP 401" in v or v == "retry cooldown" for v in results.values()):
+                results.update(run_due(store, client, args.organization, jobs=(iiko_deletion_audit.JOB,)))
             manual=run_manual_refresh(store,client,args.organization)
             if manual is not None:results["manual_refresh"]=manual
             for job, result in results.items():

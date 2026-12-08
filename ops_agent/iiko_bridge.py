@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .ai import Finding
-from . import report_profiles
+from . import report_profiles, iiko_deletion_audit
 from .iiko import MSK
 from .iiko_analytics import latest, open_readonly, report, stock_issues, load_audit_config
 
@@ -112,6 +112,11 @@ class IikoDesk:
             return
         now = now or datetime.now(timezone.utc)
         local = now.astimezone(MSK)
+        # Owner-only deletion report runs even on days without a tournament or stock snapshot.
+        try:
+            iiko_deletion_audit.queue_daily(self.store, self.settings, self.path, self.org, local)
+        except Exception as exc:
+            log.warning("iiko deletion audit unavailable: %s", type(exc).__name__)
         key = "iiko-report:" + local.date().isoformat()
         needs_report = local.hour >= 13 and not self.store.conn.execute(
             "SELECT 1 FROM outgoing WHERE event_key=?", (key,)).fetchone()
