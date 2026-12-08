@@ -40,11 +40,16 @@ def test_unapproved_pair_stays_separate():
 @pytest.mark.parametrize("problem",["units","duplicate","organization","chain"])
 def test_invalid_input_rejected(problem):
     c,s,cfg=inputs()
-    if problem=="units":c["products"][1]["amountUnitId"]="litre"
-    if problem=="duplicate":s["stock"].append(dict(s["stock"][0]))
-    if problem=="organization":s["stock"][0]["organizationId"]="other"
-    if problem=="chain":cfg["approved_pairs"]["b"]="a"
-    with pytest.raises(ValueError):calc(c,s,cfg)
+    if problem=="units":
+        c["products"][1]["amountUnitId"]="litre"
+    if problem=="duplicate":
+        s["stock"].append(dict(s["stock"][0]))
+    if problem=="organization":
+        s["stock"][0]["organizationId"]="other"
+    if problem=="chain":
+        cfg["approved_pairs"]["b"]="a"
+    with pytest.raises(ValueError):
+        calc(c,s,cfg)
 def test_stale_snapshot_is_not_ready():
     c,s,cfg=inputs()
     row=calc(c,s,cfg,NOW+timedelta(hours=15))[0]
