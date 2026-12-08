@@ -17,7 +17,7 @@ def test_report_preferences_persist_and_undo(tmp_path):
     db.close()
     db=sqlite3.connect(path)
     assert p.current(db)[1]==["revenue","gaming","cost"]
-    rows=[{"DishName":"Энтри","DishAmountInt":2,"DishDiscountSumInt":3000,"DishReturnSum":0,"ProductCostBase.ProductCost":100},{"DishName":"Кофе","DishAmountInt":1,"DishDiscountSumInt":400,"DishReturnSum":0,"ProductCostBase.ProductCost":50}]
+    rows=[{"DishName":"Энтри","DishAmountInt":2,"DeletedWithWriteoff":"NOT_DELETED","OrderDeleted":"NOT_DELETED","Storned":"FALSE","DishDiscountSumInt":3000,"DishReturnSum":0,"ProductCostBase.ProductCost":100},{"DishName":"Кофе","DishAmountInt":1,"DishDiscountSumInt":400,"DishReturnSum":0,"ProductCostBase.ProductCost":50}]
     with patch("ops_agent.report_profiles.day_rows",return_value=(rows,1)):
         out=p.render(db,"club",date(2026,12,3),p.current(db)[1])
     assert "3 400.00" in out and "3 000.00" in out and "150.00" in out
