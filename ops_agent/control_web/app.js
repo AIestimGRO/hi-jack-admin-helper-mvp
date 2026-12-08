@@ -9,11 +9,11 @@ const sections=[
  ["health","◌","Состояние"],["stream","▶","Трансляции"]
 ];
 const bottom=[...sections.slice(0,4),["more","•••","Ещё"]];
-const state={section:"home",data:null,seq:0,filter:"all",query:"",busy:false,connected:false,demoMissions:[],demoCounter:0};
+const state={section:"home",data:null,seq:0,filter:"all",query:"",busy:false,connected:false,demoMissions:[],demoCounter:0,submission:null};
 const text=v=>String(v??"—");
 const fmt=v=>v===null||v===undefined||v===""?"н/д":Number.isFinite(Number(v))?Number(v).toLocaleString("ru-RU",{maximumFractionDigits:3}):String(v);
 const money=v=>v===null||v===undefined?"н/д":fmt(v)+" ₽";
-const when=v=>{if(!v)return"—";const d=new Date(typeof v==="number"?v*1000:v);return isNaN(d)?text(v):d.toLocaleString("ru-RU",{timeZone:"Europe/Moscow",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});};
+const when=v=>{if(!v)return"—";const normalized=typeof v==="string"&&/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(v)?v.replace(" ","T")+"Z":v;const d=new Date(typeof normalized==="number"?normalized*1000:normalized);return isNaN(d)?text(v):d.toLocaleString("ru-RU",{timeZone:"Europe/Moscow",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});};
 const e=(tag,cls,...children)=>{const el=document.createElement(tag);if(cls)el.className=cls;for(const c of children.flat(Infinity)){if(c===null||c===undefined)continue;el.append(c instanceof Node?c:document.createTextNode(String(c)));}return el;};
 const button=(label,fn,cls="btn")=>{const b=e("button",cls,label);b.type="button";b.addEventListener("click",fn);return b;};
 const labels={wait_model:"Выбор режима",wait_question:"Нужно уточнение",wait_approval:"Требует решения",answered:"Готово",verified:"Проверено",blocked:"Заблокировано",uncertain:"Нужна сверка",cancelled:"Отменено",expired:"Истекло",route:"Принято",plan:"Планирование",execute:"В работе",review:"Проверка",pending:"На согласовании",approved:"В работе",done:"Выполнено",rejected:"Отклонено",active:"Активно",inactive:"Завершено",registered:"Регистрация",not_connected:"Не подключено",planning_only:"Тестовый режим"};
@@ -71,7 +71,13 @@ function missionCard(m,compact=false){
     await api("decision",{id:m.id,action:b.action,binding:m.prompt.binding,revision:m.prompt.revision});
     toast(DEMO?"Демо: решение принято":"Решение принято. Исполнение контролирует JACK.");await navigate(state.section,{keep:true});
   }),"btn "+(b.action.includes(":cancel:")?"danger":"primary")))));
-  if(m.status==="wait_question"||m.status==="wait_model")el.append(button("Ответить в Telegram",openBot));
+  if(m.status==="wait_question")el.append(button("Ответить Джеку",()=>{
+    const content=document.querySelector("#dialog-content");
+    const field=e("textarea","search");field.rows=4;field.maxLength=2400;field.placeholder="Ответ на этот вопрос";
+    const rid=requestId();
+    const send=button("Отправить",async()=>{if(!field.value.trim())return;send.disabled=true;try{await api("answer",{id:m.id,answer:field.value.trim(),revision:m.prompt.revision,binding:m.prompt.binding,request_id:rid});dialog.close();toast("Ответ принят");await navigate(state.section,{keep:true})}catch(err){toast(err.message);send.disabled=false}},"btn primary");
+    content.replaceChildren(e("h2","","Ответить на вопрос"),e("div","body-text",m.prompt.text),field,e("div","actions",send,button("Назад",()=>dialog.close())));dialog.showModal();
+  }));
  }else if(m.prompt_unavailable)el.append(notice("Карточка не доставлена или истекла. Не подтверждай действие повторно вслепую.",true));
  if(m.final){const d=e("details","",e("summary","","Результат"),e("div","body-text",m.final));if(!compact)d.open=true;el.append(d)}
  return el;
@@ -116,17 +122,32 @@ function renderTasks(d){
 function renderStaff(d){
  app.append(hero("03 / КОМАНДА","Сотрудники","Явка по подтверждениям, а не физическая проверка присутствия."));
  if(d.shift)app.append(e("article","card",e("h3","","Сегодняшняя смена"),e("div","body-text",d.shift)));
- for(const p of d.employees||[]){const c=e("article","card",e("div","card-header",e("h3","",p.name),tag(p.status||p.attendance_status||"н/д")));for(const k of ["confirmation","confirmed","state","eta","evidence","as_of_moscow"])if(p[k]!==undefined&&p[k]!==null)c.append(kv({confirmation:"Подтверждение",confirmed:"Подтверждено",state:"Состояние",eta:"Ожидаемое время",evidence:"Данные",as_of_moscow:"На момент"}[k],typeof p[k]==="object"?JSON.stringify(p[k]):text(p[k])));c.append(button("Проверить смену",()=>fill("Джек, уточни явку сотрудника "+p.name)));app.append(c)}
+ for(const p of d.employees||[]){const c=e("article","card",e("div","card-header",e("h3","",p.name),tag(p.confirmation_state||p.status||p.attendance_status||"н/д")));for(const k of ["confirmation_state","phase","eta","as_of_moscow"])if(p[k]!==undefined&&p[k]!==null)c.append(kv({confirmation_state:"Подтверждение",phase:"Контроль явки",eta:"Ожидаемое время",as_of_moscow:"На момент"}[k],typeof p[k]==="object"?JSON.stringify(p[k]):text(p[k])));c.append(button("Проверить смену",()=>fill("Джек, уточни явку сотрудника "+p.name)));app.append(c)}
  app.append(button("График смен",()=>fill("Джек, покажи график смен"),"btn"));
+}
+function tournamentForm(){
+ const content=document.querySelector("#dialog-content");
+ const title=e("input","");title.placeholder="Например, FREE ROLL!";title.maxLength=64;
+ const date=e("input","");date.type="date";date.min=new Date().toLocaleDateString("sv-SE",{timeZone:"Europe/Moscow"});
+ const clock=e("input","");clock.type="time";
+ date.onchange=()=>{const d=new Date(date.value+"T12:00:00Z").getUTCDay();clock.value=d===0||d===6?"19:00":"19:10"};
+ const form=e("form","stack",e("label","","Название",title),e("label","","Дата (МСК)",date),e("label","","Начало (МСК)",clock));
+ title.required=date.required=clock.required=true;
+ const submit=e("button","btn primary","Подготовить карточку");submit.type="submit";
+ form.append(notice("Параметры, правила и эмблема будут взяты из последнего аналога, если он найден. Перед созданием обязательно будет точное подтверждение."),e("div","actions",submit,button("Назад",()=>dialog.close())));
+ form.onsubmit=async ev=>{ev.preventDefault();if(!form.reportValidity())return;submit.disabled=true;
+  const goalText="Джек, создай турнир "+title.value.trim()+" на "+date.value+" в "+clock.value+" МСК";
+  try{await api("mission",{goal:goalText,request_id:requestId()});dialog.close();toast(DEMO?"Демо: создано поручение":"Поручение принято. Проверь карточку согласования.");await navigate("missions")}catch(err){toast(err.message);submit.disabled=false}};
+ content.replaceChildren(e("h2","","Новый турнир"),form);dialog.showModal();
 }
 function renderTournaments(d){
  app.append(hero("04 / ИГРОВОЙ ЗАЛ","Турниры","Календарь из Mini App игроков. Создание через обычную миссию JACK."));
- app.append(button("+ Создать турнир",()=>fill("Джек, создай турнир "),"btn primary"));
+ app.append(button("+ Создать турнир",tournamentForm,"btn primary"));
  app.append(filters([["all","Все"],["future","Предстоящие"],["past","Прошедшие"]]));
  const now=Date.now();const list=(d.items||[]).filter(t=>state.filter==="all"||(state.filter==="future"?new Date(t.started_at)>=now:new Date(t.started_at)<now));
  if(d.truncated)app.append(notice("Календарь сокращён; отображается часть турниров."));
  for(const t of list){
-  const c=e("article","card",e("div","card-header",e("h3","",t.title),tag(t.status)),e("div","meta",when(t.started_at)+" МСК"),kv("Месяц рейтинга",t.rating_month||"Не задан"),e("div","actions",button("Параметры",()=>fill("Джек, покажи параметры турнира №"+t.id)),button("Рейтинг",()=>fill("Джек, проверь рейтинг турнира №"+t.id))));
+  const c=e("article","card",e("div","card-header",e("h3","",t.title),tag(t.status)),e("div","meta",when(t.started_at)+" МСК"),kv("Месяц рейтинга",t.rating_month||"Не задан"),e("div","actions",button("Параметры",()=>fill("Джек, покажи параметры турнира #"+t.id)),button("Рейтинг",()=>fill("Джек, проверь рейтинг турнира #"+t.id))));
   app.append(c)
  }
  if(!list.length)app.append(empty("Нет турниров в выбранном периоде."));
@@ -168,7 +189,7 @@ function renderReports(d){
 function renderRating(d){
  app.append(hero("08 / JACK RATING","Рейтинг","Расчёты и операции рейтинга. Публикация требует штатного согласования."));
  app.append(e("div","actions",button("Подготовить рейтинг",()=>fill("Джек, подготовь рейтинг последнего завершённого турнира"),"btn primary"),button("Проверить отчёт",()=>fill("Джек, проверь последний отчёт рейтинга"))));
- renderData(d);
+ if(Array.isArray(d)){if(!d.length)app.append(empty("Операций пока нет."));for(const job of d){app.append(e("article","card",e("div","card-header",e("h3","",job.title||"Рейтинг #"+text(job.tid||job.job_id)),tag(job.state)),kv("Турнир",job.tid||"—"),kv("Версия",job.revision||"—"),e("div","meta","Публикация в Mini App отдельно проверяется."),button("Проверить публикацию",()=>fill("Джек, проверь публикацию рейтинга турнира #"+job.tid))))}}else renderData(d);
 }
 function renderData(d){
  // Generic structured evidence, not a fictional dashboard. Nested values
@@ -208,7 +229,8 @@ function render(){
 document.querySelector("#composer").onsubmit=async ev=>{
  ev.preventDefault();if(state.busy||!goal.value.trim())return;
  const value=goal.value.trim();state.busy=true;const b=ev.currentTarget.querySelector("button");b.disabled=true;
- try{await api("mission",{goal:value,request_id:requestId()});goal.value="";toast(DEMO?"Демо: поручение добавлено":"Поручение принято. Следи за статусом в «Решения».");await navigate("missions")}catch(err){toast(err.message)}finally{state.busy=false;b.disabled=false}
+ if(!state.submission||state.submission.goal!==value)state.submission={goal:value,request_id:requestId()};
+ try{await api("mission",state.submission);state.submission=null;goal.value="";toast(DEMO?"Демо: поручение добавлено":"Поручение принято. Следи за статусом в «Решения».");await navigate("missions")}catch(err){toast(err.message)}finally{state.busy=false;b.disabled=false}
 };
 document.querySelector("#refresh").onclick=()=>navigate(state.section,{keep:true});
 document.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>navigate(b.dataset.nav));
@@ -224,6 +246,7 @@ function demoApi(endpoint,payload){
  }
  if(endpoint==="mission"){const id=String(++state.demoCounter);state.demoMissions.unshift({id,goal:payload.goal,status:"route",updated:stamp});return{id,status:"route"}}
  if(endpoint==="decision"){const m=state.demoMissions.find(x=>x.id===payload.id);if(m){m.status=payload.action.includes(":cancel:")?"cancelled":"verified";m.final="Демонстрационное решение. Реального действия не было.";delete m.prompt}return{id:payload.id,status:m?.status}}
+ if(endpoint==="answer"){const m=state.demoMissions.find(x=>x.id===payload.id);if(m){m.status="route";delete m.prompt}return{id:payload.id,status:m?.status}}
  if(endpoint==="refresh-stock")return{status:"demo"};
  const date=new Date().toISOString().slice(0,10),future=new Date(Date.now()+4*864e5).toISOString();
  const policy={metro:{name:"METRO",minimum_rub:10000,expected_delivery_days:1},aqualand:{name:"Акваленд",minimum_rub:10000,preferred_min_rub:11000,preferred_max_rub:12000},opttrade:{name:"Опттрейд",indicative_minimum_range_rub:[12000,13000]},qumi:{name:"Qummy",minimum_total_units:80,line_multiple:10,approximate_freezer_capacity_units:180},vodovoz:{name:"Водовоз"},foodcity:{name:"Фуд Сити"}};
