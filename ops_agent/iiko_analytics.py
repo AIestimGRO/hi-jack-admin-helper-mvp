@@ -235,10 +235,6 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
             return "Исходные остатки iiko на " + str(stock_at or "н/д") + "\n" + ("\n".join(selected[:30]) or "Нет совпадений; отсутствие строки не означает нулевой остаток.")
         issues = stock_issues(catalog, stock, audit_config=audit_config)
         low = stock_issues(catalog, stock, include_low=True, audit_config=audit_config)
-        names = {pid:p.get("name","") for pid,p in products.items() if controlled(p,audit_config)}
-        selected = [f"{stores[r['storeId']]}: {names[r['productId']]} — {r.get('quantity')}" for r in stock.get("stock", [])
-                    if r.get("storeId") in stores and r.get("productId") in names
-                    and query.casefold() in names[r["productId"]].casefold()] if query else []
         from .supply_stock import consolidated_stock, render_stock
         groups=consolidated_stock(catalog,stock,org,audit_config,stock_at=stock_at,now=datetime.now(MSK))
         if query:
@@ -249,6 +245,7 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
                 "\nНиже настроенного минимума (ненулевые строки): " + str(len(low)-len(issues)) +
                 f"\nВ каталоге: стандартный контроль {counts['standard']}; упрощённый {counts['simplified']}; исключённый {counts['excluded']}." +
                 "\n" + "\n".join(x[2] for x in low[:25]) +
+                ("\nКонсолидированные остатки подтверждённых дублей:\n" + render_stock([r for r in groups if len(r["members"])>1]) if any(len(r["members"])>1 for r in groups) else "") +
                 "\nТребуется физическая сверка; это не доступный к продаже остаток." +
                 ("\n" + discrepancy_text(catalog, stock, org, audit_config) if include_discrepancies else ""))
     if kind == "prices":
