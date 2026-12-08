@@ -21,7 +21,7 @@ from urllib.parse import parse_qsl
 from wsgiref.simple_server import make_server
 
 from .core import Settings, Store
-from . import agent_models as models, agent_workflows as workflows
+from . import agent_models as models, agent_workflows as workflows, owner_capabilities as cap
 from .agent_runtime import MissionDesk, BUTTON, TERMINAL
 from .agent_tools import DomainTools, REGISTRY, ToolBlocked, safe_text
 from .iiko import MSK
@@ -163,14 +163,16 @@ class Control:
             raise Rejected(404,"Раздел не найден.")
         today=datetime.now(MSK).date()
         if section=="home":
-            tasks=self.db.execute("SELECT status,COUNT(*) n FROM work_items WHERE status IN ('pending','approved') GROUP BY status").fetchall()
+            from collections import Counter
+            from .operational_context import is_test_source
+            tasks=Counter(r["status"] for r in self.db.execute("SELECT status,source_text FROM work_items WHERE status IN ('pending','approved')") if not is_test_source(r["source_text"]))
             missions=self.mission_list(12)
             waiting=[m for m in missions if m["status"] in ("wait_model","wait_question","wait_approval")]
             try:
                 sales=self.read_tool("sales_period",{"start":str(today-timedelta(days=1)),"end":str(today)})
             except (ToolBlocked,OSError,ValueError):
                 sales=None
-            return {"date":str(today),"tasks":{r[0]:r[1] for r in tasks},"waiting":waiting,
+            return {"date":str(today),"tasks":dict(tasks),"waiting":waiting,
                     "missions":missions,"sales":sales,"coverage":"local task counts; yesterday closed OLAP day"}
         if section=="missions":
             return {"items":self.mission_list()}
@@ -194,7 +196,11 @@ class Control:
             return self.read_tool("iiko_summary",{"kind":"finance"})
         if section=="knowledge":
             q=params.get("query","")
-            return self.read_tool("knowledge",{"query":q or " "})
+            if not isinstance(q,str) or len(q)>150:
+                raise Rejected(400,"Некорректный поиск.")
+            terms=q.casefold().split()
+            rows=[{"key":r[0],"value":r[1][:1200]} for r in self.db.execute("SELECT key,value FROM knowledge ORDER BY key") if all(t in (r[0]+" "+r[1]).casefold() for t in terms)]
+            return {"items":rows[:60],"truncated":len(rows)>60}
         if section=="stream":
             return {"status":"not_connected","notice":"Трансляции: будущий модуль. Управление OBS, RTMP и камерами не подключено."}
         raise Rejected(404,"Раздел не найден.")
@@ -203,7 +209,7 @@ class Control:
         goal=payload.get("goal")
         if not isinstance(goal,str) or not safe_text(goal.strip(),2400) or not goal.strip():
             raise Rejected(400,"Введите поручение до 2400 символов, без секретов.")
-        if not (models.enabled() and self.s.ai_enabled and self.s.sending_enabled):
+        if not (models.enabled() and cap.enabled() and self.s.ai_enabled and self.s.sending_enabled):
             raise Rejected(503,"Агент сейчас недоступен.")
         ident=request_key(payload.get("request_id"),"mission")
         with self.db:
@@ -232,7 +238,7 @@ class Control:
         match=BUTTON.fullmatch(action)
         if not match or int(match[2])!=ident or int(match[3])!=rev:
             raise Rejected(400,"Действие не соответствует карточке.")
-        if not (models.enabled() and self.s.sending_enabled):
+        if not (models.enabled() and cap.enabled() and self.s.sending_enabled):
             raise Rejected(503,"Агент сейчас недоступен.")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -249,6 +255,33 @@ class Control:
                 allowed=[]
             if action not in allowed or not self.desk.decide(m,match[1]):
                 raise Rejected(409,"Решение больше не действует. Ничего не выполнено.")
+            return {"id":str(ident),"status":self.desk.row(ident)["status"]}
+
+    def answer(self,payload):
+        ident=number_id(payload.get("id"))
+        answer=payload.get("answer")
+        rev=payload.get("revision")
+        binding=payload.get("binding")
+        if not isinstance(answer,str) or not safe_text(answer.strip(),2400) or type(rev) is not int or not isinstance(binding,str):
+            raise Rejected(400,"Некорректный ответ.")
+        if not (models.enabled() and cap.enabled() and self.s.sending_enabled):
+            raise Rejected(503,"Агент сейчас недоступен.")
+        update=request_key(payload.get("request_id"),"answer")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            m=self.desk.row(ident)
+            if not m or m["actor"]!=self.s.owner_user_id or m["status"]!="wait_question" or m["revision"]!=rev or m["prompt_hash"]!=binding:
+                raise Rejected(409,"Вопрос устарел. Обнови данные.")
+            receipt=self.desk.delivered(m)
+            if not receipt:
+                raise Rejected(409,"Вопрос не доставлен или истёк.")
+            # This adapter represents an authenticated Mini App owner reply to
+            # the real delivered prompt, not a forged Telegram polling update.
+            owner=self.s.owner_user_id
+            context={"chat":{"type":"private","id":owner},"from":{"id":owner},
+                     "reply_to_message":{"message_id":receipt["sent_message_id"]}}
+            if not self.desk.followup(update,answer.strip(),context):
+                raise Rejected(409,"Ответ не принят. Открой исходную карточку.")
             return {"id":str(ident),"status":self.desk.row(ident)["status"]}
 
     def refresh_stock(self,payload):
@@ -318,6 +351,8 @@ def make_app(settings,token,origin):
                     value=c.create_mission(payload)
                 elif path=="/api/decision":
                     value=c.decide(payload)
+                elif path=="/api/answer":
+                    value=c.answer(payload)
                 elif path=="/api/refresh-stock":
                     value=c.refresh_stock(payload)
                 else:
