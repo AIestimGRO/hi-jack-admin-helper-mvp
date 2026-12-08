@@ -239,8 +239,10 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
         selected = [f"{stores[r['storeId']]}: {names[r['productId']]} — {r.get('quantity')}" for r in stock.get("stock", [])
                     if r.get("storeId") in stores and r.get("productId") in names
                     and query.casefold() in names[r["productId"]].casefold()] if query else []
+        from .supply_stock import consolidated_stock, render_stock
+        groups=consolidated_stock(catalog,stock,org,audit_config,stock_at=stock_at,now=datetime.now(MSK))
         if query:
-            return "Контролируемые остатки iiko на " + str(stock_at or "н/д") + "\n" + ("\n".join(selected[:30]) or "Нет совпадений в стандартном контроле; исходные данные: /iiko_stock_raw НАЗВАНИЕ.")
+            return "Консолидированные остатки iiko на " + str(stock_at or "н/д") + "\n" + render_stock(groups,query) + "\nРасчётный ориентир, не подтверждённое физическое наличие."
         counts = policy_counts(products.values(),audit_config)
         return ("Склад (учётные данные iiko): " + str(stock_at or "нет данных") +
                 "\nОтрицательных остатков: " + str(len(issues)) +
