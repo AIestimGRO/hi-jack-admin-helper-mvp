@@ -106,7 +106,7 @@ def plan_supply(stock, catalog, sales, invoices, policy, today, covered, tournam
         price=None; price_date=None
         if supplier:
             for (product,unit_id,container,sid),records in prices.items():
-                if alias.get(product)!=pid or unit_id!=row.get("unit_id") or container or not any(x in directory.get(sid,"") for x in supplier_names.get(supplier,())):continue
+                if alias.get(product)!=pid or unit_id!=row.get("unit_id") or container not in ("","00000000-0000-0000-0000-000000000000") or not any(x in directory.get(sid,"") for x in supplier_names.get(supplier,())):continue
                 dt,v,_=records[-1]
                 if price_date is None or dt>price_date:price,price_date=v,dt
         item={"product_id":pid,"name":name,"category":category,"unit":row.get("unit"),"balance":balance,
