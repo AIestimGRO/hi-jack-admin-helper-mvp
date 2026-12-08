@@ -143,10 +143,12 @@ class Control:
             if not ct or not st:
                 raise ToolBlocked("Нет снимка iiko")
             rows=consolidated_stock(cat,stock,d.org,d.audit_config(),stock_at=st,now=datetime.now(timezone.utc))
+            from .control_stock import organize_stock
+            rows,hidden=organize_stock(rows,cat)
             units={u["id"]:u.get("name","") for u in cat.get("units",[])}
             for row in rows:
                 row["unit"]=units.get(row["unit_id"],"")
-            return {"items":rows,"stock_at":st,"catalog_at":ct,"coverage":"consolidated accounting estimate; not physical count"}
+            return {"items":rows,"hidden":hidden,"stock_at":st,"catalog_at":ct,"coverage":"consolidated accounting estimate; not physical count"}
 
     def reports(self):
         # Only private owner reports already generated/delivered by JACK.
