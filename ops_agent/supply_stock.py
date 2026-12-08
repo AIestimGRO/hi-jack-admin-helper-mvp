@@ -6,7 +6,8 @@ from .stock_policy import catalog_config, controlled, norm
 
 def consolidated_stock(catalog,stock,org,config=None,*,stock_at=None,now=None):
     """Signed sum by approved physical product, store and unit.
-    Missing source rows are unknown, not zero. Unapproved links never merge.
+    Missing source rows are unknown except explicitly verified zero-omission
+    aliases on a fresh validated snapshot. Unapproved links never merge.
     """
     raw_products=catalog.get("products",[])
     config=catalog_config(raw_products,config)
@@ -33,13 +34,31 @@ def consolidated_stock(catalog,stock,org,config=None,*,stock_at=None,now=None):
             age=now-datetime.fromisoformat(stock_at)
             fresh=timedelta(0)<=age<=timedelta(hours=14)
         except (ValueError,TypeError):pass
+    # Owner verified that the API omits zero balances for specific aliases.
+    # Scope the exception to the confirmed SKU, main SKU and store. An explicit
+    # positive/negative balance always wins; no cross-store or stale inference.
+    zero_policy=config.get("zero_omitted_aliases",{})
+    if not isinstance(zero_policy,dict):
+        raise ValueError("Invalid zero-omission policy")
+    present_ids={pid for sid,pid in b}
     keys={(sid,pairs.get(pid,pid)) for sid,pid in b if controlled(products.get(pid),config)}
     result=[]
     for sid,main in sorted(keys):
         p=products.get(main)
         ids=[main,*sorted(groups.get(main,[]))]
         unit=p.get("amountUnitId")
-        members=[{"product_id":pid,"name":products[pid].get("name",pid),"quantity":b.get((sid,pid))} for pid in ids]
+        members=[]
+        for pid in ids:
+            qty=b.get((sid,pid))
+            inferred=False
+            if (qty is None and pid!=main and fresh and (sid,main) in b
+                    and pid not in present_ids and zero_policy.get(pid)=={"main_id":main,"store_id":sid}
+                    and products[pid].get("amountUnitId")==unit):
+                qty=Decimal(0)
+                inferred=True
+            member={"product_id":pid,"name":products[pid].get("name",pid),"quantity":qty}
+            if inferred:member["quantity_source"]="confirmed_zero_omission"
+            members.append(member)
         valid=bool(unit) and all(controlled(products.get(pid),config) and products[pid].get("amountUnitId")==unit for pid in ids)
         complete=valid and all(x["quantity"] is not None for x in members)
         total=sum((x["quantity"] for x in members),Decimal(0)) if complete else None
