@@ -1,5 +1,4 @@
 """Presentation-only approval regression tests: no network or writes outside test DB."""
-import json
 import sqlite3
 import time
 import unittest
