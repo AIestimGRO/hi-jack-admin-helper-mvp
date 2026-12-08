@@ -143,11 +143,12 @@ class IikoDesk:
                     (self.org,)).fetchone()
                 if old and old[1] == stock_at:
                     return
-                issues = stock_issues(catalog, stock, include_low=True, audit_config=config)
+                from .supply_stock import operational_issues
+                issues = operational_issues(catalog,stock,self.org,config,stock_at=stock_at,now=now)
                 signature = hashlib.sha256(repr(sorted((s,p) for s,p,_ in issues)).encode()).hexdigest() if issues else ""
                 with self.store.conn:
                     if issues and (not old or old[0] != signature):
-                        summary = "Сверить отрицательные остатки и позиции ниже минимума с фактическим наличием и документами."
+                        summary = "Сверить консолидированные остатки и позиции ниже минимума с фактическим наличием и документами."
                         detail = summary + "\n" + "\n".join(x[2] for x in issues[:30])
                         # Synthetic update IDs are negative and namespaced. This item
                         # has no real Telegram source message; it remains private.
