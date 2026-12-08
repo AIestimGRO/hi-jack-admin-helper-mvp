@@ -369,11 +369,15 @@ def make_app(settings,token,origin):
             return reply(503,{"error":"Данные пока недоступны. Попробуй обновить."})
     return app
 
-def main():
+def production_app():
+    """Opt-in WSGI factory; never binds a public listening socket."""
     if os.getenv("HJOPS_CONTROL_ENABLED")!="true":
-        raise SystemExit("JACK CONTROL is disabled")
+        raise RuntimeError("JACK CONTROL is disabled")
     settings=Settings.from_env()
-    app=make_app(settings,os.environ.get("HJOPS_TELEGRAM_BOT_TOKEN",""),os.environ.get("HJOPS_CONTROL_ORIGIN",""))
+    return make_app(settings,os.environ.get("HJOPS_TELEGRAM_BOT_TOKEN",""),os.environ.get("HJOPS_CONTROL_ORIGIN",""))
+
+def main():
+    app=production_app()
     port=int(os.environ.get("HJOPS_CONTROL_PORT","8769"))
     if not 1024<=port<=65535:
         raise ValueError("Invalid port")
