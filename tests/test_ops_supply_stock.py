@@ -62,3 +62,21 @@ def test_physical_anchor_preferred_but_difference_requires_review():
     row=calc(c,s,cfg)[0]
     assert row["estimated_quantity"]==Decimal(30) and row["accounting_total"]==25
     assert row["source"]=="physical_projection" and not row["ready_for_planning"]
+
+
+def test_confirmed_omitted_zero_is_scoped_and_explicit_balance_wins():
+    c,s,cfg=inputs((19,0,-6))
+    cfg["zero_omitted_aliases"]={"a":{"main_id":"main","store_id":"bar"}}
+    s["stock"].pop(1)
+    row=calc(c,s,cfg)[0]
+    assert row["accounting_total"]==13 and row["ready_for_planning"]
+    member=next(m for m in row["members"] if m["product_id"]=="a")
+    assert member["quantity"]==0 and member["quantity_source"]=="confirmed_zero_omission"
+    assert calc(c,s,cfg,NOW+timedelta(hours=15))[0]["accounting_total"] is None
+    s["stock"].append({"organizationId":"org","storeId":"bar","productId":"a","quantity":-5})
+    assert calc(c,s,cfg)[0]["accounting_total"]==8
+    s["stock"][-1]["storeId"]="store"
+    assert all(r["accounting_total"] is None for r in calc(c,s,cfg))
+    s["stock"].pop()
+    cfg["zero_omitted_aliases"]["a"]["store_id"]="store"
+    assert calc(c,s,cfg)[0]["accounting_total"] is None
