@@ -6,7 +6,7 @@ writeoff documents are not this event. Preserve full affected-order context
 without storing unrelated orders or exposing customer data to an LLM/log.
 """
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import io
 import json
@@ -303,8 +303,8 @@ def _snapshot(db_path, org, day):
     with open_readonly(db_path) as db:
         row = db.execute("SELECT payload FROM iiko_sync_runs WHERE organization_id=? AND job=? AND status='ok' AND slot_at>=? AND slot_at<? ORDER BY slot_at DESC LIMIT 1",
                          (org, JOB,
-                          datetime.combine(day + timedelta(days=1), datetime.min.time(), MSK).astimezone(__import__("datetime").timezone.utc).isoformat(),
-                          datetime.combine(day + timedelta(days=2), datetime.min.time(), MSK).astimezone(__import__("datetime").timezone.utc).isoformat())).fetchone()
+                          datetime.combine(day + timedelta(days=1), datetime.min.time(), MSK).astimezone(timezone.utc).isoformat(),
+                          datetime.combine(day + timedelta(days=2), datetime.min.time(), MSK).astimezone(timezone.utc).isoformat())).fetchone()
     if not row:
         return None
     data = json.loads(row[0])
