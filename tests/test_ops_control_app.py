@@ -94,3 +94,20 @@ def test_unknown_section_and_disabled_write(env,monkeypatch):
     with pytest.raises(Rejected):c.section("unknown",{})
     monkeypatch.setenv("HJOPS_OWNER_CONTROL_ENABLED","false")
     with pytest.raises(Rejected):c.create_mission({"goal":"Проверка","request_id":"0123456789abcdef"})
+
+
+def test_stock_owner_categories_preserve_signed_rows_and_hide_inventory():
+    from ops_agent.control_stock import organize_stock
+    products = [
+        {"productId":"a","name":"Корона","type":"GOODS","parentGroupId":"16aacd85-db1c-40f9-a8af-2135d9efc35e"},
+        {"productId":"b","name":"Ле жарден груша","type":"GOODS","parentGroupId":"16aacd85-db1c-40f9-a8af-2135d9efc35e"},
+        {"productId":"c","name":"Тарелка","type":"GOODS","parentGroupId":"77f254ec-47f1-421d-859a-e28a6f6f9d83"},
+        {"productId":"d","name":"ТБАУ негаз.","type":"GOODS","parentGroupId":"87979c75-9969-45de-abc8-c2c19d2945ab"},
+        {"productId":"e","name":"Новая позиция","type":"GOODS","parentGroupId":"unknown"},
+    ]
+    rows=[{"product_id":p["productId"],"name":p["name"],"estimated_quantity":-2,"members":[{"quantity":7},{"quantity":-9}],"reasons":["сверить"]} for p in products]
+    visible,hidden=organize_stock(rows,{"products":products})
+    assert hidden=={"inventory":1}
+    assert {x["product_id"]:x["category"] for x in visible}=={"a":"beer","b":"drinks","d":"water","e":"review"}
+    assert all(x["estimated_quantity"]==-2 and x["members"]==rows[0]["members"] and x["reasons"]==["сверить"] for x in visible)
+    assert all("category" not in x for x in rows)
