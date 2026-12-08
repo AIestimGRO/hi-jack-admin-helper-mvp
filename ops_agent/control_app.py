@@ -160,24 +160,104 @@ class Control:
             (self.s.owner_user_id,*prefixes))
         return {"items":[dict(r) for r in rows],"coverage":"latest delivered owner report messages; documents remain in Telegram"}
 
+    def optional_read(self, name, args):
+        try:
+            return self.read_tool(name,args)
+        except Exception as exc:
+            LOG.warning("Optional dashboard source %s: %s",name,type(exc).__name__)
+            return None
+
+    def decisions(self):
+        from .operational_context import is_test_source
+        missions=self.mission_list()
+        tasks=[]
+        desk=self.tools.domain().staff_v14
+        for row in self.db.execute("SELECT id,summary,status,source_text FROM work_items WHERE status IN ('pending','approved') ORDER BY id DESC"):
+            if is_test_source(row["source_text"]):continue
+            native=desk.task(row["id"])
+            reason=("Предложение" if row["status"]=="pending" else
+                    "Отчет сотрудника" if native and native["reported_at"] else
+                    "Запрос переноса срока" if native and native["request_due"] else
+                    "Проблема по задаче" if native and native["issue"] else None)
+            if reason:
+                tasks.append({"id":str(row["id"]),"title":row["summary"],"kind":reason,
+                              "section":"tasks","action":"telegram_only"})
+        ratings=self.optional_read("rating_jobs",{})
+        # Only known local blocked / table-selection statuses; no claim that
+        # a historical superseded rating is currently awaiting publication.
+        recent={}
+        for r in ratings or []:
+            if r.get("tid") is not None: recent.setdefault(str(r["tid"]),r)
+        rating_items=[{"id":str(r["job_id"]),"title":r.get("title") or "Турнир #"+str(r["tid"]),
+                       "kind":"Рейтинг: требуется проверка" if r["state"]=="blocked" else "Рейтинг: число столов",
+                       "section":"rating","action":"telegram_only"}
+                      for r in recent.values() if r.get("state") in ("blocked","tables")]
+        count=self.db.execute("SELECT COUNT(*) FROM agent_missions WHERE actor=? AND status IN ('wait_model','wait_question','wait_approval')",(self.s.owner_user_id,)).fetchone()[0]
+        return {"items":missions,"native":tasks+rating_items,"waiting_count":count,
+                "native_count":len(tasks)+len(rating_items),"rating_source_available":ratings is not None,
+                "native_actions":"Старые карточки пока подтверждаются в Telegram; не создаем повторные операции."}
+
+    def dashboard(self,today):
+        from collections import Counter
+        from .operational_context import is_test_source
+        tasks=Counter(r["status"] for r in self.db.execute("SELECT status,source_text FROM work_items WHERE status IN ('pending','approved')") if not is_test_source(r["source_text"]))
+        decisions=self.decisions()
+        missions=decisions["items"]
+        waiting=[m for m in missions if m["status"] in ("wait_model","wait_question","wait_approval")]
+        sales=self.optional_read("sales_period",{"start":str(today-timedelta(days=1)),"end":str(today)})
+        week=self.optional_read("sales_period",{"start":str(today-timedelta(days=8)),"end":str(today-timedelta(days=7))})
+        tournaments=self.optional_read("tournaments",{"start":str(today),"end":str(today+timedelta(days=8))})
+        staff=self.optional_read("staff",{})
+        try:
+            st=self.stock()
+            issues=[{"name":r["name"],"quantity":r["estimated_quantity"],"unit":r["unit"],"reason":"; ".join(r["reasons"])} for r in st["items"] if r["reasons"]]
+            stock={"issues":issues,"stock_at":st["stock_at"],"count":len(st["items"])}
+        except Exception as exc:
+            LOG.warning("Dashboard stock: %s",type(exc).__name__)
+            stock=None
+        today_events=[r for r in (tournaments or {}).get("items",[]) if r["started_at"][:10]==str(today)]
+        reports=self.reports()["items"]
+        return {"date":str(today),"tasks":dict(tasks),"waiting":waiting[:6],"missions":missions[:8],
+                "sales":sales,"comparison":week,"tournaments_today":today_events if tournaments is not None else None,
+                "next_tournaments":(tournaments or {}).get("items",[])[:5],"staff":staff,"stock":stock,
+                "native":decisions["native"],"waiting_count":decisions["waiting_count"],
+                "native_count":decisions["native_count"],"recent_reports":reports[:3],
+                "coverage":"Выручка только за закрытый день; явка по сообщениям; календарь Mini App."}
+
+    def supply(self,today):
+        from .iiko_analytics import open_readonly,latest,day_rows
+        from .control_supply import plan_supply
+        d=self.tools.domain().iiko
+        if not d.enabled:raise ToolBlocked("iiko отключена")
+        policy=d.audit_config().get("supply_policy",{})
+        stock=self.stock()
+        with closing(open_readonly(d.path)) as db:
+            catalog,_,_=latest(db,d.org,"catalog")
+            directory,_,_=latest(db,d.org,"directory")
+            catalog["suppliers"]=directory.get("suppliers",[])
+            sales,c90=day_rows(db,d.org,"sales",today-timedelta(days=90),today)
+            _,c30=day_rows(db,d.org,"sales",today-timedelta(days=30),today)
+            _,c7=day_rows(db,d.org,"sales",today-timedelta(days=7),today)
+            invoices,_=day_rows(db,d.org,"invoices",today-timedelta(days=90),today)
+        calendar=self.optional_read("tournaments",{"start":str(today-timedelta(days=30)),"end":str(today+timedelta(days=15))})
+        past=future=None
+        if calendar is not None and not calendar.get("truncated"):
+            dates=[(datetime.fromisoformat(x["started_at"]).astimezone(MSK).date(),str(x["status"]).upper()) for x in calendar.get("items",[])]
+            past={day for day,status in dates if day<today and status=="INACTIVE"}
+            future={day for day,status in dates if day>=today and status=="ACTIVE"}
+        result=plan_supply(stock,catalog,sales,invoices,policy,today,{7:c7,30:c30,90:c90},past,future)
+        return {**result,"suppliers":policy.get("suppliers",{}),"mode":"planning_only",
+                "stock_at":stock["stock_at"],"off_ledger_items":policy.get("off_ledger_items",{}),
+                "notice":"Расчетные черновики, не заказы. Цена и упаковка требуют проверки. Фактическое наличие подтверждает сотрудник."}
+
     def section(self,section,params):
         if section not in SECTIONS:
             raise Rejected(404,"Раздел не найден.")
         today=datetime.now(MSK).date()
         if section=="home":
-            from collections import Counter
-            from .operational_context import is_test_source
-            tasks=Counter(r["status"] for r in self.db.execute("SELECT status,source_text FROM work_items WHERE status IN ('pending','approved')") if not is_test_source(r["source_text"]))
-            missions=self.mission_list(12)
-            waiting=[m for m in missions if m["status"] in ("wait_model","wait_question","wait_approval")]
-            try:
-                sales=self.read_tool("sales_period",{"start":str(today-timedelta(days=1)),"end":str(today)})
-            except (ToolBlocked,OSError,ValueError):
-                sales=None
-            return {"date":str(today),"tasks":dict(tasks),"waiting":waiting,
-                    "missions":missions,"sales":sales,"coverage":"local task counts; yesterday closed OLAP day"}
+            return self.dashboard(today)
         if section=="missions":
-            return {"items":self.mission_list()}
+            return self.decisions()
         if section in ("tasks","staff","jackside","health"):
             return self.read_tool({"health":"health","jackside":"jackside_summary"}.get(section,section),{})
         if section=="tournaments":
@@ -187,11 +267,7 @@ class Control:
         if section=="stock":
             return self.stock()
         if section=="supply":
-            d=self.tools.domain().iiko
-            p=d.audit_config().get("supply_policy",{})
-            return {"suppliers":p.get("suppliers",{}),"mode":p.get("mode","unavailable"),
-                    "off_ledger_items":p.get("off_ledger_items",{}),"status":"planning_only",
-                    "notice":"Корзины и заказы поставщикам пока не подключены."}
+            return self.supply(today)
         if section=="reports":
             return self.reports()
         if section=="finance":
