@@ -137,3 +137,15 @@ def test_missing_snapshot_is_not_zero_then_retries(tmp_path):
     rows = store.conn.execute("SELECT target_chat_id,text FROM outgoing").fetchall()
     assert len(rows) == 1 and rows[0][0] == 101 and "Данные не подтверждены" in rows[0][1]
     assert "удалений со списанием нет" not in rows[0][1]
+
+
+def test_cloud_column_metadata_respects_can_group_and_display_name():
+    class Metadata:
+        def read(self, path, payload):
+            return {"columns": [
+                {"name": "OrderId", "displayName": "ID заказа", "canGroup": True},
+                {"name": "DishDeleteTime", "displayName": "Время удаления блюда", "canGroup": False},
+                {"name": "DeleteReason", "displayName": "Причина удаления блюда", "canGroup": True},
+                {"name": "DeleteTime", "displayName": "Время удаления заказа", "canGroup": True},
+            ]}
+    assert audit._optional_fields(Metadata()) == {"order_id": "OrderId", "reason": "DeleteReason"}
