@@ -155,15 +155,30 @@ function renderTournaments(d){
 function renderStock(d){
  app.append(hero("05 / SUPPLY","Склад","Объединённые остатки основной позиции и подтверждённых дублей. Снимок: "+when(d.stock_at)+" МСК."));
  app.append(e("div","actions",button("Обновить iiko",()=>confirmation("Обновить данные","Запросить свежие остатки и каталог через штатный сервис iiko. Саму iiko не меняем.","Обновить",async()=>{const r=await api("refresh-stock",{request_id:requestId()});toast("Запрос: "+text(r.status)+". После завершения обнови экран.")}),"btn primary"),button("Закупки →",()=>navigate("supply"))));
- const list=e("div","quantity-list");const draw=()=>{const rows=(d.items||[]).filter(x=>matches(x.name)||matches((x.members||[]).map(m=>m.name).join(" "))).filter(x=>state.filter==="all"||state.filter==="issues"&&(x.reasons||[]).length||state.filter==="linked"&&(x.members||[]).length>1);
- list.replaceChildren();if(!rows.length)list.append(empty("Ничего не найдено."));
- for(const x of rows){const q=x.estimated_quantity;const c=e("article","card",e("div","row",e("div","grow",e("strong","",x.name),e("div","meta",x.store_name||"Склад")),e("span","qty"+(q!==null&&Number(q)<0?" bad":""),fmt(q)+" "+(x.unit||""))));
- if(x.reasons?.length)c.append(e("div","meta error",x.reasons.join("; ")));
- if(x.members?.length>1)c.append(e("details","",e("summary","","Состав остатка"),...x.members.map(m=>kv(m.name,fmt(m.quantity)))));
- list.append(c)}
+ const groups=[["beer","Пиво и сидр"],["water","Вода"],["drinks","Безалкогольные напитки"],["tea","Чай и кофе"],["snacks","Снеки и сладости"],["food","Готовые блюда"],["desserts","Десерты"],["review","Уточнить категорию"]];
+ const rows=d.items||[];
+ const list=e("div","quantity-list");
+ const draw=()=>{
+   const filtered=rows.filter(x=>matches(x.name)||matches((x.members||[]).map(m=>m.name).join(" "))).filter(x=>state.filter==="all"||state.filter==="issues"&&(x.reasons||[]).length||state.filter==="linked"&&(x.members||[]).length>1);
+   list.replaceChildren();if(!filtered.length){list.append(empty("Ничего не найдено."));return}
+   for(const [id,label] of groups){
+     const items=filtered.filter(x=>(x.category||"review")===id).sort((a,b)=>a.name.localeCompare(b.name,"ru")||String(a.store_name).localeCompare(String(b.store_name),"ru"));
+     if(!items.length)continue;
+     const group=e("details","stock-group");group.open=!!state.query||state.filter!=="all"||id==="review";
+     const issueCount=items.filter(x=>x.reasons?.length).length;
+     group.append(e("summary","stock-summary",e("span","grow",label),e("span","meta",String(items.length)+" поз."),issueCount?e("span","meta error",String(issueCount)+" к сверке"):null));
+     const body=e("div","stock-group-body");
+     for(const x of items){const q=x.estimated_quantity;const c=e("article","stock-item",e("div","row",e("div","grow",e("strong","",x.name),e("div","meta",x.store_name||"Склад")),e("span","qty"+(q!==null&&Number(q)<0?" bad":""),fmt(q)+" "+(x.unit||""))));
+       if(x.reasons?.length)c.append(e("div","meta error",x.reasons.join("; ")));
+       if(x.members?.length>1)c.append(e("details","stock-members",e("summary","","Состав остатка"),...x.members.map(m=>kv(m.name,fmt(m.quantity)))));
+       body.append(c)
+     }
+     group.append(body);list.append(group)
+   }
  };
- app.append(search("Поиск по товару или дублю",draw),filters([["all","Все"],["issues","Требуют сверки"],["linked","Дубли"]]),list);draw();
+ app.append(e("div","meta","Показано "+rows.length+" поз. · инвентарь скрыт: "+(d.hidden?.inventory||0)),search("Поиск по товару или дублю",draw),filters([["all","Все"],["issues","Требуют сверки"],["linked","Дубли"]]),list);draw();
 }
+
 function renderSupply(d){
  app.append(hero("06 / SUPPLY","Закупки","Правила поставщиков и подготовка потребности."));
  app.append(notice(d.notice||"Проверяй реальные цены и сроки перед заказом.",true));
