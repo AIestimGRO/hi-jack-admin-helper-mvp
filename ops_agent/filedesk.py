@@ -182,7 +182,10 @@ def enqueue(store,key,target,name,data,caption,roundtrip=False):
     store.conn.execute("INSERT OR IGNORE INTO file_outbox VALUES(?,?,?,?,?,?,?)",(oid,target,name,MIMES[suffix(name)],data,hashlib.sha256(data).hexdigest(),int(roundtrip)))
     return oid
 def attachment(settings,store,row):
-    if os.getenv("HJOPS_FILES_ENABLED")!="true" or int(row["target_chat_id"]) not in leaders(settings): raise FileProblem("Недопустимый получатель.")
+    if str(row["event_key"]).startswith("files:doc:iiko-deletion:"):
+        if os.getenv("HJOPS_IIKO_ENABLED","").lower()!="true" or int(row["target_chat_id"])!=settings.owner_user_id:
+            raise FileProblem("Отчёт об удалениях доступен только владельцу.")
+    elif os.getenv("HJOPS_FILES_ENABLED")!="true" or int(row["target_chat_id"]) not in leaders(settings): raise FileProblem("Недопустимый получатель.")
     x=store.conn.execute("SELECT * FROM file_outbox WHERE outgoing_id=? AND target=?",(row["id"],row["target_chat_id"])).fetchone()
     if not x or suffix(x["name"]) not in OUTPUTS or MIMES[suffix(x["name"])]!=x["mime"] or not 0<len(x["data"])<=MAX_FILE or hashlib.sha256(x["data"]).hexdigest()!=x["sha"]: raise FileProblem("Повреждённое вложение.")
     return x
