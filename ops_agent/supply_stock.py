@@ -56,6 +56,7 @@ def consolidated_stock(catalog,stock,org,config=None,*,stock_at=None,now=None):
         if total is not None and total<0:reasons.append("отрицательный суммарный остаток")
         if not fresh:reasons.append("свежесть снимка не подтверждена")
         if projected is not None and total!=projected:reasons.append("расхождение с пересчётом")
+        if observed and projected is None:reasons.append("последний пересчёт не сопоставлен со снимком")
         selected=projected if projected is not None else total
         result.append({"store_id":sid,"store_name":stores[sid],"product_id":main,
             "name":p.get("name",main),"unit_id":unit,"members":members,
@@ -79,3 +80,22 @@ def render_stock(rows,query=""):
         lines.append(text)
     if len(selected)>30:lines.append("Список сокращён; уточни название.")
     return "\n".join(lines) or "Нет совпадений; отсутствие строки не означает нулевой остаток."
+
+def operational_issues(catalog,stock,org,config,*,stock_at,now):
+    """Only consolidated quantities drive operational alerts.
+    Raw accounting negatives remain available in the separate accounting audit.
+    """
+    from .iiko_analytics import minimum_for_store
+    rows=consolidated_stock(catalog,stock,org,config,stock_at=stock_at,now=now)
+    products=_products(catalog.get("products",[]))
+    issues=[]
+    for r in rows:
+        qty=r["estimated_quantity"]
+        p=products[r["product_id"]]
+        minimum=minimum_for_store(p,r["store_id"]) if p.get("type")=="GOODS" else None
+        if r["reasons"] or (qty is not None and minimum is not None and minimum>0 and qty<minimum):
+            text=render_stock([r])
+            if qty is not None and minimum is not None and minimum>0 and qty<minimum:
+                text+=f"; минимум основной позиции {minimum}"
+            issues.append((r["store_id"],r["product_id"],text))
+    return issues
