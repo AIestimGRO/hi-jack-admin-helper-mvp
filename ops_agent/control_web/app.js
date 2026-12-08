@@ -1,0 +1,233 @@
+"use strict";
+const tg=window.Telegram?.WebApp;
+const DEMO=location.protocol==="file:" || (new URLSearchParams(location.search).get("preview")==="1" && !tg?.initData);
+const app=document.querySelector("#main"), dialog=document.querySelector("#dialog"), goal=document.querySelector("#goal");
+const sections=[
+ ["home","⌂","Главная"],["missions","◉","Решения"],["tournaments","♠","Турниры"],["stock","▣","Склад"],
+ ["tasks","☷","Поручения"],["staff","♧","Команда"],["rating","♜","Рейтинг"],["supply","◫","Закупки"],
+ ["reports","▤","Отчёты"],["finance","₽","Финансы"],["jackside","◈","JackSide"],["knowledge","▧","Правила"],
+ ["health","◌","Состояние"],["stream","▶","Трансляции"]
+];
+const bottom=[...sections.slice(0,4),["more","•••","Ещё"]];
+const state={section:"home",data:null,seq:0,filter:"all",query:"",busy:false,connected:false,demoMissions:[],demoCounter:0};
+const text=v=>String(v??"—");
+const fmt=v=>v===null||v===undefined||v===""?"н/д":Number.isFinite(Number(v))?Number(v).toLocaleString("ru-RU",{maximumFractionDigits:3}):String(v);
+const money=v=>v===null||v===undefined?"н/д":fmt(v)+" ₽";
+const when=v=>{if(!v)return"—";const d=new Date(typeof v==="number"?v*1000:v);return isNaN(d)?text(v):d.toLocaleString("ru-RU",{timeZone:"Europe/Moscow",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});};
+const e=(tag,cls,...children)=>{const el=document.createElement(tag);if(cls)el.className=cls;for(const c of children.flat(Infinity)){if(c===null||c===undefined)continue;el.append(c instanceof Node?c:document.createTextNode(String(c)));}return el;};
+const button=(label,fn,cls="btn")=>{const b=e("button",cls,label);b.type="button";b.addEventListener("click",fn);return b;};
+const labels={wait_model:"Выбор режима",wait_question:"Нужно уточнение",wait_approval:"Требует решения",answered:"Готово",verified:"Проверено",blocked:"Заблокировано",uncertain:"Нужна сверка",cancelled:"Отменено",expired:"Истекло",route:"Принято",plan:"Планирование",execute:"В работе",review:"Проверка",pending:"На согласовании",approved:"В работе",done:"Выполнено",rejected:"Отклонено",active:"Активно",inactive:"Завершено",registered:"Регистрация",not_connected:"Не подключено",planning_only:"Тестовый режим"};
+const waiting=new Set(["wait_model","wait_question","wait_approval"]);
+const closed=new Set(["answered","verified","blocked","uncertain","cancelled","expired"]);
+const tag=v=>e("span","tag "+(waiting.has(v)||v==="pending"?"warn":["answered","verified","done","active"].includes(v)?"good":["blocked","uncertain","rejected","expired"].includes(v)?"bad":""),labels[v]||labels[String(v).toLowerCase()]||text(v));
+const notice=(s,w=false)=>e("div","notice"+(w?" warning":""),s);
+const empty=s=>e("div","empty",s);
+const heading=(label,action)=>e("div","section-title",e("h2","",label),action||null);
+const hero=(k,title,sub)=>e("div","hero",e("div","eyebrow",k),e("h1","",title),e("p","",sub));
+const tile=(name,value,detail,em=false,fn=null)=>{const x=e(fn?"button":"div","tile"+(em?" emphasis":""),e("span","label",name),e("span","value",value),e("span","detail",detail));if(fn){x.type="button";x.onclick=fn}return x;};
+const kv=(k,v)=>e("div","kv",e("span","",k),e("span","",text(v)));
+const navrow=(title,desc,icon,fn)=>{const b=e("button","list-btn",e("span","glyph",icon),e("span","grow",e("strong","",title),e("small","",desc)),e("span","chevron","›"));b.type="button";b.onclick=fn;return b;};
+function toast(s){const t=document.querySelector("#toast");t.textContent=s;t.hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>{t.hidden=true},4200)}
+function connection(ok,s){state.connected=ok;const c=document.querySelector("#connection");c.className="connection "+(ok?"online":"error");c.replaceChildren(e("span","dot"),s)}
+function navRender(){
+ const make=x=>{const b=e("button","nav-btn"+(x[0]===state.section||x[0]==="more"&&!bottom.some(y=>y[0]===state.section)?" active":""),e("span","nav-icon",x[1]),e("span","",x[2]));b.type="button";b.setAttribute("aria-label",x[2]);b.onclick=()=>navigate(x[0]);return b;};
+ document.querySelector("#rail").replaceChildren(...sections.map(make));
+ document.querySelector("#bottom").replaceChildren(...bottom.map(make));
+}
+const requestId=()=>globalThis.crypto?.randomUUID?.()||("request-"+Date.now()+"-"+Math.random().toString(36).slice(2));
+async function api(endpoint,payload){
+ if(DEMO)return demoApi(endpoint,payload);
+ if(!tg?.initData)throw new Error("Открой JACK CONTROL через меню бота @HJackAI_bot.");
+ const response=await fetch("./api/"+endpoint,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"tma "+tg.initData},body:JSON.stringify(payload),credentials:"omit",cache:"no-store"});
+ let result;try{result=await response.json()}catch{throw new Error("Сервер недоступен.")}
+ if(!response.ok||!result.ok)throw new Error(result.error||"Ошибка сервера.");
+ return result.data;
+}
+function fill(s){goal.value=s;goal.focus();goal.scrollIntoView({block:"nearest"});}
+function openBot(){if(tg?.openTelegramLink)tg.openTelegramLink("https://t.me/HJackAI_bot");else window.open("https://t.me/HJackAI_bot","_blank","noopener")}
+function confirmation(title,body,action,run){
+ const content=document.querySelector("#dialog-content");
+ const yes=button(action,async()=>{yes.disabled=true;try{await run();dialog.close()}catch(err){toast(err.message);yes.disabled=false}},"btn primary");
+ content.replaceChildren(e("h2","",title),e("div","body-text",body),e("div","actions",yes,button("Назад",()=>dialog.close())));
+ if(!dialog.open)dialog.showModal();
+}
+async function navigate(section,{keep=false}={}){
+ state.section=section;if(!keep){state.filter="all";state.query=""}navRender();const seq=++state.seq;
+ if(section==="more"){renderMore();return}
+ app.replaceChildren(hero("JACK / CONTROL",sections.find(x=>x[0]===section)?.[2]||"JACK","Загрузка…"),e("div","skeleton"));
+ try{const data=await api("view",{section,query:state.query});if(seq!==state.seq)return;state.data=data;connection(true,DEMO?"ДЕМО":"ПОДКЛЮЧЕНО");render()}catch(err){if(seq!==state.seq)return;state.data=null;connection(false,"НЕТ СВЯЗИ");app.replaceChildren(hero("JACK / CONTROL","Не удалось загрузить",err.message),button("Повторить",()=>navigate(section,{keep:true}),"btn primary"),button("Открыть чат с Джеком",openBot,"btn"))}
+}
+function setFilter(f){state.filter=f;render()}
+function filters(items){return e("div","filters",items.map(([id,n])=>button(n,()=>setFilter(id),"filter"+(state.filter===id?" selected":""))))}
+function search(placeholder,run){const input=e("input","search");input.type="search";input.placeholder=placeholder;input.value=state.query;input.setAttribute("aria-label",placeholder);input.oninput=()=>{state.query=input.value;run()};return input}
+function matches(v){return text(v).toLocaleLowerCase("ru").includes(state.query.toLocaleLowerCase("ru"))}
+function missionCard(m,compact=false){
+ const el=e("article","card"+(waiting.has(m.status)?" alert":m.status==="verified"?" ok":""));
+ el.append(e("div","card-header",e("h3","",m.goal||"Поручение"),tag(m.status)),e("div","meta",when(m.updated)+" МСК"+(m.tier?" · "+(m.tier==="local"?"готовый сценарий":m.tier):"")));
+ if(m.prompt){
+  const p=e("div","body-text",m.prompt.text);el.append(p);
+  const buttons=m.prompt.buttons||[];
+  if(buttons.length)el.append(e("div","actions",buttons.map(b=>button(b.label,()=>confirmation(b.label,m.prompt.text,b.label,async()=>{
+    await api("decision",{id:m.id,action:b.action,binding:m.prompt.binding,revision:m.prompt.revision});
+    toast(DEMO?"Демо: решение принято":"Решение принято. Исполнение контролирует JACK.");await navigate(state.section,{keep:true});
+  }),"btn "+(b.action.includes(":cancel:")?"danger":"primary")))));
+  if(m.status==="wait_question"||m.status==="wait_model")el.append(button("Ответить в Telegram",openBot));
+ }else if(m.prompt_unavailable)el.append(notice("Карточка не доставлена или истекла. Не подтверждай действие повторно вслепую.",true));
+ if(m.final){const d=e("details","",e("summary","","Результат"),e("div","body-text",m.final));if(!compact)d.open=true;el.append(d)}
+ return el;
+}
+function renderHome(d){
+ const tasks=d.tasks||{},wait=d.waiting||[],sales=d.sales,rev=sales?.totals?.DishDiscountSumInt;
+ app.append(hero("HI, JACK CLUB / OWNER","Пульт управления","Сегодня "+text(d.date)+" · МСК. Все решения в одном месте."));
+ app.append(e("div","grid",
+  tile("Входящие решения",fmt(wait.length),"Показаны доступные карточки",true,()=>navigate("missions")),
+  tile("Поручения на согласовании",fmt(tasks.pending??0),"Локальные записи",false,()=>navigate("tasks")),
+  tile("Активные поручения",fmt(tasks.approved??0),"Локальные записи",false,()=>navigate("tasks")),
+  tile("Выручка вчера",money(rev),sales?.complete?"Закрытый день OLAP":"Нет полной выгрузки",false,()=>navigate("finance"))
+ ));
+ app.append(heading("Требуют твоего решения",button("Все решения →",()=>navigate("missions"),"link")));
+ if(wait.length)wait.slice(0,3).forEach(m=>app.append(missionCard(m,true)));else app.append(empty("Нет ожидающих карточек в доступном списке."));
+ app.append(heading("Быстрые действия"),e("div","quick",
+  ...[["♠","Создать турнир","Джек, создай турнир "],["♜","Рассчитать рейтинг","Джек, подготовь рейтинг последнего завершённого турнира"],["▣","Проверить склад","Джек, покажи остатки"],["☷","Дать поручение","Джек, создай задачу "]]
+   .map(([icon,label,s])=>button(e("span","",e("span","",icon),e("br"),label),()=>fill(s),"quick-action"))
+ ));
+ app.append(heading("Последняя активность",button("История →",()=>navigate("missions"),"link")));
+ (d.missions||[]).filter(m=>!waiting.has(m.status)).slice(0,3).forEach(m=>app.append(missionCard(m,true)));
+}
+function renderMissions(d){
+ app.append(hero("01 / ВХОДЯЩИЕ","Решения и поручения","Согласования, ответы агента и история. Действия привязаны к текущей карточке."));
+ app.append(filters([["all","Все"],["waiting","Требуют решения"],["working","В работе"],["closed","Завершены"]]));
+ const items=(d.items||[]).filter(m=>state.filter==="all"||state.filter==="waiting"&&waiting.has(m.status)||state.filter==="working"&&!waiting.has(m.status)&&!closed.has(m.status)||state.filter==="closed"&&closed.has(m.status));
+ if(!items.length)app.append(empty("В этой категории пока нет миссий."));else items.forEach(m=>app.append(missionCard(m)));
+}
+function renderTasks(d){
+ app.append(hero("02 / ОПЕРАЦИИ","Поручения","Рабочие задачи, сроки и предложения сотрудников."));
+ app.append(button("+ Новое поручение",()=>fill("Джек, создай задачу "),"btn primary"),filters([["all","Все"],["pending","Согласование"],["approved","В работе"]]));
+ let items=(d.items||[]).filter(t=>state.filter==="all"||t.status===state.filter);
+ if(d.truncated)app.append(notice("Список сокращён сервером; это не полный архив."));
+ if(!items.length)app.append(empty("Открытых поручений нет в доступном списке."));
+ for(const t of items){
+  const c=e("article","card",e("div","card-header",e("h3","",t.summary),tag(t.status)),kv("Исполнитель",t.assignee||"Не назначен"),kv("Срок",t.due_at_utc?when(t.due_at_utc)+" МСК":"Не задан"),e("div","meta",t.operational_status||""));
+  if(t.report)c.append(e("div","body-text",t.report));
+  c.append(e("div","actions",button("Уточнить статус",()=>fill("Джек, проверь состояние задачи №"+t.id)),button(t.status==="pending"?"Рассмотреть":"Изменить",()=>fill("Джек, "+(t.status==="pending"?"покажи предложение":"измени задачу")+" №"+t.id))));
+  app.append(c)
+ }
+}
+function renderStaff(d){
+ app.append(hero("03 / КОМАНДА","Сотрудники","Явка по подтверждениям, а не физическая проверка присутствия."));
+ if(d.shift)app.append(e("article","card",e("h3","","Сегодняшняя смена"),e("div","body-text",d.shift)));
+ for(const p of d.employees||[]){const c=e("article","card",e("div","card-header",e("h3","",p.name),tag(p.status||p.attendance_status||"н/д")));for(const k of ["confirmation","confirmed","state","eta","evidence","as_of_moscow"])if(p[k]!==undefined&&p[k]!==null)c.append(kv({confirmation:"Подтверждение",confirmed:"Подтверждено",state:"Состояние",eta:"Ожидаемое время",evidence:"Данные",as_of_moscow:"На момент"}[k],typeof p[k]==="object"?JSON.stringify(p[k]):text(p[k])));c.append(button("Проверить смену",()=>fill("Джек, уточни явку сотрудника "+p.name)));app.append(c)}
+ app.append(button("График смен",()=>fill("Джек, покажи график смен"),"btn"));
+}
+function renderTournaments(d){
+ app.append(hero("04 / ИГРОВОЙ ЗАЛ","Турниры","Календарь из Mini App игроков. Создание через обычную миссию JACK."));
+ app.append(button("+ Создать турнир",()=>fill("Джек, создай турнир "),"btn primary"));
+ app.append(filters([["all","Все"],["future","Предстоящие"],["past","Прошедшие"]]));
+ const now=Date.now();const list=(d.items||[]).filter(t=>state.filter==="all"||(state.filter==="future"?new Date(t.started_at)>=now:new Date(t.started_at)<now));
+ if(d.truncated)app.append(notice("Календарь сокращён; отображается часть турниров."));
+ for(const t of list){
+  const c=e("article","card",e("div","card-header",e("h3","",t.title),tag(t.status)),e("div","meta",when(t.started_at)+" МСК"),kv("Месяц рейтинга",t.rating_month||"Не задан"),e("div","actions",button("Параметры",()=>fill("Джек, покажи параметры турнира №"+t.id)),button("Рейтинг",()=>fill("Джек, проверь рейтинг турнира №"+t.id))));
+  app.append(c)
+ }
+ if(!list.length)app.append(empty("Нет турниров в выбранном периоде."));
+}
+function renderStock(d){
+ app.append(hero("05 / SUPPLY","Склад","Объединённые остатки основной позиции и подтверждённых дублей. Снимок: "+when(d.stock_at)+" МСК."));
+ app.append(e("div","actions",button("Обновить iiko",()=>confirmation("Обновить данные","Запросить свежие остатки и каталог через штатный сервис iiko. Саму iiko не меняем.","Обновить",async()=>{const r=await api("refresh-stock",{request_id:requestId()});toast("Запрос: "+text(r.status)+". После завершения обнови экран.")}),"btn primary"),button("Закупки →",()=>navigate("supply"))));
+ const list=e("div","quantity-list");const draw=()=>{const rows=(d.items||[]).filter(x=>matches(x.name)||matches((x.members||[]).map(m=>m.name).join(" "))).filter(x=>state.filter==="all"||state.filter==="issues"&&(x.reasons||[]).length||state.filter==="linked"&&(x.members||[]).length>1);
+ list.replaceChildren();if(!rows.length)list.append(empty("Ничего не найдено."));
+ for(const x of rows){const q=x.estimated_quantity;const c=e("article","card",e("div","row",e("div","grow",e("strong","",x.name),e("div","meta",x.store_name||"Склад")),e("span","qty"+(q!==null&&Number(q)<0?" bad":""),fmt(q)+" "+(x.unit||""))));
+ if(x.reasons?.length)c.append(e("div","meta error",x.reasons.join("; ")));
+ if(x.members?.length>1)c.append(e("details","",e("summary","","Состав остатка"),...x.members.map(m=>kv(m.name,fmt(m.quantity)))));
+ list.append(c)}
+ };
+ app.append(search("Поиск по товару или дублю",draw),filters([["all","Все"],["issues","Требуют сверки"],["linked","Дубли"]]),list);draw();
+}
+function renderSupply(d){
+ app.append(hero("06 / SUPPLY","Закупки","Правила поставщиков и подготовка потребности."));
+ app.append(notice(d.notice||"Проверяй реальные цены и сроки перед заказом.",true));
+ const cards=Object.entries(d.suppliers||{});
+ if(!cards.length)app.append(empty("Политика поставщиков недоступна."));
+ for(const [id,p] of cards){
+  const c=e("article","card",e("div","card-header",e("h3","",p.name||id),e("span","tag","Планирование")));
+  if(p.minimum_rub)c.append(kv("Минимальный заказ",money(p.minimum_rub)));
+  if(p.indicative_minimum_range_rub)c.append(kv("Ориентир",p.indicative_minimum_range_rub.map(money).join(" – ")));
+  if(p.preferred_min_rub)c.append(kv("Желательно",money(p.preferred_min_rub)+" – "+money(p.preferred_max_rub)));
+  if(p.minimum_total_units)c.append(kv("Минимальный заказ",p.minimum_total_units+" порций"),kv("Кратность позиции",p.line_multiple+" шт."),kv("Вместимость морозилок","≈ "+p.approximate_freezer_capacity_units+" шт."));
+  if(p.expected_delivery_days)c.append(kv("Доставка","Ожидается на следующий день"));
+  if(id==="metro")c.append(e("div","meta","Rioba: только запрос при очередном заказе, не отдельное уведомление."));
+  c.append(button("Оценить потребность",()=>fill("Джек, проанализируй потребность в закупке у "+(p.name||id)+". Только анализ, без оформления.")));
+  app.append(c)
+ }
+}
+function renderReports(d){
+ app.append(hero("07 / ОТЧЁТНОСТЬ","Отчёты","Последние доставленные владельцу отчёты. Исходные файлы пока остаются в Telegram."));
+ const rows=e("div","stack");const draw=()=>{rows.replaceChildren();const found=(d.items||[]).filter(r=>matches(r.text));for(const r of found){const lines=text(r.text).split("\n");rows.append(e("article","card report-item",e("div","card-header",e("h3","",lines[0].slice(0,180)),e("span","tag good","Доставлен")),e("div","meta",when(r.sent_at)+" МСК"),e("details","",e("summary","","Открыть отчёт"),e("div","body-text",r.text)),button("Чат с оригиналом",openBot)))}if(!found.length)rows.append(empty("Отчёты не найдены."))};
+ app.append(search("Поиск по отчётам",draw),rows);draw();
+}
+function renderRating(d){
+ app.append(hero("08 / JACK RATING","Рейтинг","Расчёты и операции рейтинга. Публикация требует штатного согласования."));
+ app.append(e("div","actions",button("Подготовить рейтинг",()=>fill("Джек, подготовь рейтинг последнего завершённого турнира"),"btn primary"),button("Проверить отчёт",()=>fill("Джек, проверь последний отчёт рейтинга"))));
+ renderData(d);
+}
+function renderData(d){
+ // Generic structured evidence, not a fictional dashboard. Nested values
+ // remain expandable, with no HTML injection from external data.
+ function row(k,v,depth=0){
+  if(v!==null&&typeof v==="object"){const dd=e("details","",e("summary","",k+(Array.isArray(v)?" · "+v.length:"")));dd.open=depth===0;const nested=Object.entries(v);if(!nested.length)dd.append(empty("Нет данных"));else nested.slice(0,100).forEach(([a,b])=>dd.append(row(Array.isArray(v)?String(Number(a)+1):a,b,depth+1)));return dd}
+  return kv(k,text(v))
+ }
+ if(d.report)app.append(e("article","card",e("div","body-text",d.report)));
+ const entries=Object.entries(d).filter(([k])=>k!=="report");if(entries.length){const c=e("article","card");for(const [k,v] of entries)c.append(row(k,v));app.append(c)}
+}
+function renderMore(){
+ app.replaceChildren(hero("JACK / МОДУЛИ","Все разделы","Единый центр управления клубом."));
+ for(const [id,icon,label] of sections.slice(4))app.append(navrow(label,({tasks:"Задачи, согласования",staff:"Смена, явка, команда",rating:"Расчёт и проверка",supply:"Поставщики и потребность",reports:"История отчётов",finance:"iiko и финансовая аналитика",jackside:"JC и погашения",knowledge:"Утверждённые правила",health:"Очереди, состояние агента",stream:"Будущий модуль OBS / RTMP"})[id],icon,()=>navigate(id)));
+ app.append(navrow("Чат с JACK","Открыть личку Telegram","J",openBot));
+}
+function render(){
+ app.replaceChildren();if(DEMO)app.append(e("div","notice demo-banner","ДЕМО · Вымышленные данные. Операции не отправляются в клуб."));
+ const d=state.data||{};
+ switch(state.section){
+ case"home":renderHome(d);break;
+ case"missions":renderMissions(d);break;
+ case"tasks":renderTasks(d);break;
+ case"staff":renderStaff(d);break;
+ case"tournaments":renderTournaments(d);break;
+ case"stock":renderStock(d);break;
+ case"supply":renderSupply(d);break;
+ case"reports":renderReports(d);break;
+ case"rating":renderRating(d);break;
+ case"finance":app.append(hero("09 / ФИНАНСЫ","Финансы","Данные iiko; не аудированный P&L."));renderData(d);break;
+ case"jackside":app.append(hero("10 / JACKSIDE","JackCoin","Покупки и погашения. Фактическая выдача требует проверки."));renderData(d);break;
+ case"health":app.append(hero("11 / СИСТЕМА","Состояние JACK","Локальные сигналы компонентов, а не гарантия внешней доступности."));renderData(d);break;
+ case"knowledge":app.append(hero("12 / ПРАВИЛА","Память клуба","Утверждённые правила и решения."),button("Найти правило",()=>fill("Джек, найди правило клуба о "),"btn"));renderData(d);break;
+ case"stream":app.append(hero("13 / LIVE","Трансляции","Будущий модуль управления эфиром."),notice(d.notice||"Пока не подключено.",true),...["Статус OBS / RTMP","Предпросмотр эфира","Переключение сцен","Запуск / остановка трансляции","Диагностика подключения DJI"].map(x=>e("div","list-btn",e("span","glyph","▶"),e("div","grow",x),e("span","tag","В планах"))));break;
+ }
+}
+document.querySelector("#composer").onsubmit=async ev=>{
+ ev.preventDefault();if(state.busy||!goal.value.trim())return;
+ const value=goal.value.trim();state.busy=true;const b=ev.currentTarget.querySelector("button");b.disabled=true;
+ try{await api("mission",{goal:value,request_id:requestId()});goal.value="";toast(DEMO?"Демо: поручение добавлено":"Поручение принято. Следи за статусом в «Решения».");await navigate("missions")}catch(err){toast(err.message)}finally{state.busy=false;b.disabled=false}
+};
+document.querySelector("#refresh").onclick=()=>navigate(state.section,{keep:true});
+document.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>navigate(b.dataset.nav));
+try{tg?.ready();tg?.expand();tg?.setHeaderColor("#111313");tg?.setBackgroundColor("#111313")}catch{}
+function demoApi(endpoint,payload){
+ const stamp=Date.now()/1000;
+ if(!state.demoMissions.length&&state.demoCounter===0){
+  state.demoCounter=2;
+  state.demoMissions=[
+   {id:"1",goal:"Создать FREE ROLL! 21 декабря",status:"wait_approval",tier:"local",updated:stamp,prompt:{text:"FREE ROLL!\n21 декабря · 19:10 МСК\n40 мест + 10 резерв\nВзнос: 0 ₽\nМесяц рейтинга: декабрь\n\nТурнир ещё не создан.",revision:1,binding:"demo",buttons:[{label:"Создать турнир",action:"ag6:run:1:1"},{label:"Отменить",action:"ag6:cancel:1:1"}]}},
+   {id:"2",goal:"Сверка складских остатков",status:"verified",updated:stamp-800,final:"Демо: консолидированные остатки готовы к проверке."}
+  ];
+ }
+ if(endpoint==="mission"){const id=String(++state.demoCounter);state.demoMissions.unshift({id,goal:payload.goal,status:"route",updated:stamp});return{id,status:"route"}}
+ if(endpoint==="decision"){const m=state.demoMissions.find(x=>x.id===payload.id);if(m){m.status=payload.action.includes(":cancel:")?"cancelled":"verified";m.final="Демонстрационное решение. Реального действия не было.";delete m.prompt}return{id:payload.id,status:m?.status}}
+ if(endpoint==="refresh-stock")return{status:"demo"};
+ const date=new Date().toISOString().slice(0,10),future=new Date(Date.now()+4*864e5).toISOString();
+ const policy={metro:{name:"METRO",minimum_rub:10000,expected_delivery_days:1},aqualand:{name:"Акваленд",minimum_rub:10000,preferred_min_rub:11000,preferred_max_rub:12000},opttrade:{name:"Опттрейд",indicative_minimum_range_rub:[12000,13000]},qumi:{name:"Qummy",minimum_total_units:80,line_multiple:10,approximate_freezer_capacity_units:180},vodovoz:{name:"Водовоз"},foodcity:{name:"Фуд Сити"}};
+ const data={home:{date,tasks:{pending:1,approved:3},waiting:state.demoMissions.filter(m=>waiting.has(m.status)),missions:state.demoMissions,sales:{complete:true,totals:{DishDiscountSumInt:"48650"}}},missions:{items:state.demoMissions},tasks:{items:[{id:1,summary:"Проверить запасы воды",status:"approved",assignee:"Администратор"},{id:2,summary:"Согласовать график на выходные",status:"pending"}]},staff:{shift:"Демо: смена с 14:00",employees:[{name:"Администратор",status:"active"},{name:"Бар",status:"active"}]},tournaments:{items:[{id:1,title:"HONOR & MORE!",status:"ACTIVE",started_at:future,rating_month:"2026-12-01"}]},stock:{stock_at:new Date().toISOString(),items:[{name:"Товар A",store_name:"Бар",unit:"шт.",estimated_quantity:"25",members:[{name:"Основная позиция",quantity:"48"},{name:"Дубль",quantity:"-23"}],reasons:[]},{name:"Товар B",store_name:"Бар",unit:"шт.",estimated_quantity:null,members:[{name:"Основная",quantity:"18"},{name:"Дубль",quantity:null}],reasons:["Неполный снимок"]}]},supply:{suppliers:policy,notice:"Демо: корзины ещё не подключены."},reports:{items:[{text:"JACK • Дневная сводка\nДемонстрационный отчёт. Реальные файлы не загружены.",sent_at:new Date().toISOString()}]},rating:{items:[{status:"verified",title:"Демонстрационная операция"}]},finance:{report:"Демо: отчёт по закрытому дню.\nВыручка: 48 650 ₽.\nЧистая прибыль не рассчитана."},jackside:{report:"Демо: агрегаты JackCoin."},health:{components:{agent:{phase:"worker",age_seconds:3}}},knowledge:{items:[{key:"Смена",value:"Демонстрационное правило"}]},stream:{status:"not_connected",notice:"OBS / RTMP ещё не подключены."}};
+ return data[payload.section]||{};
+}
+navigate("home");
