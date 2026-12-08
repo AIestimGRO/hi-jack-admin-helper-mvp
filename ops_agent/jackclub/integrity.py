@@ -53,7 +53,7 @@ def window_counts(events, start, end):
     for event in events:
         if start <= stamp(event.time) < end and classify(event.dish)[0]:
             qty = Decimal(str(event.quantity))
-            if not qty.is_finite() or qty <= 0 or qty != qty.to_integral_value():
+            if not qty.is_finite() or qty < 0 or qty != qty.to_integral_value():
                 raise ValueError("invalid gaming quantity")
             counts[norm(event.dish)] += qty
     return counts
