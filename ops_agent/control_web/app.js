@@ -82,30 +82,52 @@ function missionCard(m,compact=false){
  if(m.final){const d=e("details","",e("summary","","Результат"),e("div","body-text",m.final));if(!compact)d.open=true;el.append(d)}
  return el;
 }
+function nativeDecision(x){
+ const labels={tasks:"Поручения",rating:"Рейтинг"};
+ return e("article","card",e("div","card-header",e("h3","",x.title),e("span","tag warn",x.kind)),e("div","meta","Существующая карточка · "+(labels[x.section]||"JACK")),
+  e("div","actions",button("Подробнее",()=>navigate(x.section)),button("Решить в Telegram",openBot,"btn primary")));
+}
 function renderHome(d){
- const tasks=d.tasks||{},wait=d.waiting||[],sales=d.sales,rev=sales?.totals?.DishDiscountSumInt;
- app.append(hero("HI, JACK CLUB / OWNER","Пульт управления","Сегодня "+text(d.date)+" · МСК. Все решения в одном месте."));
+ const tasks=d.tasks||{},wait=d.waiting||[],native=d.native||[],sales=d.sales,rev=sales?.complete?sales?.totals?.DishDiscountSumInt:null;
+ const prior=d.comparison?.complete?d.comparison?.totals?.DishDiscountSumInt:null;
+ const compare=rev!=null&&prior!=null&&Number(prior)>0?((Number(rev)/Number(prior)-1)*100).toLocaleString("ru-RU",{maximumFractionDigits:1})+"% к тому же дню недели":"Закрытый день OLAP";
+ const events=d.tournaments_today,staff=d.staff?.employees, present=staff?.filter(x=>x.confirmation_state==="present")||[];
+ const count=d.waiting_count??wait.length;
+ app.append(hero("HI, JACK CLUB / OWNER","Пульт управления","Сегодня "+text(d.date)+" · МСК"));
  app.append(e("div","grid",
-  tile("Входящие решения",fmt(wait.length),"Показаны доступные карточки",true,()=>navigate("missions")),
-  tile("Поручения на согласовании",fmt(tasks.pending??0),"Локальные записи",false,()=>navigate("tasks")),
-  tile("Активные поручения",fmt(tasks.approved??0),"Локальные записи",false,()=>navigate("tasks")),
-  tile("Выручка вчера",money(rev),sales?.complete?"Закрытый день OLAP":"Нет полной выгрузки",false,()=>navigate("finance"))
+  tile("Продажи вчера",money(rev),sales?.complete?compare:"Нет полной выгрузки",false,()=>navigate("finance")),
+  tile("Турнир сегодня",events==null?"н/д":events.length?when(events[0].started_at).split(", ").pop():"Нет в календаре",events?.length?events[0].title:"Mini App игроков",false,()=>navigate("tournaments")),
+  tile("На месте",staff?String(present.length):"н/д",staff?"По подтверждениям, без плана смены":"Нет данных явки",false,()=>navigate("staff")),
+  tile("Требуют внимания",fmt(count+(d.native_count??native.length)),"Решения и рабочие вопросы",true,()=>navigate("missions"))
  ));
- app.append(heading("Требуют твоего решения",button("Все решения →",()=>navigate("missions"),"link")));
- if(wait.length)wait.slice(0,3).forEach(m=>app.append(missionCard(m,true)));else app.append(empty("Нет ожидающих карточек в доступном списке."));
+ app.append(heading("Требуют внимания",button("Все решения →",()=>navigate("missions"),"link")));
+ if(count||native.length){wait.slice(0,2).forEach(m=>app.append(missionCard(m,true)));native.slice(0,3).forEach(x=>app.append(nativeDecision(x)))}else app.append(empty("Нет ожидающих карточек в доступных источниках."));
+ if(d.stock?.issues?.length){
+  app.append(e("article","card alert",e("div","card-header",e("h3","","Склад: нужна сверка"),e("span","tag warn",String(d.stock.issues.length))),
+   ...d.stock.issues.slice(0,3).map(x=>kv(x.name,fmt(x.quantity)+" "+(x.unit||""))),
+   e("div","actions",button("Открыть склад",()=>navigate("stock")),button("План закупок",()=>navigate("supply"),"btn primary"))));
+ }else if(d.stock)app.append(e("article","card",e("h3","","Склад"),e("div","meta","Нет предупреждений о сопоставимости текущего снимка."),button("План закупок",()=>navigate("supply"))));
+ if(d.staff)app.append(e("article","card",e("h3","","Смена"),...staff.map(x=>kv(x.name,({present:"На месте",late:"В пути / опаздывает",left:"Смену закончил",not_confirmed:"Не подтверждено",not_due:"До контрольного времени"})[x.confirmation_state]||text(x.confirmation_state))),button("Команда →",()=>navigate("staff"))));
+ if(d.next_tournaments?.length)app.append(e("article","card",e("h3","","Ближайшие турниры"),...d.next_tournaments.slice(0,3).map(t=>kv(t.title,when(t.started_at)+" МСК")),button("Календарь →",()=>navigate("tournaments"))));
  app.append(heading("Быстрые действия"),e("div","quick",
-  ...[["♠","Создать турнир","Джек, создай турнир "],["♜","Рассчитать рейтинг","Джек, подготовь рейтинг последнего завершённого турнира"],["▣","Проверить склад","Джек, покажи остатки"],["☷","Дать поручение","Джек, создай задачу "]]
-   .map(([icon,label,s])=>button(e("span","",e("span","",icon),e("br"),label),()=>fill(s),"quick-action"))
+  ...[["♠","Создать турнир",tournamentForm],["♜","Рассчитать рейтинг",()=>fill("Джек, подготовь рейтинг последнего завершённого турнира")],["▣","План закупок",()=>navigate("supply")],["☷","Дать поручение",()=>fill("Джек, создай задачу ")]].map(([icon,label,fn])=>button(e("span","",e("span","",icon),e("br"),label),fn,"quick-action"))
  ));
+ if(d.recent_reports?.length)app.append(heading("Последние отчёты",button("Архив →",()=>navigate("reports"),"link")),e("article","card",...d.recent_reports.map(x=>kv(text(x.text).split("\n")[0].slice(0,90),when(x.sent_at)))));
  app.append(heading("Последняя активность",button("История →",()=>navigate("missions"),"link")));
  (d.missions||[]).filter(m=>!waiting.has(m.status)).slice(0,3).forEach(m=>app.append(missionCard(m,true)));
 }
 function renderMissions(d){
- app.append(hero("01 / ВХОДЯЩИЕ","Решения и поручения","Согласования, ответы агента и история. Действия привязаны к текущей карточке."));
- app.append(filters([["all","Все"],["waiting","Требуют решения"],["working","В работе"],["closed","Завершены"]]));
- const items=(d.items||[]).filter(m=>state.filter==="all"||state.filter==="waiting"&&waiting.has(m.status)||state.filter==="working"&&!waiting.has(m.status)&&!closed.has(m.status)||state.filter==="closed"&&closed.has(m.status));
- if(!items.length)app.append(empty("В этой категории пока нет миссий."));else items.forEach(m=>app.append(missionCard(m)));
+ const native=d.native||[];
+ app.append(hero("01 / ВХОДЯЩИЕ","Центр решений","Миссии Джека, предложения сотрудников, отчёты и рейтинг. Старые карточки открываются через исходный рабочий контур."));
+ app.append(e("div","grid",tile("Миссии требуют решения",fmt(d.waiting_count??(d.items||[]).filter(m=>waiting.has(m.status)).length),"Подтверждение здесь",true),tile("Рабочие вопросы",fmt(d.native_count??native.length),"Исходные карточки в Telegram")));
+ app.append(filters([["all","Входящие"],["waiting","Миссии"],["native","Рабочие вопросы"],["working","В работе"],["closed","Завершены"]]));
+ const items=(d.items||[]).filter(m=>(state.filter==="all"||state.filter==="waiting")&&waiting.has(m.status)||state.filter==="working"&&!waiting.has(m.status)&&!closed.has(m.status)||state.filter==="closed"&&closed.has(m.status));
+ if(state.filter!=="native"&&items.length){app.append(heading("Миссии"));items.forEach(m=>app.append(missionCard(m)))}
+ if((state.filter==="all"||state.filter==="native")&&native.length){app.append(heading("Рабочие вопросы"));native.forEach(x=>app.append(nativeDecision(x)))}
+ if(!items.length&&(!native.length||!["all","native"].includes(state.filter)))app.append(empty("Нет карточек в выбранном разделе."));
+ if(d.rating_source_available===false)app.append(notice("Источник рейтинга недоступен, проверь раздел позже.",true));
 }
+
 function renderTasks(d){
  app.append(hero("02 / ОПЕРАЦИИ","Поручения","Рабочие задачи, сроки и предложения сотрудников."));
  app.append(button("+ Новое поручение",()=>fill("Джек, создай задачу "),"btn primary"),filters([["all","Все"],["pending","Согласование"],["approved","В работе"]]));
@@ -180,20 +202,54 @@ function renderStock(d){
 }
 
 function renderSupply(d){
- app.append(hero("06 / SUPPLY","Закупки","Правила поставщиков и подготовка потребности."));
+ const forecast=d.forecast||[],baskets=d.baskets||[],coverage=d.coverage||{};
+ app.append(hero("06 / SUPPLY","Умные закупки","Снимок "+when(d.stock_at)+" МСК · расчётные остатки и история продаж."));
+ app.append(e("div","actions",button("Склад →",()=>navigate("stock")),button("Обновить расчёт",()=>navigate("supply",{keep:true}),"btn primary")));
+ app.append(e("div","grid",tile("К закупке",fmt(forecast.filter(x=>x.suggested_qty>0).length),"Предварительные позиции",true),tile("К сверке",fmt(forecast.filter(x=>x.reasons?.length).length),"Нет уверенного расчёта"),tile("История",fmt(coverage["90"]??null)+"/90","Закрытых дней"),tile("Горизонт",fmt(d.horizon_days??7)+" дн.","После поставки")));
  app.append(notice(d.notice||"Проверяй реальные цены и сроки перед заказом.",true));
- const cards=Object.entries(d.suppliers||{});
- if(!cards.length)app.append(empty("Политика поставщиков недоступна."));
- for(const [id,p] of cards){
-  const c=e("article","card",e("div","card-header",e("h3","",p.name||id),e("span","tag","Планирование")));
-  if(p.minimum_rub)c.append(kv("Минимальный заказ",money(p.minimum_rub)));
-  if(p.indicative_minimum_range_rub)c.append(kv("Ориентир",p.indicative_minimum_range_rub.map(money).join(" – ")));
-  if(p.preferred_min_rub)c.append(kv("Желательно",money(p.preferred_min_rub)+" – "+money(p.preferred_max_rub)));
-  if(p.minimum_total_units)c.append(kv("Минимальный заказ",p.minimum_total_units+" порций"),kv("Кратность позиции",p.line_multiple+" шт."),kv("Вместимость морозилок","≈ "+p.approximate_freezer_capacity_units+" шт."));
-  if(p.expected_delivery_days)c.append(kv("Доставка","Ожидается на следующий день"));
-  if(id==="metro")c.append(e("div","meta","Rioba: только запрос при очередном заказе, не отдельное уведомление."));
-  c.append(button("Оценить потребность",()=>fill("Джек, проанализируй потребность в закупке у "+(p.name||id)+". Только анализ, без оформления.")));
-  app.append(c)
+ if(d.method)app.append(e("div","meta",d.method));
+ app.append(filters([["all","Корзины"],["forecast","Прогноз"],["review","К сверке"],["policy","Правила"]]));
+ if(state.filter==="all"){
+   for(const b of baskets){
+     const p=d.suppliers?.[b.supplier]||{};
+     const c=e("article","card",e("div","card-header",e("h3","",b.name),e("span","tag "+(b.lines?.length?"warn":""),b.lines?.length?"Черновик":"Нет потребности")));
+     if(b.lines?.length){
+       c.append(kv("Предлагаемое количество",fmt(b.units)+" ед."),kv("По историческим ценам",money(b.estimated_total)));
+       if(b.minimum_rub)c.append(kv("Минимальный заказ",money(b.minimum_rub)));
+       if(p.preferred_min_rub)c.append(kv("Желательно",money(p.preferred_min_rub)+" – "+money(p.preferred_max_rub)));
+       if(p.indicative_minimum_range_rub)c.append(kv("Ориентир минимума",p.indicative_minimum_range_rub.map(money).join(" – ")));
+       if(b.supplier==="qumi")c.append(kv("Известный запас",fmt(b.known_frozen_units)+" порц."),kv("Расчётное свободное место",fmt(b.approx_free_space)+" порц."),kv("Минимум / кратность","80 / 10"));
+       const lines=e("details","",e("summary","","Состав корзины ("+b.lines.length+")"));
+       for(const x of b.lines)lines.append(e("div","stock-item",e("div","row",e("strong","grow",x.name),e("span","qty",fmt(x.suggested_qty)+" "+(x.unit||""))),e("div","meta","Остаток "+fmt(x.balance)+" · цель "+fmt(x.target)+" · цена "+money(x.historical_unit_price)+(x.price_date?" · "+x.price_date.slice(0,10):""))));
+       c.append(lines);
+       for(const reason of b.reasons||[])c.append(e("div","meta error",reason));
+       if(b.supplier==="metro")c.append(e("div","meta","Rioba: вопрос только при реальной подготовке заказа, не при просмотре прогноза."));
+     }
+     app.append(c)
+   }
+   if(!baskets.length)app.append(empty("Нет рассчитанных корзин. Проверь историю и политику."));
+ }
+ if(["forecast","review"].includes(state.filter)){
+   const list=e("div","stack");
+   const draw=()=>{list.replaceChildren();let rows=forecast.filter(x=>(state.filter!=="review"||x.reasons?.length)&&matches(x.name));
+   for(const x of rows){const c=e("article","card",e("div","card-header",e("h3","",x.name),e("span","tag "+(x.reasons?.length?"warn":x.suggested_qty>0?"warn":"good"),x.reasons?.length?"Сверить":x.suggested_qty>0?"К закупке":"Достаточно")));
+     c.append(kv("Расчётный остаток",fmt(x.balance)+" "+(x.unit||"")),kv("Запаса на",x.days_left==null?"н/д":fmt(x.days_left)+" дн."),kv("Продажи 7 / 30 / 90",["7","30","90"].map(n=>fmt(x.sales?.[n])).join(" / ")),kv("Целевой запас",fmt(x.target)),kv("Предлагаем купить",fmt(x.suggested_qty)),kv("Поставщик",d.suppliers?.[x.supplier]?.name||"Не подтверждён"));
+     if(x.tournament_rate!=null)c.append(kv("На день с турниром / без",fmt(x.tournament_rate)+" / "+fmt(x.other_day_rate)));
+     if(x.reasons?.length)c.append(e("div","meta error",x.reasons.join("; ")));list.append(c)}
+   if(!rows.length)list.append(empty("Нет позиций."))};
+   app.append(search("Поиск по товару",draw),list);draw();
+ }
+ if(state.filter==="policy"){
+  for(const [id,p] of Object.entries(d.suppliers||{})){
+   const c=e("article","card",e("h3","",p.name||id));
+   if(p.minimum_rub)c.append(kv("Минимальный заказ",money(p.minimum_rub)));
+   if(p.indicative_minimum_range_rub)c.append(kv("Ориентир",p.indicative_minimum_range_rub.map(money).join(" – ")));
+   if(p.preferred_min_rub)c.append(kv("Желательно",money(p.preferred_min_rub)+" – "+money(p.preferred_max_rub)));
+   if(p.minimum_total_units)c.append(kv("Минимум",p.minimum_total_units+" порций"),kv("Кратность",p.line_multiple+" шт."),kv("Вместимость","≈ "+p.approximate_freezer_capacity_units+" шт."));
+   if(p.expected_delivery_days)c.append(kv("Доставка","Ожидается на следующий день"));
+   if(id==="metro")c.append(e("div","meta","Rioba: только запрос при очередном реальном заказе, не отдельное уведомление."));
+   app.append(c);
+  }
  }
 }
 function renderReports(d){
