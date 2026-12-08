@@ -2,7 +2,7 @@ from datetime import datetime,timezone,timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 import sqlite3
-from ops_agent.iiko_scheduler import request_refresh,run_manual_refresh,prepare_refresh
+from ops_agent.iiko_scheduler import request_refresh,run_manual_refresh
 from ops_agent.iiko_analytics import latest
 from ops_agent.iiko import IikoError
 
