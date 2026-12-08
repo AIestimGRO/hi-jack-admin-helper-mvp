@@ -111,3 +111,57 @@ def test_stock_owner_categories_preserve_signed_rows_and_hide_inventory():
     assert {x["product_id"]:x["category"] for x in visible}=={"a":"beer","b":"drinks","d":"water","e":"review"}
     assert all(x["estimated_quantity"]==-2 and x["members"]==rows[0]["members"] and x["reasons"]==["сверить"] for x in visible)
     assert all("category" not in x for x in rows)
+
+
+def test_supply_forecast_uses_only_valid_sales_and_same_unit_prices():
+    from datetime import date,timedelta
+    from decimal import Decimal
+    from ops_agent.control_supply import plan_supply
+    today=date(2026,12,8)
+    catalog={"products":[{"productId":"p","name":"Корона","type":"GOODS","amountUnitId":"u"},{"productId":"a","name":"Корона БШ","type":"GOODS","amountUnitId":"u"}],
+             "suppliers":[{"id":"s","name":"ООО Метро"}]}
+    stock={"items":[{"product_id":"p","name":"Корона","unit_id":"u","unit":"шт","store_id":"bar","category":"beer",
+                     "members":[{"product_id":"p"},{"product_id":"a"}],"estimated_quantity":3,"ready_for_planning":True,"reasons":[]}]}
+    def sale(pid,amount,**kw):
+        return {"DishId":pid,"OpenDate.Typed":str(today-timedelta(days=1)),"DishAmountInt":amount,"Storned":"FALSE","OrderDeleted":"NOT_DELETED","DeletedWithWriteoff":"NOT_DELETED",**kw}
+    sales=[sale("p",60),sale("a",30),{**sale("p",999),"DeletedWithWriteoff":"DELETED_WITH_WRITEOFF"},{**sale("p",999),"Storned":"TRUE"}]
+    invoices=[{"processed":True,"deleted":False,"counteragent":"s","date":"2026-12-01",
+               "items":[{"product":"p","amountUnit":"u","containerId":"00000000-0000-0000-0000-000000000000","amount":30,"price":100},
+                        {"product":"p","amountUnit":"kg","amount":1,"price":1}]}]
+    policy={"suppliers":{"metro":{"name":"METRO","minimum_rub":10000,"expected_delivery_days":1}},
+            "routing_review":{"named_candidates":{"metro":["Корона"]}}}
+    result=plan_supply(stock,catalog,sales,invoices,policy,today,{7:7,30:30,90:90})
+    row=result["forecast"][0];basket=result["baskets"][0]
+    assert row["sales"]=={"7":Decimal(90),"30":Decimal(90),"90":Decimal(90)}
+    assert row["daily_rate"]==3 and row["target"]==24 and row["suggested_qty"]==21
+    assert row["historical_unit_price"]==100 and basket["estimated_total"]==2100
+    assert any("ниже минимальной" in x for x in basket["reasons"])
+    assert result["order_submission"] is False
+    result=plan_supply(stock,catalog,sales,invoices,policy,today,{7:7,30:29,90:89})
+    assert result["forecast"][0]["suggested_qty"] is None and result["baskets"][0]["units"]==0
+
+def test_supply_missing_balance_and_qumi_minimum_and_multiple():
+    from datetime import date,timedelta
+    from ops_agent.control_supply import plan_supply
+    today=date(2026,12,8)
+    catalog={"products":[{"productId":"p","name":"Плов","type":"GOODS","amountUnitId":"u"},{"productId":"missing","name":"Гуляш","type":"GOODS","amountUnitId":"u"}]}
+    stock={"items":[{"product_id":"p","name":"Плов","unit_id":"u","unit":"шт","store_id":"bar","category":"food","members":[{"product_id":"p"}],"estimated_quantity":3,"ready_for_planning":True,"reasons":[]}]}
+    sales=[{"DishId":"p","OpenDate.Typed":str(today-timedelta(days=1)),"DishAmountInt":60,"Storned":"FALSE","OrderDeleted":"NOT_DELETED","DeletedWithWriteoff":"NOT_DELETED"}]
+    policy={"suppliers":{"qumi":{"minimum_total_units":80,"line_multiple":10,"approximate_freezer_capacity_units":180}},
+            "routing_review":{"named_candidates":{"qumi":["Плов","Гуляш"]}}}
+    result=plan_supply(stock,catalog,sales,[],policy,today,{7:7,30:30,90:90})
+    b=result["baskets"][0]
+    assert b["units"]==20 and b["estimated_total"] is None
+    assert any("меньше 80" in x for x in b["reasons"])
+    assert any("сверка морозилок" in x for x in b["reasons"])
+    missing=next(x for x in result["forecast"] if x["product_id"]=="missing")
+    assert missing["balance"] is None and missing["suggested_qty"] is None
+    stock["items"][0]["reasons"]=["неполный снимок"]
+    assert plan_supply(stock,catalog,sales,[],policy,today,{7:7,30:30,90:90})["baskets"][0]["units"]==0
+
+def test_dashboard_and_decisions_keep_native_actions_read_only(env):
+    c=Control(env.s,env.st)
+    data=c.decisions()
+    assert data["waiting_count"]==0
+    assert all(x["action"]=="telegram_only" for x in data["native"])
+    assert c.db.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0]==0
