@@ -56,7 +56,7 @@ def _metadata_fields(value):
             for k, v in x.items():
                 if isinstance(v, dict):
                     if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]{0,100}", k):
-                        if any(a in v for a in ("name", "title", "groupingAllowed", "description")):
+                        if any(a in v for a in ("name", "title", "displayName", "canGroup", "groupingAllowed", "description")):
                             out[k] = v
                     visit(v)
                 elif isinstance(v, list):
@@ -85,9 +85,9 @@ def _optional_fields(client):
     for kind, choices in OPTIONAL.items():
         for key in choices:
             item = fields.get(key)
-            if item is None or item.get("groupingAllowed") is False:
+            if item is None or not (item.get("canGroup") is True or item.get("groupingAllowed") is True) or item.get("canGroup") is False or item.get("groupingAllowed") is False:
                 continue
-            label = " ".join(str(item.get(k, "")) for k in ("name", "title", "description")).casefold()
+            label = " ".join(str(item.get(k, "")) for k in ("name", "title", "displayName", "description")).casefold()
             if key in GENERIC and not any(w in label for w in ("блюд", "позиц", "dish", "item")):
                 continue
             result[kind] = key
