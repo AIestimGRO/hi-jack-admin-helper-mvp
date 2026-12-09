@@ -168,20 +168,13 @@ class Control:
             return None
 
     def decisions(self):
-        from .operational_context import is_test_source
+        from .control_tasks import list_tasks
         missions=self.mission_list()
-        tasks=[]
-        desk=self.tools.domain().staff_v14
-        for row in self.db.execute("SELECT id,summary,status,source_text FROM work_items WHERE status IN ('pending','approved') ORDER BY id DESC"):
-            if is_test_source(row["source_text"]):continue
-            native=desk.task(row["id"])
-            reason=("Предложение" if row["status"]=="pending" else
-                    "Отчет сотрудника" if native and native["reported_at"] else
-                    "Запрос переноса срока" if native and native["request_due"] else
-                    "Проблема по задаче" if native and native["issue"] else None)
-            if reason:
-                tasks.append({"id":str(row["id"]),"title":row["summary"],"kind":reason,
-                              "section":"tasks","action":"telegram_only"})
+        cards=list_tasks(self)
+        tasks=[{**c,"kind":c.get("attention") or c["kind"],"action":"task_review" if c["status"]=="pending" else "telegram_only"}
+               for c in cards if c["bucket"]=="proposals" or c.get("attention")]
+        review_count=sum(c["bucket"]=="review" for c in cards)
+        signal_count=sum(c["bucket"]=="signals" for c in cards)
         ratings=self.optional_read("rating_jobs",{})
         # Only known local blocked / table-selection statuses; no claim that
         # a historical superseded rating is currently awaiting publication.
@@ -195,12 +188,12 @@ class Control:
         count=self.db.execute("SELECT COUNT(*) FROM agent_missions WHERE actor=? AND status IN ('wait_model','wait_question','wait_approval')",(self.s.owner_user_id,)).fetchone()[0]
         return {"items":missions,"native":tasks+rating_items,"waiting_count":count,
                 "native_count":len(tasks)+len(rating_items),"rating_source_available":ratings is not None,
-                "native_actions":"Старые карточки пока подтверждаются в Telegram; не создаем повторные операции."}
+                "review_count":review_count,"signal_count":signal_count,"native_actions":"Предложения можно решить здесь; рейтинг и отчеты по активным задачам — в Telegram."}
 
     def dashboard(self,today):
-        from collections import Counter
-        from .operational_context import is_test_source
-        tasks=Counter(r["status"] for r in self.db.execute("SELECT status,source_text FROM work_items WHERE status IN ('pending','approved')") if not is_test_source(r["source_text"]))
+        from .control_tasks import list_tasks
+        cards=list_tasks(self)
+        tasks={"pending":sum(c["bucket"]=="proposals" for c in cards),"approved":sum(c["bucket"]=="active" for c in cards)}
         decisions=self.decisions()
         missions=decisions["items"]
         waiting=[m for m in missions if m["status"] in ("wait_model","wait_question","wait_approval")]
@@ -221,7 +214,7 @@ class Control:
                 "sales":sales,"comparison":week,"tournaments_today":today_events if tournaments is not None else None,
                 "next_tournaments":(tournaments or {}).get("items",[])[:5],"staff":staff,"stock":stock,
                 "native":decisions["native"],"waiting_count":decisions["waiting_count"],
-                "native_count":decisions["native_count"],"recent_reports":reports[:3],
+                "native_count":decisions["native_count"],"review_count":decisions["review_count"],"signal_count":decisions["signal_count"],"recent_reports":reports[:3],
                 "coverage":"Выручка только за закрытый день; явка по сообщениям; календарь Mini App."}
 
     def supply(self,today):
@@ -258,7 +251,11 @@ class Control:
             return self.dashboard(today)
         if section=="missions":
             return self.decisions()
-        if section in ("tasks","staff","jackside","health"):
+        if section=="tasks":
+            from .control_tasks import list_tasks
+            cards=list_tasks(self)
+            return {"items":cards,"counts":{k:sum(c["bucket"]==k for c in cards) for k in ("active","proposals","signals","review")}}
+        if section in ("staff","jackside","health"):
             return self.read_tool({"health":"health","jackside":"jackside_summary"}.get(section,section),{})
         if section=="tournaments":
             return self.read_tool("tournaments",{"start":str(today-timedelta(days=7)),"end":str(today+timedelta(days=61))})
@@ -429,6 +426,9 @@ def make_app(settings,token,origin):
                     value=c.create_mission(payload)
                 elif path=="/api/decision":
                     value=c.decide(payload)
+                elif path=="/api/task-decision":
+                    from .control_tasks import decide_task
+                    value=decide_task(c,payload)
                 elif path=="/api/answer":
                     value=c.answer(payload)
                 elif path=="/api/refresh-stock":
