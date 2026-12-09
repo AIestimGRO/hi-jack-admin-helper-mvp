@@ -165,3 +165,70 @@ def test_dashboard_and_decisions_keep_native_actions_read_only(env):
     assert data["waiting_count"]==0
     assert all(x["action"]=="telegram_only" for x in data["native"])
     assert c.db.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0]==0
+
+
+def test_group_admission_distinguishes_requests_from_discussion(env):
+    from ops_agent.ai import Finding
+    from ops_agent.task_admission import explicit_action, admit_group
+    from test_ops_agent_runtime import STAFF, EXPRESS
+    f=Finding(True,"test")
+    for s in ("да решили зафризауться, хотя он чуть дешевле для кассы, наверное",
+              "Сейчас прикинем. Можно и через тренера. @MIMalex кстати не помнишь в сити, у нас был кеш или турик?",
+              "Еще момент, пришел дилер, готовит стеки. Вспомнил я свои занятия.",
+              "Стеки 500/1000 согласовано. Вроде 100",
+              "Доставку пусть в районе 17:00"):
+        assert not explicit_action(s)
+        assert not admit_group(env.s,"operations",STAFF,s,f)
+    for s in ("Артём, сделай пересчёт остатков", "уголь заказывать надо, табака тоже",
+              "Сможешь найти кальянщика на Авито?", "надо с электриком разобраться диммер поменять",
+              "@artem8980 отчет сделал, он на диске закинь пж."):
+        assert explicit_action(s)
+        assert admit_group(env.s,"operations",STAFF,s,f)
+        assert not admit_group(env.s,"strategy",EXPRESS,s,f)
+        assert not admit_group(env.s,"dealer",STAFF,s,f)
+    assert not admit_group(env.s,"operations",STAFF,"Проверь остатки",Finding(False,""))
+
+def test_owner_can_review_original_work_without_new_mission(env):
+    from ops_agent.ai import Finding
+    from ops_agent.control_tasks import list_tasks,decide_task
+    from test_ops_agent_runtime import STAFF,EXPRESS
+    c=Control(env.s,env.st);desk=c.tools.domain().staff_v14
+    def add(update,chat,role,body):
+        n=env.st.create_item(update_id=update,chat_id=chat,message_id=update,source_type=role,text=body,finding=Finding(True,body,"operations"))
+        desk.manager.capture(n,Finding(True,body,"operations"),body)
+        desk.remember_origin(n,chat,OWNER)
+        return n
+    a=add(910,STAFF,"operations","Проверь лампы над баром")
+    b=add(911,EXPRESS,"strategy","да решили зафризауться")
+    env.st.conn.commit()
+    cards={x["id"]:x for x in list_tasks(c)}
+    assert cards[str(a)]["bucket"]=="review" and cards[str(a)]["can_start"]
+    assert cards[str(b)]["bucket"]=="review" and not cards[str(b)]["can_start"]
+    assert not c.decisions()["native"]
+    assert c.decisions()["review_count"]==2
+    with pytest.raises(Rejected):decide_task(c,{"id":str(a),"binding":"stale","action":"u:201"})
+    with pytest.raises(Rejected):decide_task(c,{"id":str(b),"binding":cards[str(b)]["binding"],"action":"u:201"})
+    result=decide_task(c,{"id":str(a),"binding":cards[str(a)]["binding"],"action":"u:201"})
+    assert result["status"]=="approved" and desk.task(a)["user_id"]==201
+    assert env.st.get_item(a)["status"]=="approved"
+    with pytest.raises(Rejected):decide_task(c,{"id":str(a),"binding":cards[str(a)]["binding"],"action":"u:201"})
+    assert decide_task(c,{"id":str(b),"binding":cards[str(b)]["binding"],"action":"dismiss"})["status"]=="rejected"
+    assert c.db.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==2
+    assert c.db.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0]==0
+
+def test_owner_task_api_requires_authenticated_owner_and_rejects_replay(env):
+    from ops_agent.ai import Finding
+    from test_ops_agent_runtime import STAFF
+    c=Control(env.s,env.st);desk=c.tools.domain().staff_v14
+    body="Проверь холодильник"
+    n=env.st.create_item(update_id=912,chat_id=STAFF,message_id=912,source_type="operations",text=body,finding=Finding(True,body,"operations"))
+    desk.manager.capture(n,Finding(True,body,"operations"),body)
+    desk.remember_origin(n,STAFF,OWNER)
+    env.st.conn.commit()
+    card=next(x for x in c.section("tasks",{})["items"] if x["id"]==str(n))
+    p={"id":str(n),"binding":card["binding"],"action":"dismiss"}
+    app=make_app(env.s,TOKEN,ORIGIN)
+    assert call(app,"/api/task-decision",p,signed(999))[0].startswith("403")
+    assert call(app,"/api/task-decision",p,signed())[0].startswith("200")
+    assert call(app,"/api/task-decision",p,signed())[0].startswith("409")
+    assert env.st.get_item(n)["status"]=="rejected"
