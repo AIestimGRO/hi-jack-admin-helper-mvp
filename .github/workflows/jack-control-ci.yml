@@ -2,7 +2,7 @@ name: JACK CONTROL acceptance
 on:
   push:
     branches: ['feature/jack-control-miniapp', 'feature/jack62-deterministic-schedule']
-    paths: ['ops_agent/control_**', 'ops_agent/control_web/**', 'tests/test_ops_control_app.py', '.github/workflows/jack-control-ci.yml']
+    paths: ['ops_agent/control_**', 'ops_agent/task_admission.py', 'ops_agent/core.py', 'ops_agent/dialogue.py', 'ops_agent/control_web/**', 'tests/test_ops_control_app.py', '.github/workflows/jack-control-ci.yml']
 permissions:
   contents: read
 jobs:
