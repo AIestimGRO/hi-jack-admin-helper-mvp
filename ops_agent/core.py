@@ -810,7 +810,7 @@ class OperationsAgent:
             if contextual and finding and finding.relation=="none":finding=None
             if private_owner:
                 self._owner_command(update_id, text, message=message)
-            elif finding and finding.actionable and finding.summary and (
+            elif finding and finding.actionable and finding.summary and self._admit_group_work(role,chat_id,staff_text,finding) and (
                 not self.settings.multichat_enabled or self.store.conn.execute(
                     "SELECT COUNT(*) FROM work_items WHERE update_id=?", (update_id,)
                 ).fetchone()[0] == 0
@@ -850,6 +850,10 @@ class OperationsAgent:
                 self.dialogue.respond(update_id=update_id, role=source_type, chat_id=chat_id,
                                       message_id=message_id, message=message, text=text,
                                       analyzer=dialogue_model)
+
+    def _admit_group_work(self,role,chat_id,text,finding):
+        from .task_admission import admit_group
+        return admit_group(self.settings,role,chat_id,text,finding)
 
     def _execute_owner_intent(self,update_id,confirmed,message):
         i,command,original_message_id=confirmed
