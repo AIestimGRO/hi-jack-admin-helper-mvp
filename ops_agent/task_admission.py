@@ -29,7 +29,7 @@ def explicit_action(text):
     for clause in clauses:
         if DISCUSSION.search(clause):continue
         if ACTION.search(clause):return True
-        if REQUEST.search(clause) and INFINITIVE.search(clause):return True
+        if INFINITIVE.match(clause.strip()) or REQUEST.search(clause) and INFINITIVE.search(clause):return True
     return False
 
 def admit_group(settings,role,chat,text,finding):
