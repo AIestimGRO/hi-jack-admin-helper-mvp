@@ -83,6 +83,7 @@ function missionCard(m,compact=false){
  return el;
 }
 function nativeDecision(x){
+ if(x.action==="task_review")return taskCard(x);
  const labels={tasks:"Поручения",rating:"Рейтинг"};
  return e("article","card",e("div","card-header",e("h3","",x.title),e("span","tag warn",x.kind)),e("div","meta","Существующая карточка · "+(labels[x.section]||"JACK")),
   e("div","actions",button("Подробнее",()=>navigate(x.section)),button("Решить в Telegram",openBot,"btn primary")));
@@ -118,28 +119,54 @@ function renderHome(d){
 }
 function renderMissions(d){
  const native=d.native||[];
- app.append(hero("01 / ВХОДЯЩИЕ","Центр решений","Миссии Джека, предложения сотрудников, отчёты и рейтинг. Старые карточки открываются через исходный рабочий контур."));
- app.append(e("div","grid",tile("Миссии требуют решения",fmt(d.waiting_count??(d.items||[]).filter(m=>waiting.has(m.status)).length),"Подтверждение здесь",true),tile("Рабочие вопросы",fmt(d.native_count??native.length),"Исходные карточки в Telegram")));
+ app.append(hero("01 / ВХОДЯЩИЕ","Центр решений","Миссии и предложения решаются здесь. Отчёты и рейтинг — через исходный рабочий контур."));
+ app.append(e("div","grid",tile("Миссии требуют решения",fmt(d.waiting_count??(d.items||[]).filter(m=>waiting.has(m.status)).length),"Подтверждение здесь",true),tile("Рабочие вопросы",fmt(d.native_count??native.length),"Предложения и контроль")));
  app.append(filters([["all","Входящие"],["waiting","Миссии"],["native","Рабочие вопросы"],["working","В работе"],["closed","Завершены"]]));
  const items=(d.items||[]).filter(m=>(state.filter==="all"||state.filter==="waiting")&&waiting.has(m.status)||state.filter==="working"&&!waiting.has(m.status)&&!closed.has(m.status)||state.filter==="closed"&&closed.has(m.status));
  if(state.filter!=="native"&&items.length){app.append(heading("Миссии"));items.forEach(m=>app.append(missionCard(m)))}
  if((state.filter==="all"||state.filter==="native")&&native.length){app.append(heading("Рабочие вопросы"));native.forEach(x=>app.append(nativeDecision(x)))}
  if(!items.length&&(!native.length||!["all","native"].includes(state.filter)))app.append(empty("Нет карточек в выбранном разделе."));
+ if(d.review_count||d.signal_count)app.append(button("Исторические записи и сигналы →",()=>navigate("tasks")));
  if(d.rating_source_available===false)app.append(notice("Источник рейтинга недоступен, проверь раздел позже.",true));
 }
 
+function taskDecision(t,action,label){
+ const source=t.source_text||t.summary;
+ confirmation(label,"#"+t.id+" · "+t.summary+"\n\n"+(action==="dismiss"?"Запись будет отклонена, история сохранится.":"Исполнитель: "+(t.options||[]).find(x=>x.value===action)?.label+"\nЗадача будет запущена в штатном контуре сотрудников.")+"\n\nИсточник: "+source,label,async()=>{
+  await api("task-decision",{id:String(t.id),binding:t.binding,action});
+  toast(action==="dismiss"?"Отклонено":"Задача запущена");await navigate(state.section,{keep:true});
+ });
+}
+function chooseTask(t){
+ const content=document.querySelector("#dialog-content");
+ const select=e("select","search");select.setAttribute("aria-label","Исполнитель");
+ select.append(e("option","","Выбери исполнителя"));select.options[0].value="";select.options[0].disabled=true;
+ for(const o of t.options||[]){const opt=e("option","",o.label);opt.value=o.value;select.append(opt)}
+ const yes=button("Запустить задачу",()=>{if(select.value)taskDecision(t,select.value,"Запустить задачу")},"btn primary");yes.disabled=true;select.onchange=()=>yes.disabled=!select.value;
+ content.replaceChildren(e("h2","","Назначить исполнителя"),e("div","body-text",t.summary),select,e("div","actions",yes,button("Назад",()=>dialog.close())));
+ if(!dialog.open)dialog.showModal();
+}
+function taskCard(t){
+ const c=e("article","card",e("div","meta","#"+t.id+" · "+({operations:"STAFF",staff:"STAFF",strategy:"EXPRESS",dealer:"DEALER",iiko:"iiko",r14:"Поручение"}[t.source_type]||"Запись")+" · "+when(t.created_at)),e("h3","",t.summary),e("div","actions",e("span","tag "+(t.bucket==="proposals"?"warn":""),t.bucket==="active"?"В работе":t.kind||"На разборе")));
+ if(t.bucket==="active"||t.can_start)c.append(kv("Исполнитель",t.assignee||"Не назначен"),kv("Срок",t.due_at_utc?when(t.due_at_utc)+" МСК":"Не задан"));
+ if(t.operational_status&&t.bucket==="active")c.append(e("div","meta",t.operational_status));
+ if(t.source_text&&t.source_text!==t.summary)c.append(e("details","",e("summary","","Исходное сообщение"),e("div","body-text",t.source_text)));
+ if(t.report)c.append(e("div","body-text",t.report));
+ if(t.status==="pending"){
+   if(t.bucket==="review"&&!t.can_start)c.append(e("div","meta","Не является подтверждённым поручением. Можно отклонить запись."));
+   c.append(e("div","actions",t.can_start?button("Запустить задачу",()=>chooseTask(t),"btn primary"):null,t.can_dismiss?button(t.bucket==="signals"?"Снять сигнал":"Отклонить",()=>taskDecision(t,"dismiss",t.bucket==="signals"?"Снять сигнал":"Отклонить"),"btn danger"):null));
+ }else c.append(button("Уточнить статус",()=>fill("Джек, проверь состояние задачи №"+t.id)));
+ return c;
+}
 function renderTasks(d){
- app.append(hero("02 / ОПЕРАЦИИ","Поручения","Рабочие задачи, сроки и предложения сотрудников."));
- app.append(button("+ Новое поручение",()=>fill("Джек, создай задачу "),"btn primary"),filters([["all","Все"],["pending","Согласование"],["approved","В работе"]]));
- let items=(d.items||[]).filter(t=>state.filter==="all"||t.status===state.filter);
- if(d.truncated)app.append(notice("Список сокращён сервером; это не полный архив."));
- if(!items.length)app.append(empty("Открытых поручений нет в доступном списке."));
- for(const t of items){
-  const c=e("article","card",e("div","card-header",e("h3","",t.summary),tag(t.status)),kv("Исполнитель",t.assignee||"Не назначен"),kv("Срок",t.due_at_utc?when(t.due_at_utc)+" МСК":"Не задан"),e("div","meta",t.operational_status||""));
-  if(t.report)c.append(e("div","body-text",t.report));
-  c.append(e("div","actions",button("Уточнить статус",()=>fill("Джек, проверь состояние задачи №"+t.id)),button(t.status==="pending"?"Рассмотреть":"Изменить",()=>fill("Джек, "+(t.status==="pending"?"покажи предложение":"измени задачу")+" №"+t.id))));
-  app.append(c)
- }
+ const counts=d.counts||{};
+ app.append(hero("02 / ОПЕРАЦИИ","Поручения","Настоящие предложения и активные задачи отдельно от сигналов и исторических записей."));
+ app.append(button("+ Новое поручение",()=>fill("Джек, создай задачу "),"btn primary"),filters([["all","Рабочие ("+ (Number(counts.active||0)+Number(counts.proposals||0))+")"],["proposals","Предложения ("+(counts.proposals||0)+")"],["active","В работе ("+(counts.active||0)+")"],["signals","iiko ("+(counts.signals||0)+")"],["review","На разборе ("+(counts.review||0)+")"]]));
+ const items=(d.items||[]).filter(t=>state.filter==="all"?["active","proposals"].includes(t.bucket):state.filter===t.bucket);
+ if(state.filter==="review")app.append(notice("Старые записи без штатной карточки предложения. Не считаются входящими задачами. Источник можно открыть, запись — отклонить.",true));
+ if(state.filter==="signals")app.append(notice("Автоматические сигналы учета, а не поручения сотруднику. Снятие сигнала не исправляет остатки в iiko."));
+ if(!items.length)app.append(empty("Нет записей в этой категории."));
+ items.forEach(t=>app.append(taskCard(t)));
 }
 function renderStaff(d){
  app.append(hero("03 / КОМАНДА","Сотрудники","Явка по подтверждениям, а не физическая проверка присутствия."));
