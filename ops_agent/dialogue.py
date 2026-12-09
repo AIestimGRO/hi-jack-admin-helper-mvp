@@ -163,6 +163,11 @@ class DialogueDesk:
             (update_id, chat_id),
         )
 
+    @staticmethod
+    def _task_intent(text):
+        from .task_admission import explicit_action
+        return explicit_action(text)
+
     def suggest(self, *, item_id: int, role: str, chat_id: int, message_id: int,
                 text: str, finding: "Finding") -> bool:
         if (not self.settings.multichat_enabled or not self.settings.sending_enabled
@@ -170,7 +175,7 @@ class DialogueDesk:
                 or not self.settings.task_suggestions_enabled
                 or chat_id not in self.settings.task_suggestion_chat_ids
                 or role != "operations" or not finding.actionable
-                or not _DIRECTIVE.search(text)):
+                or not self._task_intent(text)):
             return False
         count = self.store.conn.execute(
             "SELECT COUNT(*) FROM task_proposals WHERE "
