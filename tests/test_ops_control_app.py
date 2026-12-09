@@ -232,3 +232,26 @@ def test_owner_task_api_requires_authenticated_owner_and_rejects_replay(env):
     assert call(app,"/api/task-decision",p,signed())[0].startswith("200")
     assert call(app,"/api/task-decision",p,signed())[0].startswith("409")
     assert env.st.get_item(n)["status"]=="rejected"
+
+
+def test_actual_delivered_staff_proposal_decision_uses_original_card(env):
+    from ops_agent.ai import Finding
+    from ops_agent.control_tasks import list_tasks,decide_task
+    from test_ops_agent_runtime import STAFF,drain
+    body="Проверить поставку"
+    n=env.st.create_item(update_id=913,chat_id=STAFF,message_id=913,source_type="operations",text=body,finding=Finding(True,body,"operations"))
+    env.a.staff_v14.remember_origin(n,STAFF,OWNER)
+    env.a.manager.capture(n,Finding(True,body,"operations"),body)
+    assert env.a.dialogue.suggest(item_id=n,role="operations",chat_id=STAFF,message_id=913,text=body,finding=Finding(True,body,"operations"))
+    env.st.conn.commit()
+    drain(env)
+    c=Control(env.s,env.st)
+    card=next(x for x in list_tasks(c) if x["id"]==str(n))
+    assert card["bucket"]=="proposals" and card["can_start"]
+    assert c.decisions()["native"][0]["action"]=="task_review"
+    original=c.db.execute("SELECT outgoing_id FROM task_proposals WHERE item_id=?",(n,)).fetchone()[0]
+    assert decide_task(c,{"id":str(n),"action":"u:201","binding":card["binding"]})["status"]=="approved"
+    assert c.db.execute("SELECT base_id FROM r14_render WHERE kind='card' AND item_id=? AND chat_id=?",(n,STAFF)).fetchone()[0]==original
+    assert c.db.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
+    assert c.tools.domain().staff_v14.task(n)["user_id"]==201
+    assert not c.decisions()["native"]
