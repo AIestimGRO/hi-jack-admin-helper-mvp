@@ -205,6 +205,7 @@ def test_session_calculation_preserves_original_table_approval(archived_session,
     monkeypatch.setattr("ops_agent.jackclub.desk.roster",lambda read:[CARD])
     monkeypatch.setattr("ops_agent.jackclub.desk.rating_writer",lambda:None)
     desk=ClubDesk.__new__(ClubDesk)
+    desk.db=None  # Isolated engine test, without the live OPS source binding.
     desk.archive=Mock(return_value=archive)
     changed=copy.deepcopy(p)
     changed["session_recalc"]["raw_hash"]="0"*64

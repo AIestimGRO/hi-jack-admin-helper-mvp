@@ -369,7 +369,7 @@ class ClubDesk:
         rules=Rules(str(p["tid"]),p["title"],p["description"] or p["title"],f"jc:{i}:{p['revision']}",f"miniapp:{p['source_rule_hash']}; tables:telegram:{tables_actor}; rules:{p.get('mechanics_evidence','description')}",tables,tables_actor,m["knockout_mode"],m["bounty_multiplier"],Decimal(m["rating_multiplier"]),p.get("bank_base"),p.get("prize_places"))
         p["raw_events_hash"]=raw_hash
         events,source_issues=apply_corrections(raw_events,p.get("corrections",[]),start,end)
-        source_issues.extend(source_integrity_issues(raw_events,start,end))
+        source_issues.extend(source_integrity_issues(raw_events,start,end,ops_db=self.db))
         # Keep the canonical raw report; close time is checked independently of event time.
         current_ids={e.source_id for e in raw_events if start<=e.time<end and classify(e.dish)[0]}
         open_rows=[x for x in report["items"] if x.get("source_id") in current_ids and not x.get("close_time")]
@@ -455,7 +455,7 @@ class ClubDesk:
         report,events=source(read,p["tid"],result.start,result.end)
         raw_hash=digest([asdict(e) for e in events])
         current_ids={e.source_id for e in events if result.start<=e.time<result.end and classify(e.dish)[0]}
-        integrity_issues=source_integrity_issues(events,result.start,result.end)
+        integrity_issues=source_integrity_issues(events,result.start,result.end,ops_db=self.db)
         events,source_issues=apply_corrections(events,p.get("corrections",[]),result.start,result.end)
         source_issues.extend(integrity_issues)
         current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues)

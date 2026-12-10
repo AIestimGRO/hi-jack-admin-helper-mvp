@@ -9,7 +9,10 @@ from urllib.parse import urlencode
 import pytest
 
 from ops_agent.control_app import authenticate, Control, Rejected, make_app, request_key
-from test_ops_agent_runtime import env, drain, route, OWNER
+from test_ops_agent_runtime import env as _runtime_env, drain, route, OWNER
+
+# Reuse the shared pytest fixture explicitly.
+env = _runtime_env
 
 TOKEN="synthetic-test-token"
 ORIGIN="https://control.example.invalid"
@@ -28,11 +31,14 @@ def test_authentication_owner_age_signature_and_duplicates():
     assert authenticate(signed(stamp=now),TOKEN,OWNER,now=now)==OWNER
     for data in (signed(stamp=now-3601),signed(stamp=now+31),signed(stamp=now)+"&user=x",
                  signed(stamp=now).replace("Test","Changed"),""):
-        with pytest.raises(Rejected) as exc:authenticate(data,TOKEN,OWNER,now=now)
+        with pytest.raises(Rejected) as exc:
+            authenticate(data,TOKEN,OWNER,now=now)
         assert exc.value.status==401
-    with pytest.raises(Rejected) as exc:authenticate(signed(999,now),TOKEN,OWNER,now=now)
+    with pytest.raises(Rejected) as exc:
+        authenticate(signed(999,now),TOKEN,OWNER,now=now)
     assert exc.value.status==403
-    with pytest.raises(Rejected):authenticate(signed(True,now),TOKEN,OWNER,now=now)
+    with pytest.raises(Rejected):
+        authenticate(signed(True,now),TOKEN,OWNER,now=now)
 
 def test_create_mission_is_idempotent_and_preserves_agent_routing(env):
     c=Control(env.s,env.st)
@@ -41,7 +47,8 @@ def test_create_mission_is_idempotent_and_preserves_agent_routing(env):
     assert first["id"]==str(request_key(p["request_id"],"mission"))
     assert first["status"]=="route"
     assert c.create_mission(p)==first
-    with pytest.raises(Rejected):c.create_mission({**p,"goal":"Измени турнир"})
+    with pytest.raises(Rejected):
+        c.create_mission({**p,"goal":"Измени турнир"})
     assert env.st.conn.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0]==1
     assert int(first["id"])>2**53
 
@@ -59,16 +66,19 @@ def test_exact_delivered_button_and_stale_replay(env):
     action=next(x["action"] for x in m["prompt"]["buttons"] if ":deep:" in x["action"])
     body={"id":str(ident),"action":action,"binding":m["prompt"]["binding"],"revision":m["revision"]}
     for tampered in ({**body,"binding":"wrong"},{**body,"revision":0},{**body,"action":"ag6:run:"+str(ident)+":"+str(m["revision"])}):
-        with pytest.raises(Rejected):c.decide(tampered)
+        with pytest.raises(Rejected):
+            c.decide(tampered)
     assert c.desk.row(ident)["status"]=="wait_model"
     assert c.decide(body)["status"]=="plan"
-    with pytest.raises(Rejected):c.decide(body)
+    with pytest.raises(Rejected):
+        c.decide(body)
 
 def call(app,path,payload=None,auth=None,origin=ORIGIN,method="POST"):
     body=json.dumps(payload or {}).encode()
     env={"PATH_INFO":path,"REQUEST_METHOD":method,"HTTP_ORIGIN":origin,
          "CONTENT_TYPE":"application/json","CONTENT_LENGTH":str(len(body)),"wsgi.input":BytesIO(body)}
-    if auth is not None:env["HTTP_AUTHORIZATION"]="tma "+auth
+    if auth is not None:
+        env["HTTP_AUTHORIZATION"]="tma "+auth
     response=[]
     raw=b"".join(app(env,lambda status,headers:response.append((status,headers))))
     return response[0][0],raw,dict(response[0][1])
@@ -91,9 +101,11 @@ def test_http_denies_nonowner_before_opening_data_and_serves_assets(env):
 
 def test_unknown_section_and_disabled_write(env,monkeypatch):
     c=Control(env.s,env.st)
-    with pytest.raises(Rejected):c.section("unknown",{})
+    with pytest.raises(Rejected):
+        c.section("unknown",{})
     monkeypatch.setenv("HJOPS_OWNER_CONTROL_ENABLED","false")
-    with pytest.raises(Rejected):c.create_mission({"goal":"Проверка","request_id":"0123456789abcdef"})
+    with pytest.raises(Rejected):
+        c.create_mission({"goal":"Проверка","request_id":"0123456789abcdef"})
 
 
 def test_stock_owner_categories_preserve_signed_rows_and_hide_inventory():
@@ -131,7 +143,8 @@ def test_supply_forecast_uses_only_valid_sales_and_same_unit_prices():
     policy={"suppliers":{"metro":{"name":"METRO","minimum_rub":10000,"expected_delivery_days":1}},
             "routing_review":{"named_candidates":{"metro":["Корона"]}}}
     result=plan_supply(stock,catalog,sales,invoices,policy,today,{7:7,30:30,90:90})
-    row=result["forecast"][0];basket=result["baskets"][0]
+    row=result["forecast"][0]
+    basket=result["baskets"][0]
     assert row["sales"]=={"7":Decimal(90),"30":Decimal(90),"90":Decimal(90)}
     assert row["daily_rate"]==3 and row["target"]==24 and row["suggested_qty"]==21
     assert row["historical_unit_price"]==100 and basket["estimated_total"]==2100
@@ -192,7 +205,8 @@ def test_owner_can_review_original_work_without_new_mission(env):
     from ops_agent.ai import Finding
     from ops_agent.control_tasks import list_tasks,decide_task
     from test_ops_agent_runtime import STAFF,EXPRESS
-    c=Control(env.s,env.st);desk=c.tools.domain().staff_v14
+    c=Control(env.s,env.st)
+    desk=c.tools.domain().staff_v14
     def add(update,chat,role,body):
         n=env.st.create_item(update_id=update,chat_id=chat,message_id=update,source_type=role,text=body,finding=Finding(True,body,"operations"))
         desk.manager.capture(n,Finding(True,body,"operations"),body)
@@ -206,12 +220,15 @@ def test_owner_can_review_original_work_without_new_mission(env):
     assert cards[str(b)]["bucket"]=="review" and not cards[str(b)]["can_start"]
     assert not c.decisions()["native"]
     assert c.decisions()["review_count"]==2
-    with pytest.raises(Rejected):decide_task(c,{"id":str(a),"binding":"stale","action":"u:201"})
-    with pytest.raises(Rejected):decide_task(c,{"id":str(b),"binding":cards[str(b)]["binding"],"action":"u:201"})
+    with pytest.raises(Rejected):
+        decide_task(c,{"id":str(a),"binding":"stale","action":"u:201"})
+    with pytest.raises(Rejected):
+        decide_task(c,{"id":str(b),"binding":cards[str(b)]["binding"],"action":"u:201"})
     result=decide_task(c,{"id":str(a),"binding":cards[str(a)]["binding"],"action":"u:201"})
     assert result["status"]=="approved" and desk.task(a)["user_id"]==201
     assert env.st.get_item(a)["status"]=="approved"
-    with pytest.raises(Rejected):decide_task(c,{"id":str(a),"binding":cards[str(a)]["binding"],"action":"u:201"})
+    with pytest.raises(Rejected):
+        decide_task(c,{"id":str(a),"binding":cards[str(a)]["binding"],"action":"u:201"})
     assert decide_task(c,{"id":str(b),"binding":cards[str(b)]["binding"],"action":"dismiss"})["status"]=="rejected"
     assert c.db.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==2
     assert c.db.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0]==0
@@ -219,7 +236,8 @@ def test_owner_can_review_original_work_without_new_mission(env):
 def test_owner_task_api_requires_authenticated_owner_and_rejects_replay(env):
     from ops_agent.ai import Finding
     from test_ops_agent_runtime import STAFF
-    c=Control(env.s,env.st);desk=c.tools.domain().staff_v14
+    c=Control(env.s,env.st)
+    desk=c.tools.domain().staff_v14
     body="Проверь холодильник"
     n=env.st.create_item(update_id=912,chat_id=STAFF,message_id=912,source_type="operations",text=body,finding=Finding(True,body,"operations"))
     desk.manager.capture(n,Finding(True,body,"operations"),body)

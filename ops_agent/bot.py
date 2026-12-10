@@ -578,6 +578,9 @@ def main() -> None:
     agent = OperationsAgent(settings, store, analyzer=analyzer,
                             strategy_analyzer=strategy_analyzer,
                             dialogue_analyzer=dialogue_analyzer)
+    # Share only the configured accounting source, not iiko credentials.
+    from .jackclub.integrity import publish_source_binding
+    publish_source_binding(store.conn, agent.iiko.enabled, agent.iiko.org, agent.iiko.path)
     agent.media_v1.download = api.download_file
     agent.files.download = api.download_file
     agent.jackclub.download = api.download_file
