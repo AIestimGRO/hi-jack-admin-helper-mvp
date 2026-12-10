@@ -18,7 +18,7 @@ from app.vault_activation_policy import activate_reward,expire_activations
 class Query(BaseModel):
     model_config=ConfigDict(extra="forbid")
     principal:ident.Principal
-    action:Literal["catalog","cards","purchase","activate","operation","card"]
+    action:Literal["catalog","cards","purchase","activate","operation","cancel","card"]
     offset:int|None=Field(default=None,strict=True,ge=0,le=100000)
     operation_id:uuid.UUID|None=None
     catalog_reward_id:int|None=Field(default=None,strict=True,gt=0,le=2**53-1)
@@ -27,7 +27,7 @@ class Query(BaseModel):
 
     def validate_action(self):
         required={"catalog":{"offset"},"cards":{"offset"},"purchase":{"operation_id","catalog_reward_id","expected_price_jc"},
-            "activate":{"operation_id","card_id"},"operation":{"operation_id"},"card":{"card_id"}}[self.action]
+            "activate":{"operation_id","card_id"},"operation":{"operation_id"},"cancel":{"operation_id"},"card":{"card_id"}}[self.action]
         provided={k for k in ("offset","operation_id","catalog_reward_id","expected_price_jc","card_id") if getattr(self,k) is not None}
         if provided!=required or (self.operation_id is not None and self.operation_id.version!=4):
             raise HTTPException(400,"invalid_action")
@@ -38,6 +38,9 @@ def _schema(conn):
         id TEXT PRIMARY KEY,client_id INTEGER NOT NULL,account_id INTEGER NOT NULL,
         kind TEXT NOT NULL,target_id INTEGER NOT NULL,price_jc INTEGER,
         card_id INTEGER NOT NULL,created_at TEXT NOT NULL
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS miniapp_native_vault_cancelled(
+        id TEXT PRIMARY KEY,client_id INTEGER NOT NULL,account_id INTEGER NOT NULL,created_at TEXT NOT NULL
     )""")
 
 
@@ -119,8 +122,19 @@ def run(settings,q):
         op=conn.execute("SELECT * FROM miniapp_native_vault_operations WHERE id=?",(operation_id,)).fetchone()
         if op and (op["client_id"]!=client_id or op["account_id"]!=account_id):
             raise HTTPException(404,"operation_unavailable")
-        if q.action=="operation":
-            return _receipt(op,balance) if op else {"status":"not_recorded","operation_id":operation_id}
+        cancelled=conn.execute("SELECT * FROM miniapp_native_vault_cancelled WHERE id=?",(operation_id,)).fetchone()
+        if cancelled and (cancelled["client_id"]!=client_id or cancelled["account_id"]!=account_id):
+            raise HTTPException(404,"operation_unavailable")
+        if q.action in {"operation","cancel"}:
+            if op:
+                return _receipt(op,balance)
+            if q.action=="cancel" and not cancelled:
+                conn.execute("INSERT INTO miniapp_native_vault_cancelled(id,client_id,account_id,created_at) VALUES(?,?,?,?)",
+                    (operation_id,client_id,account_id,now.isoformat()))
+                cancelled=True
+            return {"status":"cancelled" if cancelled else "not_recorded","operation_id":operation_id}
+        if cancelled:
+            raise HTTPException(409,"operation_cancelled")
         target=q.catalog_reward_id if q.action=="purchase" else q.card_id
         price=q.expected_price_jc if q.action=="purchase" else None
         if op:

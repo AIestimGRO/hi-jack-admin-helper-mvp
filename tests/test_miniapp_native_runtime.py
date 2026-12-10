@@ -233,6 +233,12 @@ def test_native_vault_purchase_retry_and_irreversible_activation(native,monkeypa
     assert v("purchase",**args).json()==receipt
     assert v("operation",operation_id=op).json()==receipt
     assert v("purchase",**{**args,"expected_price_jc":31}).status_code==409
+    assert v("cancel",operation_id=op).json()==receipt
+    abandoned=str(uuid.uuid4())
+    assert v("operation",operation_id=abandoned).json()["status"]=="not_recorded"
+    assert v("cancel",operation_id=abandoned).json()["status"]=="cancelled"
+    assert v("purchase",**{**args,"operation_id":abandoned}).status_code==409
+    assert v("operation",operation_id=abandoned).json()["status"]=="cancelled"
     assert v("purchase",**{**args,"operation_id":str(uuid.uuid4())}).status_code==409
     card=receipt["card_id"]
     assert v("card",card_id=card).status_code==409
@@ -274,3 +280,4 @@ def test_native_revocation_tombstone_blocks_late_activation(native):
     assert client.post(url,json=q,headers=AUTH).json()==revoked.json()
     assert client.post(url,json={**q,"identity_id":str(uuid.uuid4())},headers=AUTH).status_code==404
     assert client.post("/api/miniapp-bridge/v3/activate",json=q,headers=AUTH).status_code==404
+    assert client.post("/api/miniapp-bridge/v3/activate",json={**q,"binding_id":str(uuid.uuid4())},headers=AUTH).status_code==404

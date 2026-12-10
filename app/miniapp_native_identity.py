@@ -102,7 +102,7 @@ def activate(db_path, q):
     proof._scope(q.source_instance,q.target_digest)
     with transaction(db_path) as conn:
         _schema(conn)
-        if conn.execute("SELECT 1 FROM miniapp_native_revocations WHERE binding_id=?",(str(q.binding_id),)).fetchone():
+        if conn.execute("SELECT 1 FROM miniapp_native_revocations WHERE binding_id=? OR proof_id=?",(str(q.binding_id),str(q.proof_id))).fetchone():
             raise unavailable()
         row=conn.execute("SELECT * FROM miniapp_native_bindings WHERE id=?",(str(q.binding_id),)).fetchone()
         if row:
