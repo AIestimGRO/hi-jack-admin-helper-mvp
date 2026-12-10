@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import Request as InternalRequest
 from app.db import connect, transaction
-from app import miniapp_native_identity as ident
+from app import miniapp_native_identity as ident, miniapp_native_media as media
 from app.jackside_multi_runtime import current_featured_issue_runtime,public_daily_questions_flexible
 from app.services.quiz import public_questions
 from app.jackside_anticheat import apply_visibility_skip
@@ -115,8 +115,7 @@ def _projection(conn,d):
     if expired or finished or index>=len(public):
         return {**base,"state":"finish_required"}
     question=public[index]
-    # Only current question. Do not silently strip visual information; media
-    # requires a dedicated scoped proxy before a visual quiz can be enabled.
+    # Only current question; the caller attaches validated raster media.
     return {**base,"state":"in_progress","question":question}
 
 
@@ -133,7 +132,11 @@ def _lobby(conn,principal):
               "status":issue["status"],"starts_at":issue["starts_at"],"ends_at":issue["ends_at"],
               "main_question_count":int(issue["main_question_count"]),"participation":state["state"]}
     balance=conn.execute("SELECT COALESCE(SUM(amount),0) FROM jackcoin_ledger WHERE client_id=?",(principal.client_id,)).fetchone()[0]
-    return {"server_now":now.isoformat(),"issue":item,"jc_balance":int(balance)}
+    counts=conn.execute("""SELECT COUNT(*),COALESCE(SUM(CASE WHEN correct_count=max_correct_count THEN 1 ELSE 0 END),0)
+        FROM quiz_submissions WHERE client_id=? AND main_round_completed=1 AND max_correct_count>0
+        AND is_duplicate=0 AND timed_out=0""",(principal.client_id,)).fetchone()
+    return {"server_now":now.isoformat(),"issue":item,"jc_balance":int(balance),
+        "recorded_completed_submissions":int(counts[0]),"recorded_perfect_submissions":int(counts[1])}
 
 
 def _final_projection(result):
@@ -146,16 +149,21 @@ def _final_projection(result):
     return {k:v for k,v in result.items() if k in allowed}
 
 
-def _media_gate(conn,d):
-    # Fail closed for visual questions until the same-origin scoped media proxy
-    # is implemented; never let a missing image invalidate a player's attempt.
+def _media_gate(conn,d,db_path):
+    # Verify uploaded main question media before opening a new attempt.
     import app.services.quiz as quiz
     active=conn.execute("""SELECT questions_snapshot_json FROM quiz_attempts
         WHERE client_id=? AND campaign_code=? AND campaign_version=? AND status='in_progress'
         ORDER BY id DESC LIMIT 1""",(d.principal.client_id,d.campaign,d.version)).fetchone()
     questions=json.loads(active[0]) if active else quiz.load_db_questions(conn,d.campaign)
-    if any(q.get("image_path") or q.get("visual_type") not in (None,"","none") for q in questions):
-        raise HTTPException(409,"visual_quiz_not_enabled")
+    for q in questions:
+        media.question(db_path,d.campaign,q,include=False)
+
+
+def _with_media(db_path,d,result):
+    if result.get("question"):
+        result={**result,"question":media.question(db_path,d.campaign,result["question"])}
+    return result
 
 
 async def play(app,request,q):
@@ -175,24 +183,20 @@ async def play(app,request,q):
         if q.action in {"state","start"}:
             current=_projection(conn,d)
             if q.action=="state":
-                if current.get("question",{}).get("image_path"):
-                    raise HTTPException(409,"visual_quiz_not_enabled")
-                return current
+                return _with_media(db_path,d,current)
             if current["state"]!="not_started":
                 # Resume without rotating the web attempt token or changing
                 # deadline/attempt number. Submitted results are read back.
                 if current["state"]=="in_progress":
-                    _media_gate(conn,d)
-                return current
+                    _media_gate(conn,d,db_path)
+                return _with_media(db_path,d,current)
             feature=current_featured_issue_runtime(conn,now=datetime.now(timezone.utc),read_only_modern=True)
             if not feature or feature["campaign_code"]!=d.campaign or feature["status"]!="main_live":
                 raise HTTPException(409,"release_not_live")
-            _media_gate(conn,d)
+            _media_gate(conn,d,db_path)
         if q.action in {"answer","finish","visibility_skip"}:
             ident.attempt(conn,d)
-        if q.action=="final_answer":
-            # Current final question is validated again by the real engine.
-            pass
+
     if q.action=="start":
         await _call(app,request,d,"/api/quiz/start","POST",{"campaign":d.campaign,"source":"miniapp_native"})
     elif q.action=="answer":
@@ -211,10 +215,12 @@ async def play(app,request,q):
             await _call(app,request,d,"/api/quiz/finish","POST",{})
     elif q.action=="final_status":
         result=await _call(app,request,d,"/api/quiz/final-table/status","GET",campaign=d.campaign)
-        if result.get("question",{}).get("image_path"):
-            raise HTTPException(409,"visual_quiz_not_enabled")
-        return _final_projection(result)
+        return _with_media(db_path,d,_final_projection(result))
     elif q.action=="final_answer":
+        prior=await _call(app,request,d,"/api/quiz/final-table/status","GET",campaign=d.campaign)
+        if prior.get("state")!="final_question" or prior.get("question_index")!=q.question_index:
+            raise HTTPException(409,"question_changed")
+        media.question(db_path,d.campaign,prior["question"],include=False)
         await _call(app,request,d,"/api/quiz/final-table/answer","POST",{"campaign":d.campaign,"question_index":q.question_index,"answer":q.answer})
         result=await _call(app,request,d,"/api/quiz/final-table/status","GET",campaign=d.campaign)
         if result.get("question",{}).get("image_path"):
@@ -223,7 +229,7 @@ async def play(app,request,q):
     with closing(connect(db_path)) as conn:
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
-        return _projection(conn,d)
+        return _with_media(db_path,d,_projection(conn,d))
 
 
 def install_routes(api,app):

@@ -133,3 +133,34 @@ def test_native_machine_credential_and_scope_fail_closed(native,monkeypatch):
     assert client.post("/api/quiz/start",json={"campaign":code},headers={"X-HJ-Native-Principal":json.dumps(p)}).status_code==401
     monkeypatch.setenv("HJC_MINIAPP_NATIVE_ENABLED","false")
     assert call(client,p,"lobby").status_code==404
+
+def test_native_current_visual_question_is_scoped_raster_not_url(native):
+    import base64
+    from app.miniapp_native_media import raster
+    settings,client,p,a,b,code=native
+    png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2kAAAAASUVORK5CYII=")
+    path=f"/quiz-media/{code}/"+"a"*32+".png"
+    directory=settings.db_path.parent/"quiz-media"/code
+    directory.mkdir(parents=True,exist_ok=True)
+    (directory/("a"*32+".png")).write_bytes(png)
+    with transaction(settings.db_path) as conn:
+        conn.execute("UPDATE quiz_questions SET visual_type='photo',image_path=? WHERE campaign_code=? AND code='q0'",(path,code))
+    args={"campaign":code,"version":1}
+    response=call(client,p,"start",**args)
+    assert response.status_code==200,response.text
+    question=response.json()["question"]
+    assert question["image"]=={"mime":"image/png","data":base64.b64encode(png).decode()}
+    assert "image_path" not in question and "background_image" not in question["section"]
+    assert path not in response.text
+    for invalid in ("https://example.invalid/x.png","/quiz-media/../secret.png",f"/quiz-media/other/{'a'*32}.png"):
+        with pytest.raises(Exception):raster(settings.db_path,code,invalid)
+
+
+def test_missing_image_prevents_new_attempt(native):
+    settings,client,p,a,b,code=native
+    with transaction(settings.db_path) as conn:
+        conn.execute("UPDATE quiz_questions SET visual_type='photo',image_path=? WHERE campaign_code=? AND code='q0'",
+                     (f"/quiz-media/{code}/{'b'*32}.png",code))
+    assert call(client,p,"start",campaign=code,version=1).status_code==409
+    with connect(settings.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM quiz_attempts").fetchone()[0]==0

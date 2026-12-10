@@ -2,7 +2,7 @@ name: MINI APP bridge
 on:
   push:
     branches: [feature/miniapp-2-jackside-bridge]
-    paths: ['app/miniapp_bridge.py','app/main_impl.py','app/miniapp_native_identity.py','app/miniapp_native_runtime.py','tests/test_miniapp_native_runtime.py','app/jackside_multi_runtime.py','app/services/jackside_issues.py','tests/test_miniapp_quiz_lobby.py','app/miniapp_link.py','app/miniapp_browser_link.py','app/miniapp_browser_link_routes.py','tests/test_miniapp_browser_link.py','app/main.py','tests/test_miniapp_link.py','tests/test_miniapp_bridge.py','tests/test_miniapp_growth.py','.github/workflows/miniapp-bridge.yml']
+    paths: ['app/miniapp_bridge.py','app/main_impl.py','app/miniapp_native_identity.py','app/miniapp_native_runtime.py','app/miniapp_native_media.py','tests/test_miniapp_native_runtime.py','app/jackside_multi_runtime.py','app/services/jackside_issues.py','tests/test_miniapp_quiz_lobby.py','app/miniapp_link.py','app/miniapp_browser_link.py','app/miniapp_browser_link_routes.py','tests/test_miniapp_browser_link.py','app/main.py','tests/test_miniapp_link.py','tests/test_miniapp_bridge.py','tests/test_miniapp_growth.py','.github/workflows/miniapp-bridge.yml']
 permissions:
   contents: read
 jobs:
@@ -15,5 +15,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
-      - run: python -m compileall app/miniapp_bridge.py app/miniapp_link.py app/miniapp_browser_link.py app/miniapp_browser_link_routes.py app/miniapp_native_identity.py app/miniapp_native_runtime.py app/main_impl.py app/main.py
+      - run: python -m compileall app/miniapp_bridge.py app/miniapp_link.py app/miniapp_browser_link.py app/miniapp_browser_link_routes.py app/miniapp_native_identity.py app/miniapp_native_runtime.py app/miniapp_native_media.py app/main_impl.py app/main.py
       - run: pytest -q tests/test_miniapp_bridge.py tests/test_miniapp_growth.py tests/test_miniapp_link.py tests/test_miniapp_browser_link.py tests/test_miniapp_quiz_lobby.py tests/test_jackside_multi_runtime.py tests/test_miniapp_native_runtime.py tests/test_jackside_anticheat.py tests/test_jackside_winner_superprize_e2e.py
