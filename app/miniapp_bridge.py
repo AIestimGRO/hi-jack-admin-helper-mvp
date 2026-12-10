@@ -13,6 +13,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from app import miniapp_link
 
 PREFIX = "/api/miniapp-bridge/v1"
 INSTANCE = re.compile(r"[A-Za-z0-9_-]{16,80}")
@@ -119,7 +120,18 @@ def build_bridge(db_path):
 
     @api.middleware("http")
     async def no_cache(request, call_next):
-        response = await call_next(request)
+        try:
+            if request.url.path in {PREFIX+"/link-redeem",PREFIX+"/link-check"}:
+                miniapp_link.machine_auth(request)
+            else:
+                _authorized(request)
+            if request.method=="POST":
+                size=request.headers.get("content-length","")
+                if not size.isdigit() or int(size)>4096 or request.headers.get("content-type","").split(";")[0]!="application/json":
+                    raise HTTPException(400,"invalid_request")
+            response = await call_next(request)
+        except HTTPException as exc:
+            response=JSONResponse({"detail":exc.detail},status_code=exc.status_code)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
@@ -141,6 +153,7 @@ def build_bridge(db_path):
             raise HTTPException(404,"mapping_unavailable")
         return read_growth(db_path, query)
 
+    miniapp_link.install_machine_routes(api,db_path)
     return api
 
 
