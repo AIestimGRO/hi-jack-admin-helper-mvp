@@ -2,8 +2,8 @@
 import json,re
 from collections import defaultdict
 from decimal import Decimal
-from datetime import timedelta
-from .iiko_analytics import day_rows,sales_metrics,fmt,number,latest,stock_issues
+from datetime import datetime, timedelta
+from .iiko_analytics import day_rows,sales_metrics,fmt,number,latest
 from .jackclub.integrity import accounting_positions, accounting_counts
 FIELDS={"revenue":"Выручка","gaming":"Игровые позиции","cost":"Общая себестоимость","returns":"Возвраты","invoices":"Приходные документы","writeoffs":"Списания","stock":"Остатки","finance":"Финансовые проводки","rating":"Рейтинг турнира"}
 DEFAULT=("revenue","cost","invoices","gaming","returns","rating")
@@ -81,7 +81,9 @@ def render(db,org,today,fields,audit_config=None,*,rating_text=None,compact=Fals
             docs,c=day_rows(db,org,field,yesterday,today);lines.append(FIELDS[field]+": "+(str(len(docs)) if c else "н/д"))
         elif field=="stock":
             catalog,cat_at,_=latest(db,org,"catalog");stock,stock_at,_=latest(db,org,"stock")
-            lines.append("Отрицательные учётные остатки: "+(str(len(stock_issues(catalog,stock,audit_config=audit_config))) if cat_at and stock_at else "н/д"))
+            from .supply_stock import negative_control_summary
+            from .iiko import MSK
+            lines.append(negative_control_summary(catalog,stock,org,audit_config,stock_at=stock_at,now=datetime.now(MSK)) if cat_at and stock_at else "Отрицательные суммарные остатки: н/д")
         elif field=="rating":
             if rating_text!="":
                 lines.append(rating_text or "Рейтинг: расчёт пока недоступен.")
