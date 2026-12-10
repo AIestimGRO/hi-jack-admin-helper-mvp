@@ -362,3 +362,40 @@ def test_rank_evidence_does_not_hide_earlier_legacy_completion(native,monkeypatc
     data=client.post("/api/miniapp-bridge/v3/rank-evidence",json={"principal":p},headers=AUTH).json()
     assert data["attempts"]==[]
     assert data["first_recorded_completion"]=={"submission_id":old,"recorded_at":"2020-01-01T10:00:00+00:00"}
+
+
+def test_native_summary_same_observations_and_browser_binding(native,monkeypatch):
+    settings,client,p,a,b,code=native
+    prefix="/api/miniapp-bridge/v3/"
+    assert client.post(prefix+"member-summary",json={"principal":p},headers=AUTH).status_code==404
+    monkeypatch.setenv("HJC_MINIAPP_NATIVE_SUMMARY_ENABLED","true")
+    assert client.post(prefix+"member-summary",json={"principal":p},headers={"Authorization":"Bearer "+"r"*40}).status_code==401
+    for route in ("member-summary","growth-summary"):
+        legacy=client.post("/api/miniapp-bridge/v1/"+route,json={
+            "source_instance":INSTANCE,"client_id":a[0],"telegram_id":"123456"},
+            headers={"Authorization":"Bearer "+"r"*40})
+        response=client.post(prefix+route,json={"principal":p},headers=AUTH)
+        assert legacy.status_code==response.status_code==200
+        assert {k:v for k,v in legacy.json().items() if k not in {"schema_version","telegram_id"}}=={k:v for k,v in response.json().items() if k not in {"schema_version","identity_id"}}
+    target=secrets.token_urlsafe(32)
+    c=proof.issue(settings.db_path,settings,b[2],target)
+    receipt=proof.redeem(settings.db_path,code=c,target_digest=proof.target_digest(target),source_instance=INSTANCE)
+    q={k:receipt[k] for k in ("proof_id","client_id","source_account_id","source_instance","target_digest")}
+    q.update(binding_id=str(uuid.uuid4()),identity_id=str(uuid.uuid4()))
+    assert client.post(prefix+"activate",json=q,headers=AUTH).status_code==200
+    principal={k:q[k] for k in ("binding_id","identity_id","source_instance","client_id","source_account_id")}
+    with connect(settings.db_path) as conn:
+        before={table:conn.execute("SELECT COUNT(*) FROM "+table).fetchone()[0] for table in ("clients","jackcoin_ledger","quiz_attempts","quiz_submissions")}
+    for route,field in (("member-summary","jc_balance"),("growth-summary","attributed_direct")):
+        result=client.post(prefix+route,json={"principal":principal},headers=AUTH)
+        assert result.status_code==200,result.text
+        assert result.json()[field]==0
+        assert result.json()["identity_id"]==principal["identity_id"]
+        wrong=dict(principal,client_id=a[0])
+        assert client.post(prefix+route,json={"principal":wrong},headers=AUTH).status_code==404
+    with connect(settings.db_path) as conn:
+        assert before=={table:conn.execute("SELECT COUNT(*) FROM "+table).fetchone()[0] for table in before}
+    with transaction(settings.db_path) as conn:
+        conn.execute("UPDATE member_accounts SET session_version=session_version+1 WHERE id=?",(b[1],))
+    for route in ("member-summary","growth-summary"):
+        assert client.post(prefix+route,json={"principal":principal},headers=AUTH).status_code==404

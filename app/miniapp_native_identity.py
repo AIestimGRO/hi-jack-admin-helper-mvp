@@ -21,7 +21,7 @@ ACTIVATE=PREFIX+"/activate"
 PLAY=PREFIX+"/play"
 REVOKE=PREFIX+"/revoke"
 VAULT=PREFIX+"/vault"
-NATIVE_PATHS={ACTIVATE,PLAY,REVOKE,VAULT,PREFIX+"/rank-evidence"}
+NATIVE_PATHS={ACTIVATE,PLAY,REVOKE,VAULT,PREFIX+"/rank-evidence",PREFIX+"/member-summary",PREFIX+"/growth-summary"}
 _SCOPE="hj.native.principal"
 _MARKER=object()
 

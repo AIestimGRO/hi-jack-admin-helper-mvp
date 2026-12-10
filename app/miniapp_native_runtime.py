@@ -336,6 +336,8 @@ def install_routes(api,app):
     install_vault(api,app)
     from app.miniapp_rank_evidence import install as install_rank_evidence
     install_rank_evidence(api,app)
+    from app.miniapp_native_summary import install as install_summary
+    install_summary(api,app)
 
     @api.post(ident.PLAY)
     async def native_play(request:Request,query:Play):
