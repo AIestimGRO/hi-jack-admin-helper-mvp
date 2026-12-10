@@ -15,6 +15,7 @@ def norm(value):
 DEFAULT_NAMES = {
     **{name:"simplified" for name in PERISHABLES},
     "вода фильтрованная":"excluded", "фильтрованная вода":"excluded",
+    "вода фильтрованая":"excluded", "фильтрованая вода":"excluded",
 
 }
 
