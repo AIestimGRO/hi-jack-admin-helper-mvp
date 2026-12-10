@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import Request as InternalRequest
 from app.db import connect, transaction
 from app import miniapp_native_identity as ident, miniapp_native_media as media
-from app.jackside_multi_runtime import current_featured_issue_runtime,public_daily_questions_flexible
+from app.jackside_multi_runtime import current_featured_issue_runtime,public_daily_questions_flexible,_final_prize_settlement_pending
+from app.jackside_final_outcome_only import _issue_jackcoin_breakdown,_final_answer_result,_issued_superprize
 from app.services.quiz import public_questions
 from app.jackside_anticheat import apply_visibility_skip
 
@@ -149,6 +150,50 @@ def _final_projection(result):
     return {k:v for k,v in result.items() if k in allowed}
 
 
+def _terminal_final(conn,d):
+    """Read the exact source table/version after canonical settlement."""
+    ident.member(conn,d.principal)
+    table=conn.execute("""SELECT * FROM daily_414_final_tables
+        WHERE campaign_code=? AND campaign_version=?""",(d.campaign,d.version)).fetchone()
+    if not table or table["status"]!="completed" or _final_prize_settlement_pending(table):
+        return None
+    submission=conn.execute("""SELECT * FROM quiz_submissions WHERE campaign_code=?
+        AND campaign_version=? AND client_id=? ORDER BY id DESC LIMIT 1""",
+        (d.campaign,d.version,d.principal.client_id)).fetchone()
+    if not submission:
+        return None
+    finalist=conn.execute("""SELECT * FROM daily_414_finalists WHERE final_table_id=? AND client_id=?""",
+        (table["id"],d.principal.client_id)).fetchone()
+    jc=_issue_jackcoin_breakdown(conn,table_id=table["id"],submission=submission,client_id=d.principal.client_id)
+    outcome=str(table["outcome"] or "")
+    result={"ok":True,"campaign":d.campaign,"campaign_version":d.version,
+        "server_now":datetime.now(timezone.utc).isoformat(),"starts_at":table["starts_at"],
+        "issue_jackcoin_total":jc["total"],"issue_jackcoin_breakdown":jc}
+    if outcome=="cancelled":
+        state,message="cancelled","Финальный стол не состоялся. Результат основной части сохранён."
+    elif not finalist:
+        state,message="not_qualified","В этот раз вы не вошли в финальный стол."
+    elif outcome=="no_winner":
+        state,message="no_winner","На последнем вопросе правильного ответа не было. Победителя нет."
+    elif finalist["status"]=="winner":
+        state,message="winner","Вы победили! Итог JACKCOIN за выпуск — %s JC." % jc["total"]
+        reward=_issued_superprize(conn,table=table,client_id=d.principal.client_id)
+        if reward:
+            result["reward_title"]=reward["title"]
+    else:
+        correct,_=_final_answer_result(conn,table_id=table["id"],finalist=finalist)
+        state="correct_not_first" if correct is True else "eliminated"
+        message="Ответ верный, но победитель ответил раньше." if correct is True else "Финальный стол для вас завершён."
+    return {**result,"state":state,"message":message}
+
+
+def _read_terminal(db_path,d):
+    with closing(connect(db_path)) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        return _terminal_final(conn,d)
+
+
 def _media_gate(conn,d,db_path):
     # Verify uploaded main question media before opening a new attempt.
     import app.services.quiz as quiz
@@ -179,6 +224,10 @@ async def play(app,request,q):
     with closing(connect(db_path)) as conn:
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
+        if q.action=="final_status":
+            terminal=_terminal_final(conn,d)
+            if terminal is not None:
+                return terminal
         ident.verify(conn,d)
         if q.action in {"state","start"}:
             current=_projection(conn,d)
@@ -215,7 +264,7 @@ async def play(app,request,q):
             await _call(app,request,d,"/api/quiz/finish","POST",{})
     elif q.action=="final_status":
         result=await _call(app,request,d,"/api/quiz/final-table/status","GET",campaign=d.campaign)
-        return _with_media(db_path,d,_final_projection(result))
+        return _read_terminal(db_path,d) or _with_media(db_path,d,_final_projection(result))
     elif q.action=="final_answer":
         prior=await _call(app,request,d,"/api/quiz/final-table/status","GET",campaign=d.campaign)
         if prior.get("state")!="final_question" or prior.get("question_index")!=q.question_index:
@@ -223,9 +272,7 @@ async def play(app,request,q):
         media.question(db_path,d.campaign,prior["question"],include=False)
         await _call(app,request,d,"/api/quiz/final-table/answer","POST",{"campaign":d.campaign,"question_index":q.question_index,"answer":q.answer})
         result=await _call(app,request,d,"/api/quiz/final-table/status","GET",campaign=d.campaign)
-        if result.get("question",{}).get("image_path"):
-            raise HTTPException(409,"visual_quiz_not_enabled")
-        return _final_projection(result)
+        return _read_terminal(db_path,d) or _with_media(db_path,d,_final_projection(result))
     with closing(connect(db_path)) as conn:
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")

@@ -164,3 +164,47 @@ def test_missing_image_prevents_new_attempt(native):
     assert call(client,p,"start",campaign=code,version=1).status_code==409
     with connect(settings.db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM quiz_attempts").fetchone()[0]==0
+
+
+def test_native_final_answer_and_persisted_result_share_canonical_ledger(native,monkeypatch):
+    from app import main_impl
+    settings,client,p,a,b,code=native
+    now=datetime.now(timezone.utc)
+    starts=now-timedelta(minutes=5,seconds=16)
+    with transaction(settings.db_path) as conn:
+        conn.execute("UPDATE jackside_issues SET starts_at=? WHERE campaign_code=?",(starts.isoformat(),code))
+        issue=conn.execute("SELECT * FROM jackside_issues WHERE campaign_code=?",(code,)).fetchone()
+        ensure_issue_campaign(conn,issue=issue)
+        sid=conn.execute("""INSERT INTO quiz_submissions(campaign_code,campaign_version,client_id,
+            phone_raw,phone_local,answers_json,correct_count,max_correct_count,completion_time_ms,
+            main_prize_eligible,main_round_completed,jackcoin_awarded,ip_hash)
+            VALUES(?,1,?,'+79990000001','9990000001','{}',10,10,90000,1,1,140,'test')""",(code,a[0])).lastrowid
+        conn.execute("""INSERT INTO jackcoin_ledger(client_id,amount,operation_type,source_type,source_id,idempotency_key,comment)
+            VALUES(?,140,'earn','daily_414',?,?,'synthetic main')""",(a[0],str(sid),f"daily_414:submission:{sid}"))
+    args={"campaign":code,"version":1}
+    status=call(client,p,"final_status",**args)
+    assert status.status_code==200,status.text
+    assert status.json()["state"]=="final_question",status.text
+    answered=call(client,p,"final_answer",**args,question_index=0,answer="yes")
+    assert answered.status_code==200,answered.text
+    # Advance only the test engine clock; no waits or production clock changes.
+    class Future(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return now+timedelta(seconds=40) if tz else (now+timedelta(seconds=40)).replace(tzinfo=None)
+    monkeypatch.setattr(main_impl,"datetime",Future)
+    final=call(client,p,"final_status",**args)
+    assert final.status_code==200,final.text
+    result=final.json()
+    assert result["state"]=="winner",result
+    assert result["issue_jackcoin_total"]==414,result
+    assert result["issue_jackcoin_breakdown"]["main"]==140
+    assert call(client,p,"final_status",**args).json()["issue_jackcoin_total"]==414
+    client.cookies.set(MEMBER_COOKIE_NAME,a[2])
+    web=client.get("/api/jackside/final-outcome",params={"campaign":code})
+    assert web.status_code==200,web.text
+    assert web.json()["issue_jackcoin_total"]==result["issue_jackcoin_total"]
+    with connect(settings.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM daily_414_final_tables WHERE campaign_code=?",(code,)).fetchone()[0]==1
+        assert conn.execute("SELECT COUNT(*) FROM daily_414_final_answers").fetchone()[0]==1
+        assert conn.execute("SELECT SUM(amount) FROM jackcoin_ledger WHERE client_id=?",(a[0],)).fetchone()[0]==414
