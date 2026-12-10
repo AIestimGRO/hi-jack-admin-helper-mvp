@@ -80,3 +80,35 @@ def test_confirmed_omitted_zero_is_scoped_and_explicit_balance_wins():
     s["stock"].pop()
     cfg["zero_omitted_aliases"]["a"]["store_id"]="store"
     assert calc(c,s,cfg)[0]["accounting_total"] is None
+
+
+def test_daily_negative_report_consolidates_approved_aliases_and_excludes_water_typo():
+    from ops_agent.supply_stock import negative_control_messages,negative_control
+    products=[("beer","Жигули",36),("bsh","Жигули БШ",-24),("h","Хугарден",19),("hb","Хуг БШ",-12),
+              ("c","Корона Экстра 0.335",66),("cb","корона бш",-11),("water","Вода фильтрованая",-0.12),
+              ("coal","Уголь",-60),("tea","Горный чай",-0.145),("nuts","Сухари чеснок",-0.676),("tobacco","Табак сигара",-0.39)]
+    cat={"products":[{"productId":pid,"name":name,"type":"GOODS","amountUnitId":"unit"} for pid,name,_ in products],
+         "stores":[{"id":"bar","name":"Бар"}]}
+    stock={"stock":[{"organizationId":"org","storeId":"bar","productId":pid,"quantity":q} for pid,_,q in products]}
+    cfg={"approved_pairs":{"bsh":"beer","hb":"h","cb":"c"}}
+    negatives,uncertain=negative_control(cat,stock,"org",cfg,stock_at=NOW.isoformat(),now=NOW)
+    assert {x[1] for x in negatives}=={"coal","tea","nuts","tobacco"}
+    assert not uncertain
+    msg="\n".join(negative_control_messages(cat,stock,"org",cfg,stock_at=NOW.isoformat(),now=NOW))
+    assert "Отрицательные суммарные остатки: 4" in msg
+    assert "Уголь — -60" in msg and "Горный чай — -0.145" in msg
+    assert all(x not in msg for x in ("Жигули","Хугарден","Корона","Вода"))
+
+
+def test_daily_negative_report_keeps_negative_net_and_missing_evidence_separate():
+    from ops_agent.supply_stock import negative_control
+    c,s,cfg=inputs((5,-17,1))
+    negatives,uncertain=negative_control(c,s,"org",cfg,stock_at=NOW.isoformat(),now=NOW)
+    assert len(negatives)==1 and "-11" in negatives[0][2] and not uncertain
+    s["stock"].pop(0)
+    negatives,uncertain=negative_control(c,s,"org",cfg,stock_at=NOW.isoformat(),now=NOW)
+    assert not negatives and len(uncertain)==1
+    assert "н/д" in uncertain[0][2]
+    c,s,cfg=inputs((5,-17,1))
+    negatives,uncertain=negative_control(c,s,"org",cfg,stock_at=NOW.isoformat(),now=NOW+timedelta(hours=15))
+    assert not negatives and len(uncertain)==1
