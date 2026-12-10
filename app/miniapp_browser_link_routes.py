@@ -22,11 +22,17 @@ PAGE = "/account/miniapp-browser-link"
 MACHINE_PATHS = {PREFIX+"/link-redeem", PREFIX+"/link-check"}
 
 
+def _machine_token(cfg):
+    token = os.getenv("HJC_MINIAPP_BROWSER_LINK_TOKEN", "")
+    if len(token)<32 or token in {cfg[0],os.getenv("HJC_MINIAPP_BRIDGE_TOKEN","")}:
+        raise HTTPException(404,"not_found")
+    return token
+
+
 def machine_auth(request):
     cfg = proof._config()
-    token = os.getenv("HJC_MINIAPP_BROWSER_LINK_TOKEN", "")
-    if (len(token) < 32 or token in {cfg[0], os.getenv("HJC_MINIAPP_BRIDGE_TOKEN", "")}
-            or request.url.hostname not in cfg[3]):
+    token = _machine_token(cfg)
+    if request.url.hostname not in cfg[3]:
         raise HTTPException(404, "not_found")
     if not hmac.compare_digest(request.headers.get("authorization", "").encode(), ("Bearer "+token).encode()):
         raise HTTPException(401, "unauthorized")
@@ -70,6 +76,7 @@ def install_member_page(app):
 
     def allowed(request):
         cfg = proof._config()
+        _machine_token(cfg)
         if (not settings.member_portal_enabled or not settings.secure_cookie
                 or request.url.hostname != urlsplit(cfg[2]).hostname):
             raise HTTPException(404, "not_found")

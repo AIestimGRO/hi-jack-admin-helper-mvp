@@ -8,3 +8,5 @@ The source account may have no TG ID. Existing source account rows, client rows 
 
 ## Exchange checkpoint
 Source v2 form now accepts a manually entered target token only in a POST body, requires a fresh source member session, CSRF and exact origin. Machine routes /api/miniapp-bridge/v2/link-redeem and link-check require a distinct HJC_MINIAPP_BROWSER_LINK_TOKEN, host allowlist and default-off flag. No v1 or read token is accepted. No approved link, runtime delegation, source account or JC mutations. Source form is an interim dual-proof step, not the final same-WebView quiz journey.
+
+Legacy binding review covers both clients.telegram_user_id and clients.telegram_id (admin unlink clears both), plus app_user_id. Duplicate or incompatible Telegram aliases fail closed. Old proof rows without binding_schema_version=2 are not accepted; re-proof required. V2 validation failures never reflect submitted credentials. Source page requires a valid distinct v2 machine credential configuration. No active mappings are issued yet.

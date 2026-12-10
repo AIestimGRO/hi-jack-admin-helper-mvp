@@ -20,7 +20,7 @@ def setup(tmp_path, monkeypatch):
     now = datetime.now(timezone.utc)
     with sqlite3.connect(path) as db:
         db.executescript("""
-        CREATE TABLE clients(id INTEGER PRIMARY KEY,app_user_id TEXT,telegram_user_id TEXT,
+        CREATE TABLE clients(id INTEGER PRIMARY KEY,app_user_id TEXT,telegram_user_id TEXT,telegram_id TEXT,
             first_name TEXT,nickname TEXT,username TEXT,phone_raw TEXT,phone_full TEXT,phone_local TEXT);
         CREATE TABLE member_accounts(id INTEGER PRIMARY KEY,client_id INTEGER UNIQUE,is_active INTEGER,
             email_verified_at TEXT,session_version INTEGER);
@@ -139,7 +139,7 @@ def test_v2_machine_routes_separate_token_and_bound_proof(setup,monkeypatch):
     assert client.post(url,json=data,headers={"Authorization":"Bearer "+"l"*40}).status_code==404
 
 
-def test_v2_member_page_post_only_csrf_and_no_target_in_url(setup):
+def test_v2_member_page_post_only_csrf_and_no_target_in_url(setup,monkeypatch):
     import re
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -147,6 +147,7 @@ def test_v2_member_page_post_only_csrf_and_no_target_in_url(setup):
     from app.miniapp_browser_link_routes import install_member_page,PAGE
     from app.services.member_accounts import MEMBER_COOKIE_NAME
     s=setup
+    monkeypatch.setenv("HJC_MINIAPP_BROWSER_LINK_TOKEN","v"*40)
     app=FastAPI()
     s.settings.db_path=s.path
     app.state.settings=s.settings
@@ -167,3 +168,41 @@ def test_v2_member_page_post_only_csrf_and_no_target_in_url(setup):
     assert result.headers["cache-control"]=="no-store"
     assert client.post(PAGE,data=data,headers={"Origin":"https://testserver"}).status_code==403
     assert redeem(s,code)["client_id"]==1
+
+def test_imported_telegram_alias_is_review_evidence_and_change_invalidates(setup):
+    s=setup
+    with sqlite3.connect(s.path) as db:
+        db.execute("UPDATE clients SET telegram_id='555555' WHERE id=1")
+    receipt=redeem(s,issue(s))
+    assert receipt["source_has_telegram"] is True
+    assert check(s,receipt)==receipt
+    with sqlite3.connect(s.path) as db:
+        db.execute("UPDATE clients SET telegram_id=NULL WHERE id=1")
+    with pytest.raises(HTTPException):check(s,receipt)
+
+
+def test_duplicate_alias_and_unversioned_old_proof_are_rejected(setup):
+    s=setup
+    with sqlite3.connect(s.path) as db:
+        db.execute("UPDATE clients SET telegram_id='123456' WHERE id=1")
+    with pytest.raises(HTTPException):issue(s)
+    with sqlite3.connect(s.path) as db:
+        db.execute("UPDATE clients SET telegram_id=NULL WHERE id=1")
+    code=issue(s)
+    with sqlite3.connect(s.path) as db:
+        db.execute("UPDATE miniapp_browser_link_proofs SET binding_schema_version=0")
+    with pytest.raises(HTTPException):redeem(s,code)
+
+
+def test_invalid_v2_payload_never_reflects_proof_code(setup,monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.miniapp_bridge import build_bridge
+    monkeypatch.setenv("HJC_MINIAPP_BROWSER_LINK_TOKEN","v"*40)
+    s=setup
+    code=issue(s)
+    response=TestClient(build_bridge(s.path)).post("/api/miniapp-bridge/v2/link-redeem",
+        json={"code":code,"target_digest":"invalid","source_instance":s.instance,"unexpected":code},
+        headers={"Authorization":"Bearer "+"v"*40})
+    assert response.status_code==422
+    assert response.json()=={"detail":"invalid_request"}
+    assert code not in response.text

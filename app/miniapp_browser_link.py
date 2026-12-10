@@ -43,14 +43,24 @@ def _schema(conn):
         client_id INTEGER NOT NULL, account_id INTEGER NOT NULL,
         session_id INTEGER NOT NULL, session_version INTEGER NOT NULL,
         email_verified_at TEXT NOT NULL, telegram_snapshot TEXT, app_user_snapshot TEXT,
+        legacy_telegram_snapshot TEXT, binding_schema_version INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, consumed_at INTEGER
     )""")
+    columns={row["name"] for row in conn.execute("PRAGMA table_info(miniapp_browser_link_proofs)")}
+    if "legacy_telegram_snapshot" not in columns:
+        conn.execute("ALTER TABLE miniapp_browser_link_proofs ADD COLUMN legacy_telegram_snapshot TEXT")
+    if "binding_schema_version" not in columns:
+        conn.execute("ALTER TABLE miniapp_browser_link_proofs ADD COLUMN binding_schema_version INTEGER NOT NULL DEFAULT 0")
     conn.execute("""CREATE INDEX IF NOT EXISTS ix_miniapp_browser_link_account
         ON miniapp_browser_link_proofs(account_id,created_at)""")
 
 
 def _valid_source(conn, row):
-    member = conn.execute("""SELECT a.id,c.telegram_user_id,c.app_user_id FROM member_accounts a
+    # Old proofs did not cover the separate imported Telegram field. They
+    # cannot authorize a new link even if the modern field was empty.
+    if "binding_schema_version" not in row.keys() or row["binding_schema_version"]!=2:
+        return False
+    member = conn.execute("""SELECT a.id,c.telegram_user_id,c.telegram_id,c.app_user_id FROM member_accounts a
         JOIN member_sessions s ON s.account_id=a.id JOIN clients c ON c.id=a.client_id
         WHERE a.id=? AND a.client_id=? AND a.is_active=1
         AND a.email_verified_at=? AND a.email_verified_at<>''
@@ -58,14 +68,21 @@ def _valid_source(conn, row):
         AND s.revoked_at IS NULL AND julianday(s.expires_at)>julianday('now')""",
         (row["account_id"], row["client_id"], row["email_verified_at"],
          row["session_version"], row["session_id"])).fetchone()
-    if not member or member["telegram_user_id"] != row["telegram_snapshot"] or member["app_user_id"] != row["app_user_snapshot"]:
+    if (not member or member["telegram_user_id"] != row["telegram_snapshot"]
+            or member["telegram_id"] != row["legacy_telegram_snapshot"]
+            or member["app_user_id"] != row["app_user_snapshot"]):
         return False
     # Existing bindings are conflict/review evidence only, not the proof.
     tg = row["telegram_snapshot"]
     app_id = row["app_user_snapshot"]
-    if tg and (not re.fullmatch(r"[1-9][0-9]{0,15}", str(tg)) or
-               conn.execute("SELECT COUNT(*) FROM clients WHERE telegram_user_id=?", (tg,)).fetchone()[0] != 1):
+    legacy_tg = row["legacy_telegram_snapshot"]
+    if tg and not re.fullmatch(r"[1-9][0-9]{0,15}", str(tg)):
         return False
+    if tg and legacy_tg and str(tg)!=str(legacy_tg):
+        return False
+    for value in {tg,legacy_tg} - {None,""}:
+        if conn.execute("SELECT COUNT(*) FROM clients WHERE telegram_user_id=? OR telegram_id=?", (value,value)).fetchone()[0]!=1:
+            return False
     if app_id and conn.execute("SELECT COUNT(*) FROM clients WHERE app_user_id=?", (app_id,)).fetchone()[0] != 1:
         return False
     return True
@@ -92,14 +109,15 @@ def issue(db_path, settings, member_token, target_token):
             fresh = False
         if not fresh:
             raise HTTPException(403, "recent_member_login_required")
-        client = conn.execute("SELECT telegram_user_id,app_user_id FROM clients WHERE id=?",
+        client = conn.execute("SELECT telegram_user_id,telegram_id,app_user_id FROM clients WHERE id=?",
                               (member["client_id"],)).fetchone()
         if not client:
             raise HTTPException(409, "mapping_unavailable")
         row = dict(account_id=member["id"], client_id=member["client_id"],
                    session_id=member["member_session_id"], session_version=member["session_version"],
                    email_verified_at=member["email_verified_at"], telegram_snapshot=client["telegram_user_id"],
-                   app_user_snapshot=client["app_user_id"])
+                   app_user_snapshot=client["app_user_id"],legacy_telegram_snapshot=client["telegram_id"],
+                   binding_schema_version=2)
         if not _valid_source(conn, row):
             raise HTTPException(409, "mapping_unavailable")
         _schema(conn)
@@ -113,10 +131,10 @@ def issue(db_path, settings, member_token, target_token):
         code = secrets.token_urlsafe(32)
         conn.execute("""INSERT INTO miniapp_browser_link_proofs(id,code_digest,target_digest,source_instance,
             client_id,account_id,session_id,session_version,email_verified_at,telegram_snapshot,app_user_snapshot,
-            created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            legacy_telegram_snapshot,binding_schema_version,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (str(uuid.uuid4()), _digest(code), td, cfg[1], row["client_id"], row["account_id"],
              row["session_id"], row["session_version"], row["email_verified_at"], row["telegram_snapshot"],
-             row["app_user_snapshot"], now, now+TTL))
+             row["app_user_snapshot"],row["legacy_telegram_snapshot"],row["binding_schema_version"],now,now+TTL))
         return code
 
 
@@ -124,7 +142,7 @@ def _receipt(row):
     return {"schema_version":2, "proof_id":row["id"], "source_instance":row["source_instance"],
             "client_id":row["client_id"], "source_account_id":row["account_id"],
             "target_digest":row["target_digest"], "expires_at":row["consumed_at"]+REVIEW_TTL,
-            "source_has_telegram":bool(row["telegram_snapshot"]),
+            "source_has_telegram":bool(row["telegram_snapshot"] or row["legacy_telegram_snapshot"]),
             "source_has_app_user_binding":bool(row["app_user_snapshot"])}
 
 

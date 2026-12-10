@@ -13,6 +13,8 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel, ConfigDict, Field
 from app import miniapp_link, miniapp_browser_link_routes
 
@@ -170,6 +172,13 @@ def build_bridge(db_path):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
+
+    @api.exception_handler(RequestValidationError)
+    async def validation_error(request, exc):
+        if request.url.path in miniapp_browser_link_routes.MACHINE_PATHS:
+            # FastAPI normally echoes invalid input; never reflect a proof code.
+            return JSONResponse({"detail":"invalid_request"},status_code=422)
+        return await request_validation_exception_handler(request,exc)
 
     @api.exception_handler(sqlite3.Error)
     async def source_error(request, exc):
