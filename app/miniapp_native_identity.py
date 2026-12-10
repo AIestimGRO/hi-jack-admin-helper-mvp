@@ -19,7 +19,9 @@ from app.miniapp_browser_link_routes import machine_auth as proof_auth
 PREFIX="/api/miniapp-bridge/v3"
 ACTIVATE=PREFIX+"/activate"
 PLAY=PREFIX+"/play"
-NATIVE_PATHS={ACTIVATE,PLAY}
+REVOKE=PREFIX+"/revoke"
+VAULT=PREFIX+"/vault"
+NATIVE_PATHS={ACTIVATE,PLAY,REVOKE,VAULT}
 _SCOPE="hj.native.principal"
 _MARKER=object()
 
@@ -70,6 +72,11 @@ def _schema(conn):
         session_version INTEGER NOT NULL,email_verified_at TEXT NOT NULL,
         created_at INTEGER NOT NULL, revoked_at INTEGER
     )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS miniapp_native_revocations(
+        binding_id TEXT PRIMARY KEY,identity_id TEXT NOT NULL,proof_id TEXT NOT NULL,
+        source_instance TEXT NOT NULL,client_id INTEGER NOT NULL,account_id INTEGER NOT NULL,
+        target_digest TEXT NOT NULL,revoked_at INTEGER NOT NULL
+    )""")
 
 
 def _browser_member(conn, row):
@@ -95,6 +102,8 @@ def activate(db_path, q):
     proof._scope(q.source_instance,q.target_digest)
     with transaction(db_path) as conn:
         _schema(conn)
+        if conn.execute("SELECT 1 FROM miniapp_native_revocations WHERE binding_id=?",(str(q.binding_id),)).fetchone():
+            raise unavailable()
         row=conn.execute("SELECT * FROM miniapp_native_bindings WHERE id=?",(str(q.binding_id),)).fetchone()
         if row:
             if (row["identity_id"],row["proof_id"],row["client_id"],row["account_id"],row["source_instance"],row["target_digest"],row["revoked_at"])!=(
@@ -196,3 +205,37 @@ def attempt(conn,d):
     if not row:
         raise unavailable()
     return row
+
+
+def revoke(db_path,q):
+    """Exact permanent tombstone, including when activation has not yet arrived."""
+    if os.getenv("HJC_MINIAPP_NATIVE_BROWSER_BINDING_ENABLED")!="true":
+        raise unavailable()
+    proof._scope(q.source_instance,q.target_digest)
+    payload=(str(q.identity_id),str(q.proof_id),q.source_instance,q.client_id,q.source_account_id,q.target_digest)
+    with transaction(db_path) as conn:
+        _schema(conn)
+        existing=conn.execute("SELECT * FROM miniapp_native_revocations WHERE binding_id=?",(str(q.binding_id),)).fetchone()
+        fields=("identity_id","proof_id","source_instance","client_id","account_id","target_digest")
+        if existing and tuple(existing[k] for k in fields)!=payload:
+            raise unavailable()
+        if not existing:
+            binding=conn.execute("SELECT * FROM miniapp_native_bindings WHERE id=?",(str(q.binding_id),)).fetchone()
+            if binding:
+                if tuple(binding[k] for k in fields)!=payload:
+                    raise unavailable()
+            else:
+                try:
+                    p=conn.execute("SELECT * FROM miniapp_browser_link_proofs WHERE id=?",(str(q.proof_id),)).fetchone()
+                except sqlite3.Error:
+                    raise unavailable() from None
+                if (not p or p["consumed_at"] is None or
+                    (p["source_instance"],p["client_id"],p["account_id"],p["target_digest"])!=payload[2:]):
+                    raise unavailable()
+            conn.execute("""INSERT INTO miniapp_native_revocations(binding_id,identity_id,proof_id,source_instance,
+                client_id,account_id,target_digest,revoked_at) VALUES(?,?,?,?,?,?,?,?)""",
+                (str(q.binding_id),*payload,proof._now()))
+        conn.execute("UPDATE miniapp_native_bindings SET revoked_at=COALESCE(revoked_at,?) WHERE id=?",
+            (proof._now(),str(q.binding_id)))
+    return {"schema_version":3,"binding_id":str(q.binding_id),"identity_id":str(q.identity_id),
+        "source_instance":q.source_instance,"client_id":q.client_id,"source_account_id":q.source_account_id,"revoked":True}

@@ -208,3 +208,69 @@ def test_native_final_answer_and_persisted_result_share_canonical_ledger(native,
         assert conn.execute("SELECT COUNT(*) FROM daily_414_final_tables WHERE campaign_code=?",(code,)).fetchone()[0]==1
         assert conn.execute("SELECT COUNT(*) FROM daily_414_final_answers").fetchone()[0]==1
         assert conn.execute("SELECT SUM(amount) FROM jackcoin_ledger WHERE client_id=?",(a[0],)).fetchone()[0]==414
+
+
+def test_native_vault_purchase_retry_and_irreversible_activation(native,monkeypatch):
+    settings,client,p,a,b,code=native
+    monkeypatch.setenv("HJC_MINIAPP_NATIVE_VAULT_ENABLED","true")
+    with transaction(settings.db_path) as conn:
+        conn.execute("""INSERT INTO jackcoin_ledger(client_id,amount,operation_type,source_type,source_id,idempotency_key,comment)
+            VALUES(?,100,'earn','test','1','synthetic:credit','synthetic')""",(a[0],))
+        rid=conn.execute("""INSERT INTO vault_catalog_rewards(code,title,category,price_jc,validity_days,inventory_total,is_active)
+            VALUES('synthetic-card','Synthetic reward','club',30,30,1,1)""").lastrowid
+    def v(action,**kw):
+        return client.post("/api/miniapp-bridge/v3/vault",json={"principal":p,"action":action,**kw},headers=AUTH)
+    catalog=v("catalog",offset=0)
+    assert catalog.status_code==200,catalog.text
+    assert catalog.json()["jc_balance"]==100
+    assert next(i for i in catalog.json()["items"] if i["id"]==rid)["affordable"]
+    op=str(uuid.uuid4())
+    args={"operation_id":op,"catalog_reward_id":rid,"expected_price_jc":30}
+    bought=v("purchase",**args)
+    assert bought.status_code==200,bought.text
+    receipt=bought.json()
+    assert receipt["jc_balance"]==70
+    assert v("purchase",**args).json()==receipt
+    assert v("operation",operation_id=op).json()==receipt
+    assert v("purchase",**{**args,"expected_price_jc":31}).status_code==409
+    assert v("purchase",**{**args,"operation_id":str(uuid.uuid4())}).status_code==409
+    card=receipt["card_id"]
+    assert v("card",card_id=card).status_code==409
+    activation=str(uuid.uuid4())
+    opened=v("activate",operation_id=activation,card_id=card)
+    assert opened.status_code==200,opened.text
+    qr=v("card",card_id=card)
+    assert qr.status_code==200,qr.text
+    assert len(qr.json()["activation_code"])==4
+    assert qr.json()["image"]["mime"]=="image/png"
+    assert v("activate",operation_id=activation,card_id=card).json()==opened.json()
+    assert v("card",card_id=card).json()==qr.json()
+    other={**p,"identity_id":str(uuid.uuid4()),"client_id":b[0]}
+    assert client.post("/api/miniapp-bridge/v3/vault",json={"principal":other,"action":"card","card_id":card},headers=AUTH).status_code==404
+    with transaction(settings.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM vault_member_rewards WHERE client_id=?",(a[0],)).fetchone()[0]==1
+        assert conn.execute("SELECT COUNT(*) FROM jackcoin_ledger WHERE client_id=? AND source_type='vault_reward'",(a[0],)).fetchone()[0]==1
+        conn.execute("UPDATE vault_member_rewards SET activation_expires_at=? WHERE id=?",
+            ((datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat(),card))
+    cards=v("cards",offset=0)
+    assert cards.status_code==200,cards.text
+    item=next(i for i in cards.json()["items"] if i["id"]==card)
+    assert item["status"]=="redeemed" and not item["can_activate"]
+    assert v("card",card_id=card).status_code==409
+    assert v("activate",operation_id=str(uuid.uuid4()),card_id=card).status_code==409
+
+
+def test_native_revocation_tombstone_blocks_late_activation(native):
+    settings,client,p,a,b,code=native
+    target=secrets.token_urlsafe(32)
+    c=proof.issue(settings.db_path,settings,b[2],target)
+    receipt=proof.redeem(settings.db_path,code=c,target_digest=proof.target_digest(target),source_instance=INSTANCE)
+    q={k:receipt[k] for k in ("proof_id","client_id","source_account_id","source_instance","target_digest")}
+    q.update(binding_id=str(uuid.uuid4()),identity_id=str(uuid.uuid4()))
+    url="/api/miniapp-bridge/v3/revoke"
+    revoked=client.post(url,json=q,headers=AUTH)
+    assert revoked.status_code==200,revoked.text
+    assert revoked.json()["revoked"] is True
+    assert client.post(url,json=q,headers=AUTH).json()==revoked.json()
+    assert client.post(url,json={**q,"identity_id":str(uuid.uuid4())},headers=AUTH).status_code==404
+    assert client.post("/api/miniapp-bridge/v3/activate",json=q,headers=AUTH).status_code==404

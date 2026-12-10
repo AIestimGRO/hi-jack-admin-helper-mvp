@@ -286,6 +286,15 @@ def install_routes(api,app):
             raise ident.unavailable()
         return ident.activate(app.state.settings.db_path,query)
 
+    @api.post(ident.REVOKE)
+    def revocation(request:Request,query:ident.Activation):
+        if ident.machine_auth(request)!=query.source_instance:
+            raise ident.unavailable()
+        return ident.revoke(app.state.settings.db_path,query)
+
+    from app.miniapp_native_vault import install as install_vault
+    install_vault(api,app)
+
     @api.post(ident.PLAY)
     async def native_play(request:Request,query:Play):
         if ident.machine_auth(request)!=query.principal.source_instance:
