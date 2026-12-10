@@ -98,3 +98,17 @@ def test_native_member_page_requires_session_origin_and_csrf(tmp_path,monkeypatc
     assert result.headers["cache-control"]=="no-store"
     assert re.search(r"<code>[A-Za-z0-9_-]{43}</code>",result.text)
     assert client.post(PAGE,data={"csrf_token":csrf},headers={"Origin":"https://testserver"}).status_code==403
+
+def test_missing_legacy_proof_table_is_unavailable(tmp_path,monkeypatch):
+    import uuid
+    path=tmp_path/"empty.sqlite"
+    with sqlite3.connect(path):
+        pass
+    for k,v in {"HJC_MINIAPP_LINK_ENABLED":"true","HJC_MINIAPP_LINK_TOKEN":"l"*40,
+        "HJC_MINIAPP_BRIDGE_TOKEN":"r"*40,"HJC_MINIAPP_BRIDGE_INSTANCE":"synthetic-source-v1",
+        "HJC_MINIAPP_BRIDGE_HOSTS":"testserver","HJC_MINIAPP_LINK_MEMBER_ORIGIN":"https://testserver"}.items():
+        monkeypatch.setenv(k,v)
+    client=TestClient(build_bridge(path))
+    res=client.post("/api/miniapp-bridge/v1/link-check",headers={"Authorization":"Bearer "+"l"*40},
+        json={"proof_id":str(uuid.uuid4()),"client_id":1,"telegram_id":"123456","source_instance":"synthetic-source-v1"})
+    assert res.status_code==404

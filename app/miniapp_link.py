@@ -10,6 +10,7 @@ import html
 import os
 import re
 import secrets
+import sqlite3
 import uuid
 from datetime import datetime,timezone
 from contextlib import closing

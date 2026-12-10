@@ -1,0 +1,7 @@
+# Browser-only link proof, source-side checkpoint
+
+Internal source v2 services under additional default-off HJC_MINIAPP_BROWSER_LINK_ENABLED. No route, form, consumer, login grant or approved mapping yet. Existing v1 TG path unchanged except missing sqlite3 import for missing-proof handling.
+
+A future consumer creates an opaque random target challenge bound to a fresh authenticated club browser session. The source issues a single-use code only after fresh existing member login and explicit target proof. Store only digests, exact member account/client/session/version, existing source binding snapshots and expiry. Exchange must be authenticated machine-to-machine, target digest derived server-side from consumer session, no raw challenge in logs. Source check is read-only and revalidates the original source session, verified status and binding snapshots. Existing TG/app_user_id bindings are conflict-review evidence only, never automatic mapping.
+
+The source account may have no TG ID. Existing source account rows, client rows and ledger are not mutated. No new account, no merge, no new wallet. Before exposure, implement secure CSRF/origin-bound source form, bounded authenticated v2 machine endpoints, consumer fresh-session target issuance/redeem/review, cross-version uniqueness with legacy links, source revocation and collision review. The later native runtime delegation must use approved mapping and recheck source account state; no copied timers or ledger. No live source changes.
