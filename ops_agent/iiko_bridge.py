@@ -11,7 +11,7 @@ from pathlib import Path
 from .ai import Finding
 from . import report_profiles, iiko_deletion_audit
 from .iiko import MSK
-from .iiko_analytics import latest, open_readonly, report, stock_issues, load_audit_config
+from .iiko_analytics import latest, open_readonly, report, load_audit_config
 
 log = logging.getLogger(__name__)
 COMMANDS = {"/iiko": "daily", "/iiko_stock": "stock", "/iiko_prices": "prices",
@@ -129,15 +129,8 @@ class IikoDesk:
                     text = self.daily_report(db,local.date(),config)
                     with self.store.conn:
                         self.store.queue(key, self.target, text)
-                        issues=stock_issues(catalog,stock,audit_config=config) if cat_at and stock_at else None
-                        if issues is None:
-                            chunks=["Отрицательные учётные остатки: данные недоступны."]
-                        else:
-                            header=f"JACK • склад • {local:%d.%m.%Y}\nОтрицательные учётные остатки: {len(issues)}\nСнимок: {datetime.fromisoformat(stock_at).astimezone(MSK):%d.%m %H:%M} МСК"
-                            chunks=[header]
-                            for _,_,detail in sorted(issues,key=lambda x:x[2]):
-                                if len(chunks[-1])+len(detail)>3400: chunks.append("Продолжение списка:")
-                                chunks[-1]+="\n"+detail
+                        from .supply_stock import negative_control_messages
+                        chunks=negative_control_messages(catalog,stock,self.org,config,stock_at=stock_at,now=now) if cat_at and stock_at else ["Отрицательные суммарные остатки: данные недоступны."]
                         for idx,chunk in enumerate(chunks):
                             self.store.queue(f"iiko-negative-private:{local.date().isoformat()}:{idx}",self.settings.owner_user_id,chunk)
                 if (not self.settings.management_enabled or not cat_at or not stock_at
