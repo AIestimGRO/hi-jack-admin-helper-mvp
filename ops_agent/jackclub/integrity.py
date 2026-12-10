@@ -8,6 +8,7 @@ import sqlite3
 from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 from .engine import Issue, classify, norm, stamp
 
 _DELETED = {"DELETED_WITHOUT_WRITEOFF", "DELETED_WITH_WRITEOFF", "DELETED"}
@@ -81,17 +82,68 @@ def enabled():
     return os.getenv("HJOPS_IIKO_ENABLED", "").lower() == "true" or os.getenv("HJOPS_JACKCLUB_RATING_WRITE_ENABLED") == "true"
 
 
-def source_integrity_issues(events, start, end):
-    """Production gate; independent local OLAP snapshot, no network or writes."""
-    if not enabled():
-        return []
+DEFAULT_DATABASE = "/var/lib/hi-jack-ops-iiko-test/inventory.sqlite"
+
+
+def publish_source_binding(conn, iiko_enabled, org, path):
+    """The authenticated main poller publishes its explicit read-only source
+    binding to the shared private OPS database. No API credentials are copied.
+    A disabled integration overwrites the previous binding, rather than leaving
+    a stale organization behind. Workers never infer an organization from sales.
+    """
+    if iiko_enabled and (not org or not Path(path).is_absolute()):
+        raise ValueError("Invalid iiko source binding")
+    with conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS jc_iiko_source_binding (
+            id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL,
+            organization_id TEXT NOT NULL, database_path TEXT NOT NULL)""")
+        conn.execute("""INSERT INTO jc_iiko_source_binding VALUES (1,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,
+            organization_id=excluded.organization_id,database_path=excluded.database_path""",
+                     (int(bool(iiko_enabled)), org if iiko_enabled else "",
+                      str(Path(path)) if iiko_enabled else ""))
+
+
+def _source_binding(conn):
+    if conn is None:
+        return None
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jc_iiko_source_binding'").fetchone():
+        return None
+    return conn.execute("SELECT enabled,organization_id,database_path FROM jc_iiko_source_binding WHERE id=1").fetchone()
+
+
+def source_integrity_issues(events, start, end, *, ops_db=None):
+    """Production gate; independent local OLAP snapshot, no network or writes.
+    Rating workers inherit the authenticated poller's explicit source binding
+    via the same OPS database when their own environment omits iiko settings.
+    Conflicting settings are errors, never a reason to guess or skip a check.
+    """
     from ..iiko_analytics import open_readonly, day_rows
     day = stamp(start).date()
     org = os.getenv("HJOPS_IIKO_ORGANIZATION", "")
-    if not org or stamp(end).date() not in (day, day + timedelta(days=1)):
-        return [Issue("integrity_unavailable", "OLAP", "Нет сопоставимого бухгалтерского дня или организации.")]
+    explicit_path = os.getenv("HJOPS_IIKO_DATABASE", "")
     try:
-        with open_readonly(os.getenv("HJOPS_IIKO_DATABASE", "/var/lib/hi-jack-ops-iiko-test/inventory.sqlite")) as db:
+        binding = _source_binding(ops_db)
+        if binding is not None and binding[0]:
+            bound_org, bound_path = binding[1], binding[2]
+            if ((org and org != bound_org)
+                    or (explicit_path and Path(explicit_path).resolve() != Path(bound_path).resolve())):
+                return [Issue("integrity_configuration_mismatch", "OLAP", "Конфигурации iiko основного агента и процесса рейтинга различаются. Нужна проверка настроек.")]
+            org = bound_org
+            path = bound_path
+        elif binding is not None and not binding[0]:
+            if not enabled():
+                return []
+            return [Issue("integrity_unavailable", "OLAP", "Основной агент сообщил, что интеграция iiko отключена.")]
+        elif not enabled():
+            return []
+        else:
+            path = explicit_path or DEFAULT_DATABASE
+        if not org or not path or not Path(path).is_absolute():
+            return [Issue("integrity_unavailable", "OLAP", "Не передана конфигурация организации или локальной базы iiko процессу рейтинга.")]
+        if stamp(end).date() not in (day, day + timedelta(days=1)):
+            return [Issue("integrity_unavailable", "OLAP", "Расчётное окно не соответствует одному бухгалтерскому дню iiko.")]
+        with open_readonly(path) as db:
             rows, covered = day_rows(db, org, "sales", day, day + timedelta(days=1))
         return compare_accounting(rows, covered, events, start, end)
     except (OSError, ValueError, KeyError, ArithmeticError, sqlite3.Error):
