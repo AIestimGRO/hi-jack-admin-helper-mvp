@@ -167,9 +167,8 @@ class Control:
             LOG.warning("Optional dashboard source %s: %s",name,type(exc).__name__)
             return None
 
-    def decisions(self):
+    def native_questions(self):
         from .control_tasks import list_tasks
-        missions=self.mission_list()
         cards=list_tasks(self)
         tasks=[{**c,"kind":c.get("attention") or c["kind"],"action":"task_review" if c["status"]=="pending" else "telegram_only"}
                for c in cards if c["bucket"]=="proposals" or c.get("attention")]
@@ -183,12 +182,19 @@ class Control:
             if r.get("tid") is not None: recent.setdefault(str(r["tid"]),r)
         rating_items=[{"id":str(r["job_id"]),"title":r.get("title") or "Турнир #"+str(r["tid"]),
                        "kind":"Рейтинг: требуется проверка" if r["state"]=="blocked" else "Рейтинг: число столов",
-                       "section":"rating","action":"telegram_only"}
+                       "section":"rating","action":"telegram_only","question_binding":r["fingerprint"]}
                       for r in recent.values() if r.get("state") in ("blocked","tables")]
+        return tasks+rating_items, {"rating_source_available":ratings is not None, "review_count":review_count, "signal_count":signal_count}
+
+    def decisions(self):
+        from .control_questions import split_questions
+        missions=self.mission_list()
+        cards,meta=self.native_questions()
+        active,archived=split_questions(self,cards)
         count=self.db.execute("SELECT COUNT(*) FROM agent_missions WHERE actor=? AND status IN ('wait_model','wait_question','wait_approval')",(self.s.owner_user_id,)).fetchone()[0]
-        return {"items":missions,"native":tasks+rating_items,"waiting_count":count,
-                "native_count":len(tasks)+len(rating_items),"rating_source_available":ratings is not None,
-                "review_count":review_count,"signal_count":signal_count,"native_actions":"Предложения можно решить здесь; рейтинг и отчеты по активным задачам — в Telegram."}
+        return {"items":missions,"native":active,"resolved_questions":archived,"waiting_count":count,
+                "native_count":len(active),"resolved_count":len(archived),**meta,
+                "native_actions":"Вопрос можно закрыть здесь без изменения рейтинга или поручения."}
 
     def dashboard(self,today):
         from .control_tasks import list_tasks
@@ -429,6 +435,9 @@ def make_app(settings,token,origin):
                 elif path=="/api/task-decision":
                     from .control_tasks import decide_task
                     value=decide_task(c,payload)
+                elif path=="/api/question-decision":
+                    from .control_questions import decide_question
+                    value=decide_question(c,payload)
                 elif path=="/api/answer":
                     value=c.answer(payload)
                 elif path=="/api/refresh-stock":
