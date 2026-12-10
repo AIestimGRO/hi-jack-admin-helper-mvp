@@ -318,3 +318,35 @@ def test_native_history_version_scoped_and_read_only(native):
     with connect(settings.db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM quiz_submissions").fetchone()[0]==5
         assert conn.execute("SELECT COUNT(*) FROM jackcoin_ledger").fetchone()[0]==0
+
+
+def test_rank_evidence_uses_only_exact_modern_member_submissions(native,monkeypatch):
+    settings,client,p,a,b,code=native
+    url="/api/miniapp-bridge/v3/rank-evidence"
+    body={"principal":p}
+    assert client.post(url,json=body,headers=AUTH).status_code==404
+    monkeypatch.setenv("HJC_MINIAPP_RANK_EVIDENCE_ENABLED","true")
+    assert client.post(url,json=body).status_code==401
+    args={"campaign":code,"version":1}
+    started=call(client,p,"start",**args).json()
+    aid=started["attempt_id"]
+    for i in range(10):
+        assert call(client,p,"answer",**args,attempt_id=aid,question_id=f"q{i}",answer="yes").status_code==200
+    assert call(client,p,"finish",**args,attempt_id=aid).status_code==200
+    with transaction(settings.db_path) as conn:
+        conn.execute("INSERT INTO referral_qualification_progress(referrer_client_id,invited_client_id) VALUES(?,?)",(a[0],b[0]))
+        conn.execute("""INSERT INTO quiz_submissions(campaign_code,client_id,phone_raw,phone_local,answers_json,
+            correct_count,max_correct_count,ip_hash) VALUES(?,?,'synthetic','synthetic','{}',10,10,'test')""",(code,a[0]))
+    res=client.post(url,json=body,headers=AUTH)
+    assert res.status_code==200,res.text
+    data=res.json()
+    assert data["coverage"]=="modern_member_attempts_partial" and data["unmatched_submissions"]==1
+    assert len(data["attempts"])==1 and data["attempts"][0]["attempt_id"]==aid
+    assert data["attempts"][0]["perfect"] is True and data["attempts"][0]["first_recorded_attempt"] is True
+    assert data["referrals"][0]["inviter_id"]==a[0] and data["referrals"][0]["invitee_id"]==b[0]
+    assert "answers_json" not in res.text and "phone_raw" not in res.text and "token_hash" not in res.text
+    with transaction(settings.db_path) as conn:
+        conn.execute("UPDATE quiz_submissions SET correct_count=9 WHERE attempt_id=?",(aid,))
+    res=client.post(url,json=body,headers=AUTH)
+    assert res.status_code==200 and res.json()["attempts"]==[] and res.json()["excluded_attempts"]==1
+    assert client.post(url,json={"principal":{**p,"client_id":b[0]}},headers=AUTH).status_code==404
