@@ -12,6 +12,7 @@ import re
 import secrets
 import uuid
 from datetime import datetime,timezone
+from contextlib import closing
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException,Request,Form
@@ -160,7 +161,7 @@ def redeem(db_path,query):
 
 def check(db_path,query):
     now=_now()
-    with connect(db_path) as conn:
+    with closing(connect(db_path)) as conn:
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
         try:row=conn.execute("SELECT * FROM miniapp_link_proofs WHERE id=?",(str(query.proof_id),)).fetchone()
@@ -202,9 +203,9 @@ def install_member_link(app):
     def link_page(request:Request):
         if not allowed(request):raise HTTPException(404,"not_found")
         token=request.cookies.get(MEMBER_COOKIE_NAME,"")
-        with connect(settings.db_path) as conn:
+        with closing(connect(settings.db_path)) as conn:
             member=authenticated_member(conn,secret_key=settings.secret_key,token=token,touch=False)
-        if not member:return _page("<p>Войди в существующий аккаунт JACKSIDE.</p><a href='/account/login'>Войти</a>",403)
+        if not member:return _page("<p>Войди в существующий аккаунт JACKSIDE.</p><a href='/account/login?next=%2Faccount%2Fminiapp-link'>Войти</a>",403)
         csrf=secrets.token_urlsafe(32)
         request.session["miniapp_link_csrf"]=csrf
         return _page("<p>Подтверди связь с существующим профилем клуба. Код действует 5 минут, не передавай его другим людям.</p>"

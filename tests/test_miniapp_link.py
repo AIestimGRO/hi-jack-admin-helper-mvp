@@ -55,3 +55,46 @@ def test_explicit_member_proof_and_receipt(tmp_path,monkeypatch):
         assert db.execute("SELECT * FROM clients").fetchall()==before
         db.execute("UPDATE member_sessions SET revoked_at=CURRENT_TIMESTAMP")
     assert client.post("/api/miniapp-bridge/v1/link-check",json=check,headers=auth).status_code==404
+
+
+def test_native_member_page_requires_session_origin_and_csrf(tmp_path,monkeypatch):
+    import re
+    from fastapi import FastAPI
+    from starlette.middleware.sessions import SessionMiddleware
+    from app.miniapp_link import install_member_link,PAGE
+    from app.services.member_accounts import MEMBER_COOKIE_NAME
+    path=tmp_path/"native.sqlite"
+    for k,v in {"HJC_MINIAPP_LINK_ENABLED":"true","HJC_MINIAPP_LINK_TOKEN":"l"*40,
+        "HJC_MINIAPP_BRIDGE_TOKEN":"r"*40,"HJC_MINIAPP_BRIDGE_INSTANCE":"synthetic-source-v1",
+        "HJC_MINIAPP_BRIDGE_HOSTS":"testserver","HJC_MINIAPP_LINK_MEMBER_ORIGIN":"https://testserver"}.items():
+        monkeypatch.setenv(k,v)
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+        CREATE TABLE clients(id INTEGER,telegram_user_id TEXT,first_name TEXT,nickname TEXT,
+            username TEXT,phone_raw TEXT,phone_full TEXT,phone_local TEXT);
+        CREATE TABLE member_accounts(id INTEGER,client_id INTEGER,is_active INTEGER,email_verified_at TEXT,session_version INTEGER);
+        CREATE TABLE member_sessions(id INTEGER,account_id INTEGER,token_hash TEXT,session_version INTEGER,
+            expires_at TEXT,last_used_at TEXT,revoked_at TEXT,created_at TEXT);
+        INSERT INTO clients(id,telegram_user_id) VALUES(1,'123456');
+        INSERT INTO member_accounts VALUES(11,1,1,'verified',1);
+        """)
+        db.execute("INSERT INTO member_sessions VALUES(21,11,?,1,?,CURRENT_TIMESTAMP,NULL,CURRENT_TIMESTAMP)",
+            (session_token_hash("synthetic-key","synthetic-member"),(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()))
+    app=FastAPI()
+    app.state.settings=SimpleNamespace(member_portal_enabled=True,secure_cookie=True,secret_key="synthetic-key",db_path=path)
+    app.add_middleware(SessionMiddleware,secret_key="test-session-key",https_only=True)
+    install_member_link(app)
+    client=TestClient(app,base_url="https://testserver")
+    assert client.get(PAGE).status_code==403
+    client.cookies.set(MEMBER_COOKIE_NAME,"synthetic-member")
+    form=client.get(PAGE)
+    assert form.status_code==200
+    csrf=re.search(r"name='csrf_token' value='([^']+)'",form.text).group(1)
+    assert client.post(PAGE,data={"csrf_token":csrf},headers={"Origin":"https://evil.invalid"}).status_code==403
+    form=client.get(PAGE)
+    csrf=re.search(r"name='csrf_token' value='([^']+)'",form.text).group(1)
+    result=client.post(PAGE,data={"csrf_token":csrf},headers={"Origin":"https://testserver"})
+    assert result.status_code==200,result.text
+    assert result.headers["cache-control"]=="no-store"
+    assert re.search(r"<code>[A-Za-z0-9_-]{43}</code>",result.text)
+    assert client.post(PAGE,data={"csrf_token":csrf},headers={"Origin":"https://testserver"}).status_code==403
