@@ -233,16 +233,18 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
                 if p and r.get("storeId") in stores and query.casefold() in p.get("name","").casefold():
                     selected.append(f"{stores[r['storeId']]}: {p.get('name')} — {r.get('quantity')} [{LABELS[stock_mode(p,audit_config)]}]")
             return "Исходные остатки iiko на " + str(stock_at or "н/д") + "\n" + ("\n".join(selected[:30]) or "Нет совпадений; отсутствие строки не означает нулевой остаток.")
-        issues = stock_issues(catalog, stock, audit_config=audit_config)
-        low = stock_issues(catalog, stock, include_low=True, audit_config=audit_config)
-        from .supply_stock import consolidated_stock, render_stock
-        groups=consolidated_stock(catalog,stock,org,audit_config,stock_at=stock_at,now=datetime.now(MSK))
+        from .supply_stock import consolidated_stock, render_stock, negative_control, operational_issues
+        now=datetime.now(MSK)
+        groups=consolidated_stock(catalog,stock,org,audit_config,stock_at=stock_at,now=now)
+        issues,uncertain=negative_control(catalog,stock,org,audit_config,stock_at=stock_at,now=now)
+        low=operational_issues(catalog,stock,org,audit_config,stock_at=stock_at,now=now)
         if query:
             return "Консолидированные остатки iiko на " + str(stock_at or "н/д") + "\n" + render_stock(groups,query) + "\nРасчётный ориентир, не подтверждённое физическое наличие."
         counts = policy_counts(products.values(),audit_config)
         return ("Склад (учётные данные iiko): " + str(stock_at or "нет данных") +
-                "\nОтрицательных остатков: " + str(len(issues)) +
-                "\nНиже настроенного минимума (ненулевые строки): " + str(len(low)-len(issues)) +
+                "\nОтрицательные суммарные остатки: " + (str(len(issues)) if stock_at and cat_at else "н/д") +
+                "\nОтдельная сверка отрицательных строк: " + (str(len(uncertain)) if stock_at and cat_at else "н/д") +
+                "\nВсего групп для операционной проверки: " + (str(len(low)) if stock_at and cat_at else "н/д") +
                 f"\nВ каталоге: стандартный контроль {counts['standard']}; упрощённый {counts['simplified']}; исключённый {counts['excluded']}." +
                 "\n" + "\n".join(x[2] for x in low[:25]) +
                 ("\nКонсолидированные остатки подтверждённых дублей:\n" + render_stock([r for r in groups if len(r["members"])>1]) if any(len(r["members"])>1 for r in groups) else "") +
@@ -269,6 +271,7 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
     writeoffs, wc = day_rows(conn, org, "writeoffs", yesterday, today)
     totals = sales_metrics(sales) if covered else {}
     finance, finance_at, _ = latest(conn, org, "finance")
+    from .supply_stock import negative_control_summary
     lines = [f"JACK • iiko • {yesterday:%d.%m.%Y}",
              "Сумма продаж OLAP: " + fmt(totals.get("DishDiscountSumInt")),
              "Возвраты OLAP: " + fmt(totals.get("DishReturnSum")),
@@ -276,7 +279,7 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
              "Приходные документы: " + (str(len(invoices)) if ic else "н/д"),
              "Документы списаний: " + (str(len(writeoffs)) if wc else "н/д"),
              "Остатки получены: " + str(stock_at or "н/д"),
-             "Отрицательные учётные остатки: " + (str(len(stock_issues(catalog, stock, audit_config=audit_config))) if stock_at and cat_at else "н/д"),
+             negative_control_summary(catalog,stock,org,audit_config,stock_at=stock_at,now=datetime.now(MSK)) if stock_at and cat_at else "Отрицательные суммарные остатки: н/д",
              ("Финансовые проводки: " + str(len(finance["finance"])) + " счетов; выгрузка " + str(finance_at)
               if finance_at else "Финансовые проводки: нет подтверждённых данных (не ноль)."),
              "Чистая прибыль не рассчитана: нужна сверка возвратов, проводок и расходов."]
