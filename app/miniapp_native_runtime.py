@@ -20,7 +20,7 @@ from app.jackside_final_outcome_only import _issue_jackcoin_breakdown,_final_ans
 from app.services.quiz import public_questions
 from app.jackside_anticheat import apply_visibility_skip
 
-ACTION=Literal["lobby","state","start","answer","finish","visibility_skip","final_status","final_answer"]
+ACTION=Literal["lobby","history","state","start","answer","finish","visibility_skip","final_status","final_answer"]
 
 
 class Play(BaseModel):
@@ -34,15 +34,16 @@ class Play(BaseModel):
     question_index:int|None=Field(default=None,strict=True,ge=0,le=999)
     answer:str|list[str]|None=None
     hidden_ms:int|None=Field(default=None,strict=True,ge=0,le=86400000)
+    offset:int|None=Field(default=None,strict=True,ge=0,le=100000)
 
     def validate_action(self):
         required={
-            "lobby":set(),"state":{"campaign","version"},"start":{"campaign","version"},
+            "lobby":set(),"history":{"offset"},"state":{"campaign","version"},"start":{"campaign","version"},
             "answer":{"campaign","version","attempt_id","question_id","answer"},
             "finish":{"campaign","version","attempt_id"},"visibility_skip":{"campaign","version","attempt_id","question_id","hidden_ms"},
             "final_status":{"campaign","version"},"final_answer":{"campaign","version","question_index","answer"},
         }[self.action]
-        provided={k for k in ("campaign","version","attempt_id","question_id","question_index","answer","hidden_ms") if getattr(self,k) is not None}
+        provided={k for k in ("campaign","version","attempt_id","question_id","question_index","answer","hidden_ms","offset") if getattr(self,k) is not None}
         if provided!=required:
             raise HTTPException(400,"invalid_action")
         if isinstance(self.answer,list):
@@ -211,15 +212,51 @@ def _with_media(db_path,d,result):
     return result
 
 
+def _history(conn,principal,offset):
+    """Own canonical release results only; no question snapshots or contact data.
+
+    Each release/version appears once. Prefer the actual finalist submission
+    when one exists, otherwise the most recent nonduplicate submission. Finals
+    are read from their exact version and not recomputed in this projection.
+    """
+    ident.member(conn,principal)
+    rows=conn.execute("""WITH ranked AS (
+        SELECT s.*,c.title,
+            ROW_NUMBER() OVER(PARTITION BY s.campaign_code,s.campaign_version
+              ORDER BY CASE WHEN EXISTS(
+                SELECT 1 FROM daily_414_finalists f JOIN daily_414_final_tables t ON t.id=f.final_table_id
+                WHERE f.submission_id=s.id AND f.client_id=s.client_id AND t.campaign_code=s.campaign_code
+                  AND t.campaign_version=s.campaign_version
+              ) THEN 0 ELSE 1 END,s.id DESC) AS rn
+        FROM quiz_submissions s JOIN quiz_campaigns c ON c.code=s.campaign_code
+        WHERE s.client_id=? AND c.campaign_type='daily_414' AND s.is_duplicate=0
+    ) SELECT * FROM ranked WHERE rn=1 ORDER BY created_at DESC,id DESC LIMIT 51 OFFSET ?""",
+        (principal.client_id,offset)).fetchall()
+    result=[]
+    for row in rows[:50]:
+        at=datetime.fromisoformat(row["created_at"])
+        if at.tzinfo is None:
+            at=at.replace(tzinfo=timezone.utc) # SQLite CURRENT_TIMESTAMP is UTC
+        terminal=_terminal_final(conn,ident.Delegation(principal,row["campaign_code"],row["campaign_version"]))
+        result.append({"campaign":row["campaign_code"],"version":row["campaign_version"],
+            "title":str(row["title"])[:160],"submitted_at":at.isoformat(),
+            "correct_count":int(row["correct_count"]),"max_correct_count":int(row["max_correct_count"]),
+            "main_round_completed":bool(row["main_round_completed"]),"timed_out":bool(row["timed_out"]),
+            "main_jackcoin_awarded":int(row["jackcoin_awarded"]),
+            "final_state":terminal["state"] if terminal else None,
+            "issue_jackcoin_total":terminal["issue_jackcoin_total"] if terminal else None})
+    return {"items":result,"next_offset":offset+50 if len(rows)>50 else None}
+
+
 async def play(app,request,q):
     q.validate_action()
     db_path=app.state.settings.db_path
     p=q.principal
-    if q.action=="lobby":
+    if q.action in {"lobby","history"}:
         with closing(connect(db_path)) as conn:
             conn.execute("PRAGMA query_only=ON")
             conn.execute("BEGIN")
-            return _lobby(conn,p)
+            return _lobby(conn,p) if q.action=="lobby" else _history(conn,p,q.offset)
     d=ident.Delegation(p,q.campaign,q.version,q.attempt_id)
     with closing(connect(db_path)) as conn:
         conn.execute("PRAGMA query_only=ON")

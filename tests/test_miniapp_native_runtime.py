@@ -200,6 +200,12 @@ def test_native_final_answer_and_persisted_result_share_canonical_ledger(native,
     assert result["issue_jackcoin_total"]==414,result
     assert result["issue_jackcoin_breakdown"]["main"]==140
     assert call(client,p,"final_status",**args).json()["issue_jackcoin_total"]==414
+    history=call(client,p,"history",offset=0)
+    assert history.status_code==200,history.text
+    assert len(history.json()["items"])==1
+    assert history.json()["items"][0]["final_state"]=="winner"
+    assert history.json()["items"][0]["issue_jackcoin_total"]==414
+    assert "answers_json" not in history.text
     client.cookies.set(MEMBER_COOKIE_NAME,a[2])
     web=client.get("/api/jackside/final-outcome",params={"campaign":code})
     assert web.status_code==200,web.text
@@ -251,6 +257,11 @@ def test_native_vault_purchase_retry_and_irreversible_activation(native,monkeypa
     assert qr.json()["image"]["mime"]=="image/png"
     assert v("activate",operation_id=activation,card_id=card).json()==opened.json()
     assert v("card",card_id=card).json()==qr.json()
+    import base64
+    client.cookies.set(MEMBER_COOKIE_NAME,a[2])
+    legacy_qr=client.get(f"/account/rewards/{card}/qr.png")
+    assert legacy_qr.status_code==200,legacy_qr.text
+    assert legacy_qr.content==base64.b64decode(qr.json()["image"]["data"])
     other={**p,"identity_id":str(uuid.uuid4()),"client_id":b[0]}
     assert client.post("/api/miniapp-bridge/v3/vault",json={"principal":other,"action":"card","card_id":card},headers=AUTH).status_code==404
     with transaction(settings.db_path) as conn:
@@ -281,3 +292,23 @@ def test_native_revocation_tombstone_blocks_late_activation(native):
     assert client.post(url,json={**q,"identity_id":str(uuid.uuid4())},headers=AUTH).status_code==404
     assert client.post("/api/miniapp-bridge/v3/activate",json=q,headers=AUTH).status_code==404
     assert client.post("/api/miniapp-bridge/v3/activate",json={**q,"binding_id":str(uuid.uuid4())},headers=AUTH).status_code==404
+
+
+def test_native_history_version_scoped_and_read_only(native):
+    settings,client,p,a,b,code=native
+    with transaction(settings.db_path) as conn:
+        for cid,version,score,duplicate in [(a[0],1,5,0),(a[0],1,8,0),(a[0],1,10,1),(a[0],2,6,0),(b[0],1,10,0)]:
+            conn.execute("""INSERT INTO quiz_submissions(campaign_code,campaign_version,client_id,phone_raw,phone_local,
+                answers_json,correct_count,max_correct_count,is_duplicate,main_round_completed,jackcoin_awarded,ip_hash)
+                VALUES(?,?,?,'synthetic','synthetic','{}',?,10,?,1,?,'test')""",(code,version,cid,score,duplicate,score*10))
+        conn.execute("UPDATE quiz_campaigns SET is_active=0,archived_at=CURRENT_TIMESTAMP WHERE code=?",(code,))
+    history=call(client,p,"history",offset=0)
+    assert history.status_code==200,history.text
+    rows=history.json()["items"]
+    assert len(rows)==2
+    assert {row["version"]:row["correct_count"] for row in rows}=={1:8,2:6}
+    assert all(row["issue_jackcoin_total"] is None for row in rows)
+    assert call(client,p,"history",offset=50).json()["items"]==[]
+    with connect(settings.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM quiz_submissions").fetchone()[0]==5
+        assert conn.execute("SELECT COUNT(*) FROM jackcoin_ledger").fetchone()[0]==0
