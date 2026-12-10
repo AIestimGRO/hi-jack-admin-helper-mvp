@@ -200,16 +200,22 @@ def test_native_final_answer_and_persisted_result_share_canonical_ledger(native,
     assert result["issue_jackcoin_total"]==414,result
     assert result["issue_jackcoin_breakdown"]["main"]==140
     assert call(client,p,"final_status",**args).json()["issue_jackcoin_total"]==414
+    client.cookies.set(MEMBER_COOKIE_NAME,a[2])
+    web=client.get("/api/jackside/final-outcome",params={"campaign":code})
+    assert web.status_code==200,web.text
+    assert web.json()["issue_jackcoin_total"]==result["issue_jackcoin_total"]
+    # A later submission must not replace the exact finalist submission used by settlement.
+    with transaction(settings.db_path) as conn:
+        conn.execute("""INSERT INTO quiz_submissions(campaign_code,campaign_version,client_id,
+            phone_raw,phone_local,answers_json,correct_count,max_correct_count,main_round_completed,
+            jackcoin_awarded,ip_hash) VALUES(?,1,?,'synthetic','synthetic','{}',1,10,1,0,'test')""",(code,a[0]))
+    assert call(client,p,"final_status",**args).json()["issue_jackcoin_total"]==414
     history=call(client,p,"history",offset=0)
     assert history.status_code==200,history.text
     assert len(history.json()["items"])==1
     assert history.json()["items"][0]["final_state"]=="winner"
     assert history.json()["items"][0]["issue_jackcoin_total"]==414
     assert "answers_json" not in history.text
-    client.cookies.set(MEMBER_COOKIE_NAME,a[2])
-    web=client.get("/api/jackside/final-outcome",params={"campaign":code})
-    assert web.status_code==200,web.text
-    assert web.json()["issue_jackcoin_total"]==result["issue_jackcoin_total"]
     with connect(settings.db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM daily_414_final_tables WHERE campaign_code=?",(code,)).fetchone()[0]==1
         assert conn.execute("SELECT COUNT(*) FROM daily_414_final_answers").fetchone()[0]==1

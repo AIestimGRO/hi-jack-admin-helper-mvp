@@ -158,13 +158,16 @@ def _terminal_final(conn,d):
         WHERE campaign_code=? AND campaign_version=?""",(d.campaign,d.version)).fetchone()
     if not table or table["status"]!="completed" or _final_prize_settlement_pending(table):
         return None
-    submission=conn.execute("""SELECT * FROM quiz_submissions WHERE campaign_code=?
-        AND campaign_version=? AND client_id=? ORDER BY id DESC LIMIT 1""",
-        (d.campaign,d.version,d.principal.client_id)).fetchone()
-    if not submission:
-        return None
     finalist=conn.execute("""SELECT * FROM daily_414_finalists WHERE final_table_id=? AND client_id=?""",
         (table["id"],d.principal.client_id)).fetchone()
+    submission=conn.execute("""SELECT s.* FROM quiz_submissions s
+        WHERE s.campaign_code=? AND s.campaign_version=? AND s.client_id=? AND s.is_duplicate=0
+        ORDER BY CASE WHEN s.id=? THEN 0 ELSE 1 END,s.id DESC LIMIT 1""",
+        (d.campaign,d.version,d.principal.client_id,finalist["submission_id"] if finalist else None)).fetchone()
+    if not submission:
+        return None
+    if finalist and submission["id"]!=finalist["submission_id"]:
+        raise HTTPException(409,"Final submission is inconsistent")
     jc=_issue_jackcoin_breakdown(conn,table_id=table["id"],submission=submission,client_id=d.principal.client_id)
     outcome=str(table["outcome"] or "")
     result={"ok":True,"campaign":d.campaign,"campaign_version":d.version,
