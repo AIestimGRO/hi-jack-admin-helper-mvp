@@ -51,6 +51,7 @@ from app.main_impl import create_app as _base_create_app  # noqa: E402
 from app.member_account_management import install_member_account_management
 from app.miniapp_bridge import install_miniapp_bridge
 from app.miniapp_link import install_member_link
+from app.miniapp_browser_link_routes import install_member_page as install_browser_link_page
 from app.member_host_routing import install_member_host_routing
 from app.member_identity_qr import install_member_identity_qr
 from app.prelaunch_data_integrity import install_prelaunch_data_integrity
@@ -148,6 +149,7 @@ def _install_extensions(application):
     application = install_admin_vault_scanner(application)
     application = install_vault_audit_ui(application)
     application = install_member_link(application)
+    application = install_browser_link_page(application)
     application = install_miniapp_bridge(application)
     return _session_middleware_outermost(application)
 

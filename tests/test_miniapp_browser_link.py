@@ -113,3 +113,57 @@ def test_fresh_authenticated_session_and_gate_required(setup,monkeypatch):
         issue(s,"member-2")
     with sqlite3.connect(s.path) as db:
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='miniapp_browser_link_proofs'").fetchone()
+
+def test_v2_machine_routes_separate_token_and_bound_proof(setup,monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.miniapp_bridge import build_bridge
+    s=setup
+    monkeypatch.setenv("HJC_MINIAPP_BROWSER_LINK_TOKEN","v"*40)
+    client=TestClient(build_bridge(s.path))
+    code=issue(s)
+    data={"code":code,"target_digest":proof.target_digest(s.target),"source_instance":s.instance}
+    auth={"Authorization":"Bearer "+"v"*40}
+    url="/api/miniapp-bridge/v2/link-redeem"
+    assert client.post(url,json={}).status_code==401
+    assert client.post(url,json=data,headers={"Authorization":"Bearer "+"l"*40}).status_code==401
+    assert client.post(url,json=data,headers={"Authorization":"Bearer "+"r"*40}).status_code==401
+    assert client.post(url,json={**data,"target_digest":"a"*64},headers=auth).status_code==404
+    res=client.post(url,json=data,headers=auth)
+    assert res.status_code==200,res.text
+    assert res.headers["cache-control"]=="no-store"
+    receipt=res.json()
+    assert client.post(url,json=data,headers=auth).status_code==404
+    check_data={k:receipt[k] for k in ("proof_id","client_id","source_account_id","target_digest","source_instance")}
+    assert client.post("/api/miniapp-bridge/v2/link-check",json=check_data,headers=auth).json()==receipt
+    monkeypatch.setenv("HJC_MINIAPP_BROWSER_LINK_TOKEN","l"*40)
+    assert client.post(url,json=data,headers={"Authorization":"Bearer "+"l"*40}).status_code==404
+
+
+def test_v2_member_page_post_only_csrf_and_no_target_in_url(setup):
+    import re
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from starlette.middleware.sessions import SessionMiddleware
+    from app.miniapp_browser_link_routes import install_member_page,PAGE
+    from app.services.member_accounts import MEMBER_COOKIE_NAME
+    s=setup
+    app=FastAPI()
+    s.settings.db_path=s.path
+    app.state.settings=s.settings
+    app.add_middleware(SessionMiddleware,secret_key="test-key",https_only=True)
+    install_member_page(app)
+    client=TestClient(app,base_url="https://testserver")
+    assert client.get(PAGE).status_code==403
+    client.cookies.set(MEMBER_COOKIE_NAME,"member-1")
+    page=client.get(PAGE)
+    assert page.status_code==200
+    csrf=re.search(r"name='csrf_token' value='([^']+)'",page.text).group(1)
+    data={"csrf_token":csrf,"target_token":s.target}
+    assert client.post(PAGE,data=data,headers={"Origin":"https://evil.invalid"}).status_code==403
+    result=client.post(PAGE,data=data,headers={"Origin":"https://testserver"})
+    assert result.status_code==200,result.text
+    code=re.search(r"<code>([A-Za-z0-9_-]{43})</code>",result.text).group(1)
+    assert s.target not in result.text
+    assert result.headers["cache-control"]=="no-store"
+    assert client.post(PAGE,data=data,headers={"Origin":"https://testserver"}).status_code==403
+    assert redeem(s,code)["client_id"]==1

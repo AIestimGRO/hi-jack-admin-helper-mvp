@@ -14,7 +14,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from app import miniapp_link
+from app import miniapp_link, miniapp_browser_link_routes
 
 PREFIX = "/api/miniapp-bridge/v1"
 INSTANCE = re.compile(r"[A-Za-z0-9_-]{16,80}")
@@ -154,7 +154,9 @@ def build_bridge(db_path):
     @api.middleware("http")
     async def no_cache(request, call_next):
         try:
-            if request.url.path in {PREFIX+"/link-redeem",PREFIX+"/link-check"}:
+            if request.url.path in miniapp_browser_link_routes.MACHINE_PATHS:
+                miniapp_browser_link_routes.machine_auth(request)
+            elif request.url.path in {PREFIX+"/link-redeem",PREFIX+"/link-check"}:
                 miniapp_link.machine_auth(request)
             else:
                 _authorized(request)
@@ -193,6 +195,7 @@ def build_bridge(db_path):
         return read_lobby(db_path,query)
 
     miniapp_link.install_machine_routes(api,db_path)
+    miniapp_browser_link_routes.install_machine_routes(api,db_path)
     return api
 
 
