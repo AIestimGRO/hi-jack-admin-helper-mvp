@@ -7,6 +7,7 @@ import hmac
 import os
 import re
 import sqlite3
+from datetime import datetime, timezone
 from contextlib import closing
 from pathlib import Path
 
@@ -115,6 +116,38 @@ def read_growth(db_path, query):
                 "rank_facts":None}
 
 
+def read_lobby(db_path,query):
+    """Same featured-issue selection, read-only explicit modern releases only."""
+    from app.jackside_multi_runtime import current_featured_issue_runtime
+    with closing(sqlite3.connect(Path(db_path).resolve().as_uri()+"?mode=ro",uri=True,timeout=3)) as conn:
+        conn.row_factory=sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        _check_member(conn,query)
+        now=datetime.now(timezone.utc)
+        featured=current_featured_issue_runtime(conn,now=now,read_only_modern=True)
+        issue=None
+        if featured:
+            campaign=conn.execute("SELECT current_version FROM quiz_campaigns WHERE code=?",
+                (featured["campaign_code"],)).fetchone()
+            version=int(campaign["current_version"] or 1)
+            attempt=conn.execute("""SELECT status FROM quiz_attempts
+                WHERE client_id=? AND campaign_code=? AND campaign_version=?
+                ORDER BY id DESC LIMIT 1""",(query.client_id,featured["campaign_code"],version)).fetchone()
+            completed=conn.execute("""SELECT 1 FROM quiz_submissions
+                WHERE client_id=? AND campaign_code=? AND campaign_version=? AND main_round_completed=1
+                  AND is_duplicate=0 AND timed_out=0 LIMIT 1""",
+                (query.client_id,featured["campaign_code"],version)).fetchone()
+            issue={"id":int(featured["id"]),"title":str(featured["title"])[:160],
+                "campaign_code":str(featured["campaign_code"]),"campaign_version":version,
+                "status":featured["status"],"starts_at":featured["starts_at"],"ends_at":featured["ends_at"],
+                "main_question_count":int(featured["main_question_count"]),
+                "participation":"completed" if completed else "attempt_recorded" if attempt else "not_started"}
+        return {"schema_version":1,"source_instance":query.source_instance,"client_id":query.client_id,
+            "telegram_id":query.telegram_id,"coverage":"modern_featured_issue_read_only",
+            "server_now":now.isoformat(),"issue":issue}
+
+
 def build_bridge(db_path):
     api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
@@ -152,6 +185,12 @@ def build_bridge(db_path):
         if _authorized(request) != query.source_instance:
             raise HTTPException(404,"mapping_unavailable")
         return read_growth(db_path, query)
+
+    @api.post(PREFIX+"/quiz-lobby")
+    def quiz_lobby(request: Request,query: MemberQuery):
+        if os.getenv("HJC_MINIAPP_QUIZ_LOBBY_ENABLED")!="true" or _authorized(request)!=query.source_instance:
+            raise HTTPException(404,"mapping_unavailable")
+        return read_lobby(db_path,query)
 
     miniapp_link.install_machine_routes(api,db_path)
     return api

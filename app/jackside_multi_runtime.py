@@ -464,6 +464,7 @@ def current_featured_issue_runtime(
     *,
     now: datetime,
     timezone_name: str = "Europe/Moscow",
+    read_only_modern: bool = False,
 ) -> dict[str, Any] | None:
     """Choose the running release, otherwise the nearest next release."""
     now_utc = issue_service._as_utc(now)
@@ -476,6 +477,8 @@ def current_featured_issue_runtime(
             (issue["campaign_code"],),
         ).fetchone()
         if not campaign or not int(campaign["is_active"] or 0):
+            continue
+        if read_only_modern and (campaign["campaign_type"]!="daily_414" or campaign["archived_at"] or campaign["deleted_at"]):
             continue
         status = _runtime_status(
             conn,
@@ -500,6 +503,7 @@ def current_featured_issue_runtime(
             campaign,
             now=now_utc,
             timezone_name=timezone_name,
+            read_only=read_only_modern,
         )
         payload["status"] = status
         candidates.append(
@@ -508,6 +512,9 @@ def current_featured_issue_runtime(
     if candidates:
         candidates.sort(key=lambda item: item[0])
         return candidates[0][1]
+
+    if read_only_modern:
+        return None
 
     legacy: list[tuple[tuple[int, float, float, int], dict[str, Any]]] = []
     rows = conn.execute(

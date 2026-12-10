@@ -1085,13 +1085,17 @@ def resolve_issue_for_campaign(
     *,
     now: datetime | None = None,
     timezone_name: str = "Europe/Moscow",
+    read_only: bool = False,
 ) -> dict[str, Any]:
     row = get_issue_by_campaign(conn, str(campaign["code"]))
     if not row:
+        if read_only:
+            raise ValueError("Modern issue required")
         return legacy_issue_from_campaign(
             conn, campaign, now=now, timezone_name=timezone_name
         )
-    _ensure_shared_main_clock(conn)
+    if not read_only:
+        _ensure_shared_main_clock(conn)
     issue = dict(row)
     final_table = None
     campaign_version = int(campaign["current_version"] or 1)
