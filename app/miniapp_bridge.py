@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel, ConfigDict, Field
-from app import miniapp_link, miniapp_browser_link_routes
+from app import miniapp_link, miniapp_browser_link_routes, miniapp_native_identity, miniapp_native_runtime
 
 PREFIX = "/api/miniapp-bridge/v1"
 INSTANCE = re.compile(r"[A-Za-z0-9_-]{16,80}")
@@ -150,13 +150,15 @@ def read_lobby(db_path,query):
             "server_now":now.isoformat(),"issue":issue}
 
 
-def build_bridge(db_path):
+def build_bridge(db_path, source_app=None):
     api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
     @api.middleware("http")
     async def no_cache(request, call_next):
         try:
-            if request.url.path in miniapp_browser_link_routes.MACHINE_PATHS:
+            if request.url.path in miniapp_native_identity.NATIVE_PATHS:
+                miniapp_native_identity.machine_auth(request)
+            elif request.url.path in miniapp_browser_link_routes.MACHINE_PATHS:
                 miniapp_browser_link_routes.machine_auth(request)
             elif request.url.path in {PREFIX+"/link-redeem",PREFIX+"/link-check"}:
                 miniapp_link.machine_auth(request)
@@ -175,7 +177,7 @@ def build_bridge(db_path):
 
     @api.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
-        if request.url.path in miniapp_browser_link_routes.MACHINE_PATHS:
+        if request.url.path in miniapp_browser_link_routes.MACHINE_PATHS | miniapp_native_identity.NATIVE_PATHS:
             # FastAPI normally echoes invalid input; never reflect a proof code.
             return JSONResponse({"detail":"invalid_request"},status_code=422)
         return await request_validation_exception_handler(request,exc)
@@ -205,6 +207,8 @@ def build_bridge(db_path):
 
     miniapp_link.install_machine_routes(api,db_path)
     miniapp_browser_link_routes.install_machine_routes(api,db_path)
+    if source_app is not None:
+        miniapp_native_runtime.install_routes(api,source_app)
     return api
 
 
@@ -222,6 +226,6 @@ class BridgeDispatch:
 
 def install_miniapp_bridge(app):
     if not getattr(app.state, "miniapp_bridge_installed", False):
-        app.add_middleware(BridgeDispatch, integration=build_bridge(app.state.settings.db_path))
+        app.add_middleware(BridgeDispatch, integration=build_bridge(app.state.settings.db_path,app))
         app.state.miniapp_bridge_installed = True
     return app
