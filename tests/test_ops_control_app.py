@@ -273,3 +273,60 @@ def test_actual_delivered_staff_proposal_decision_uses_original_card(env):
     assert c.db.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
     assert c.tools.domain().staff_v14.task(n)["user_id"]==201
     assert not c.decisions()["native"]
+
+
+def test_question_acknowledgement_is_owner_only_audited_and_revision_bound(env):
+    c=Control(env.s,env.st)
+    p={"tid":130,"title":"BUTTON & MORE!","revision":2}
+    with c.db:
+        jid=c.db.execute("INSERT INTO jc_jobs(kind,state,payload) VALUES('rating','blocked',?)",(json.dumps(p),)).lastrowid
+    card=c.decisions()["native"][0]
+    assert card["id"]==str(jid) and card["question_revision"]=="0"
+    body={"question_key":card["question_key"],"revision":card["question_revision"],"action":"resolve"}
+    app=make_app(env.s,TOKEN,ORIGIN)
+    assert call(app,"/api/question-decision",body,signed(999))[0].startswith("403")
+    assert call(app,"/api/question-decision",{**body,"question_key":"rating:1:"+"0"*64},signed())[0].startswith("409")
+    assert call(app,"/api/question-decision",body,signed())[0].startswith("200")
+    assert call(app,"/api/question-decision",body,signed())[0].startswith("409")
+    d=c.decisions()
+    assert d["native_count"]==0 and d["resolved_count"]==1
+    old=d["resolved_questions"][0]
+    assert old["source_current"] and old["resolved_by"]==str(OWNER) and old["resolved_at"]
+    assert c.db.execute("SELECT state,payload FROM jc_jobs WHERE id=?",(jid,)).fetchone()[:]==("blocked",json.dumps(p))
+    reopen={"question_key":old["question_key"],"revision":old["question_revision"],"action":"reopen"}
+    assert call(app,"/api/question-decision",reopen,signed())[0].startswith("200")
+    d=c.decisions()
+    assert d["native_count"]==1 and d["resolved_count"]==0
+    new=d["native"][0]
+    assert new["question_revision"]!=body["revision"]
+    assert call(app,"/api/question-decision",{**body,"revision":new["question_revision"]},signed())[0].startswith("200")
+    # New evidence is visible, the old acknowledgement stays in the archive.
+    with c.db:
+        c.db.execute("UPDATE jc_jobs SET payload=? WHERE id=?",(json.dumps({**p,"revision":3}),jid))
+    d=c.decisions()
+    assert d["native_count"]==1 and d["resolved_count"]==1
+    assert not d["resolved_questions"][0]["source_current"]
+    assert d["native"][0]["question_key"]!=old["question_key"]
+    assert c.db.execute("SELECT COUNT(*) FROM control_question_events").fetchone()[0]==3
+    assert c.db.execute("SELECT COUNT(*) FROM jc_rating_work").fetchone()[0]==0
+
+
+def test_acknowledgement_of_staff_proposal_does_not_execute_or_reject_task(env):
+    from ops_agent.ai import Finding
+    from test_ops_agent_runtime import STAFF,drain
+    body="Проверить поставку"
+    n=env.st.create_item(update_id=914,chat_id=STAFF,message_id=914,source_type="operations",text=body,finding=Finding(True,body,"operations"))
+    env.a.staff_v14.remember_origin(n,STAFF,OWNER)
+    env.a.manager.capture(n,Finding(True,body,"operations"),body)
+    assert env.a.dialogue.suggest(item_id=n,role="operations",chat_id=STAFF,message_id=914,text=body,finding=Finding(True,body,"operations"))
+    env.st.conn.commit()
+    drain(env)
+    c=Control(env.s,env.st)
+    card=c.decisions()["native"][0]
+    assert card["section"]=="tasks" and card["id"]==str(n)
+    app=make_app(env.s,TOKEN,ORIGIN)
+    p={"question_key":card["question_key"],"revision":card["question_revision"],"action":"resolve"}
+    assert call(app,"/api/question-decision",p,signed())[0].startswith("200")
+    assert c.decisions()["native_count"]==0
+    assert env.st.get_item(n)["status"]=="pending"
+    assert c.db.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0]==0
