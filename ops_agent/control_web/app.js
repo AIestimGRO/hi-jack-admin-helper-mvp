@@ -82,11 +82,23 @@ function missionCard(m,compact=false){
  if(m.final){const d=e("details","",e("summary","","Результат"),e("div","body-text",m.final));if(!compact)d.open=true;el.append(d)}
  return el;
 }
+function questionDecision(x,action){
+ const resolve=action==="resolve",label=resolve?"Вопрос решён":"Открыть снова";
+ confirmation(label,x.title+"\n\n"+(resolve?"Карточка уйдёт из входящих в архив решённых. Рейтинг и состояние поручения не изменятся.":"Карточка вернётся в рабочие вопросы. Исходная операция не изменится."),label,async()=>{
+  await api("question-decision",{question_key:x.question_key,revision:x.question_revision,action});
+  toast(resolve?"Вопрос решён":"Вопрос снова открыт");await navigate(state.section,{keep:true});
+ });
+}
 function nativeDecision(x){
- if(x.action==="task_review")return taskCard(x);
  const labels={tasks:"Поручения",rating:"Рейтинг"};
- return e("article","card",e("div","card-header",e("h3","",x.title),e("span","tag warn",x.kind)),e("div","meta","Существующая карточка · "+(labels[x.section]||"JACK")),
+ const el=x.action==="task_review"?taskCard(x):e("article","card",e("div","card-header",e("h3","",x.title),e("span","tag warn",x.kind)),e("div","meta","Существующая карточка · "+(labels[x.section]||"JACK")),
   e("div","actions",button("Подробнее",()=>navigate(x.section)),button("Решить в Telegram",openBot,"btn primary")));
+ if(x.question_key)el.append(e("div","actions",button("✓ Вопрос решён",()=>questionDecision(x,"resolve"),"btn resolved wide")));
+ return el;
+}
+function resolvedQuestion(x){
+ return e("article","card ok",e("div","card-header",e("h3","",x.title),e("span","tag good","Вопрос решён")),e("div","meta",x.kind+" · "+when(x.resolved_at)+" МСК · Владелец"),
+  x.source_current?e("div","actions",button("Открыть снова",()=>questionDecision(x,"reopen"))):e("div","meta","Исходная карточка изменилась или больше не актуальна."));
 }
 function renderHome(d){
  const tasks=d.tasks||{},wait=d.waiting||[],native=d.native||[],sales=d.sales,rev=sales?.complete?sales?.totals?.DishDiscountSumInt:null;
@@ -118,14 +130,15 @@ function renderHome(d){
  (d.missions||[]).filter(m=>!waiting.has(m.status)).slice(0,3).forEach(m=>app.append(missionCard(m,true)));
 }
 function renderMissions(d){
- const native=d.native||[];
+ const native=d.native||[],resolved=d.resolved_questions||[];
  app.append(hero("01 / ВХОДЯЩИЕ","Центр решений","Миссии и предложения решаются здесь. Отчёты и рейтинг — через исходный рабочий контур."));
  app.append(e("div","grid",tile("Миссии требуют решения",fmt(d.waiting_count??(d.items||[]).filter(m=>waiting.has(m.status)).length),"Подтверждение здесь",true),tile("Рабочие вопросы",fmt(d.native_count??native.length),"Предложения и контроль")));
- app.append(filters([["all","Входящие"],["waiting","Миссии"],["native","Рабочие вопросы"],["working","В работе"],["closed","Завершены"]]));
+ app.append(filters([["all","Входящие"],["waiting","Миссии"],["native","Рабочие вопросы"],["working","В работе"],["closed","Завершены"],["resolved","Решённые ("+resolved.length+")"]]));
  const items=(d.items||[]).filter(m=>(state.filter==="all"||state.filter==="waiting")&&waiting.has(m.status)||state.filter==="working"&&!waiting.has(m.status)&&!closed.has(m.status)||state.filter==="closed"&&closed.has(m.status));
  if(state.filter!=="native"&&items.length){app.append(heading("Миссии"));items.forEach(m=>app.append(missionCard(m)))}
  if((state.filter==="all"||state.filter==="native")&&native.length){app.append(heading("Рабочие вопросы"));native.forEach(x=>app.append(nativeDecision(x)))}
- if(!items.length&&(!native.length||!["all","native"].includes(state.filter)))app.append(empty("Нет карточек в выбранном разделе."));
+ if(state.filter==="resolved"&&resolved.length){app.append(heading("Решённые вопросы"));resolved.forEach(x=>app.append(resolvedQuestion(x)))}
+ if(!items.length&&(!native.length||!["all","native"].includes(state.filter))&&(state.filter!=="resolved"||!resolved.length))app.append(empty("Нет карточек в выбранном разделе."));
  if(d.review_count||d.signal_count)app.append(button("Исторические записи и сигналы →",()=>navigate("tasks")));
  if(d.rating_source_available===false)app.append(notice("Источник рейтинга недоступен, проверь раздел позже.",true));
 }
