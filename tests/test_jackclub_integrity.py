@@ -75,3 +75,45 @@ def test_daily_report_unknown_status_is_not_presented_as_zero(monkeypatch):
     monkeypatch.setattr(report_profiles, "day_rows", lambda *args: ([row("Энтри", 4, status=None)], 1))
     rendered = report_profiles.render(None, "club", END.date(), ["gaming"])
     assert "н/д (нет надёжной сверки статусов)" in rendered
+
+
+def test_separate_rating_worker_uses_explicit_main_source_binding(monkeypatch, tmp_path):
+    import sqlite3
+    from contextlib import contextmanager
+    from ops_agent.jackclub.integrity import publish_source_binding, source_integrity_issues
+    from ops_agent import iiko_analytics
+
+    db = sqlite3.connect(":memory:")
+    source_path = tmp_path / "iiko.sqlite"
+    # Main poller has iiko configured; worker has rating write enabled
+    # but none of the iiko environment settings.
+    publish_source_binding(db, True, "club", source_path)
+    for key in ("HJOPS_IIKO_ENABLED", "HJOPS_IIKO_ORGANIZATION", "HJOPS_IIKO_DATABASE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HJOPS_JACKCLUB_RATING_WRITE_ENABLED", "true")
+
+    @contextmanager
+    def open_source(path):
+        assert str(path) == str(source_path)
+        yield "read-only-source"
+
+    def read_rows(conn, org, job, start, end):
+        assert (conn, org, job, start, end) == ("read-only-source", "club", "sales", START.date(), END.date())
+        return [row("Энтри", 1)], 1
+
+    monkeypatch.setattr(iiko_analytics, "open_readonly", open_source)
+    monkeypatch.setattr(iiko_analytics, "day_rows", read_rows)
+    assert source_integrity_issues([event("Энтри", 1)], START, END, ops_db=db) == []
+    assert source_integrity_issues([], START, END, ops_db=db)[0].code == "integrity_mismatch"
+    assert source_integrity_issues([event("Энтри", 1)], START, END)[0].code == "integrity_unavailable"
+    monkeypatch.setenv("HJOPS_IIKO_ORGANIZATION", "other-club")
+    assert source_integrity_issues([], START, END, ops_db=db)[0].code == "integrity_configuration_mismatch"
+    monkeypatch.delenv("HJOPS_IIKO_ORGANIZATION")
+    monkeypatch.setenv("HJOPS_IIKO_DATABASE", str(tmp_path / "wrong.sqlite"))
+    assert source_integrity_issues([], START, END, ops_db=db)[0].code == "integrity_configuration_mismatch"
+    monkeypatch.delenv("HJOPS_IIKO_DATABASE")
+    assert source_integrity_issues([], START, END + timedelta(days=1), ops_db=db)[0].code == "integrity_unavailable"
+    # A disabled main integration must not silently reuse the previous source.
+    publish_source_binding(db, False, "club", source_path)
+    assert source_integrity_issues([], START, END, ops_db=db)[0].code == "integrity_unavailable"
+    db.close()
