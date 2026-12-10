@@ -37,21 +37,25 @@ def _authorized(request):
     return instance
 
 
+def _check_member(conn, query):
+    # No lookup by phone, nickname, email or unverified app_user_id.
+    # Both supplied IDs must match a single active existing member.
+    matches = conn.execute("""
+        SELECT c.id, c.telegram_user_id, a.is_active, a.email_verified_at
+        FROM clients c LEFT JOIN member_accounts a ON a.client_id=c.id
+        WHERE c.telegram_user_id=?
+    """, (query.telegram_id,)).fetchall()
+    if (len(matches) != 1 or matches[0]["id"] != query.client_id
+            or matches[0]["is_active"] != 1 or not matches[0]["email_verified_at"]):
+        raise HTTPException(404, "mapping_unavailable")
+
+
 def read_member(db_path, query):
     with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
-        # No lookup by phone, nickname, email or unverified app_user_id.
-        # Both supplied IDs must match a single active existing member.
-        matches = conn.execute("""
-            SELECT c.id, c.telegram_user_id, a.is_active, a.email_verified_at
-            FROM clients c LEFT JOIN member_accounts a ON a.client_id=c.id
-            WHERE c.telegram_user_id=?
-        """, (query.telegram_id,)).fetchall()
-        if (len(matches) != 1 or matches[0]["id"] != query.client_id
-                or matches[0]["is_active"] != 1 or not matches[0]["email_verified_at"]):
-            raise HTTPException(404, "mapping_unavailable")
+        _check_member(conn, query)
         balance = conn.execute("SELECT COALESCE(SUM(amount),0) FROM jackcoin_ledger WHERE client_id=?",
                                (query.client_id,)).fetchone()[0]
         # Submission observations only: campaign versions, daily releases and
@@ -69,6 +73,45 @@ def read_member(db_path, query):
                 "recorded_completed_submissions":int(stats["completed_submissions"]),
                 "recorded_perfect_submissions":int(stats["perfect_submissions"]),
                 "rank_facts":None, "coverage":"recorded_submissions_not_unique_quizzes"}
+
+
+def read_growth(db_path, query):
+    """Existing attribution observations, not the new unified award rules."""
+    with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        _check_member(conn, query)
+        # Compare actual first recorded valid-looking submission with fixed
+        # attribution. A prior submission prevents claiming an existing player
+        # as a new digital referral. Validity/identity review remains separate.
+        row = conn.execute("""
+            WITH direct AS (
+                SELECT invited_client_id, created_at, qualified_at
+                FROM referral_qualification_progress
+                WHERE referrer_client_id=? AND invited_client_id<>?
+            ), observations AS (
+                SELECT d.invited_client_id, d.created_at, d.qualified_at,
+                       MIN(julianday(s.created_at)) AS first_completed
+                FROM direct d LEFT JOIN quiz_submissions s
+                  ON s.client_id=d.invited_client_id AND s.main_round_completed=1
+                  AND s.max_correct_count>0 AND s.is_duplicate=0 AND s.timed_out=0
+                GROUP BY d.invited_client_id,d.created_at,d.qualified_at
+            )
+            SELECT COUNT(*) AS attributed,
+                   COALESCE(SUM(CASE WHEN qualified_at IS NOT NULL THEN 1 ELSE 0 END),0) AS legacy_qualified,
+                   COALESCE(SUM(CASE WHEN first_completed>julianday(created_at) THEN 1 ELSE 0 END),0) AS observed_after,
+                   COALESCE(SUM(CASE WHEN first_completed<=julianday(created_at) THEN 1 ELSE 0 END),0) AS observed_prior
+            FROM observations
+        """, (query.client_id,query.client_id)).fetchone()
+        return {"schema_version":1,"source_instance":query.source_instance,
+                "client_id":query.client_id,"telegram_id":query.telegram_id,
+                "attributed_direct":int(row["attributed"]),
+                "legacy_qualified":int(row["legacy_qualified"]),
+                "observed_first_completion_after_attribution":int(row["observed_after"]),
+                "observed_completion_at_or_before_attribution":int(row["observed_prior"]),
+                "coverage":"source_observations_not_unified_qualification",
+                "rank_facts":None}
 
 
 def build_bridge(db_path):
@@ -90,6 +133,13 @@ def build_bridge(db_path):
         if _authorized(request) != query.source_instance:
             raise HTTPException(404,"mapping_unavailable")
         return read_member(db_path, query)
+
+
+    @api.post(PREFIX + "/growth-summary")
+    def growth(request: Request, query: MemberQuery):
+        if _authorized(request) != query.source_instance:
+            raise HTTPException(404,"mapping_unavailable")
+        return read_growth(db_path, query)
 
     return api
 

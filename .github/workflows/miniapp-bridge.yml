@@ -2,7 +2,7 @@ name: MINI APP bridge
 on:
   push:
     branches: [feature/miniapp-2-jackside-bridge]
-    paths: ['app/miniapp_bridge.py','app/main.py','tests/test_miniapp_bridge.py','.github/workflows/miniapp-bridge.yml']
+    paths: ['app/miniapp_bridge.py','app/main.py','tests/test_miniapp_bridge.py','tests/test_miniapp_growth.py','.github/workflows/miniapp-bridge.yml']
 permissions:
   contents: read
 jobs:
@@ -16,4 +16,4 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt
       - run: python -m compileall app/miniapp_bridge.py app/main.py
-      - run: pytest -q tests/test_miniapp_bridge.py
+      - run: pytest -q tests/test_miniapp_bridge.py tests/test_miniapp_growth.py
