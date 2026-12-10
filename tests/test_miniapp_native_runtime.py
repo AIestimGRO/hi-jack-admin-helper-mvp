@@ -341,6 +341,7 @@ def test_rank_evidence_uses_only_exact_modern_member_submissions(native,monkeypa
     assert res.status_code==200,res.text
     data=res.json()
     assert data["coverage"]=="modern_member_attempts_partial" and data["unmatched_submissions"]==1
+    assert data["first_recorded_completion"]["submission_id"]==data["attempts"][0]["submission_id"]
     assert len(data["attempts"])==1 and data["attempts"][0]["attempt_id"]==aid
     assert data["attempts"][0]["perfect"] is True and data["attempts"][0]["first_recorded_attempt"] is True
     assert data["referrals"][0]["inviter_id"]==a[0] and data["referrals"][0]["invitee_id"]==b[0]
@@ -350,3 +351,14 @@ def test_rank_evidence_uses_only_exact_modern_member_submissions(native,monkeypa
     res=client.post(url,json=body,headers=AUTH)
     assert res.status_code==200 and res.json()["attempts"]==[] and res.json()["excluded_attempts"]==1
     assert client.post(url,json={"principal":{**p,"client_id":b[0]}},headers=AUTH).status_code==404
+
+
+def test_rank_evidence_does_not_hide_earlier_legacy_completion(native,monkeypatch):
+    settings,client,p,a,b,code=native
+    monkeypatch.setenv("HJC_MINIAPP_RANK_EVIDENCE_ENABLED","true")
+    with transaction(settings.db_path) as conn:
+        old=conn.execute("""INSERT INTO quiz_submissions(campaign_code,client_id,phone_raw,phone_local,answers_json,
+            correct_count,max_correct_count,ip_hash,created_at) VALUES('legacy',?,'synthetic','synthetic','{}',1,1,'test','2020-01-01 10:00:00')""",(a[0],)).lastrowid
+    data=client.post("/api/miniapp-bridge/v3/rank-evidence",json={"principal":p},headers=AUTH).json()
+    assert data["attempts"]==[]
+    assert data["first_recorded_completion"]=={"submission_id":old,"recorded_at":"2020-01-01T10:00:00+00:00"}

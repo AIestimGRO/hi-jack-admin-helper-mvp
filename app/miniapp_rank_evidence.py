@@ -90,13 +90,23 @@ def evidence(db_path,principal):
             try:at=timestamp(e["created_at"])
             except (ValueError,TypeError):raise HTTPException(409,"invalid_attribution") from None
             referrals.append({"event_id":e["id"],"inviter_id":e["referrer_client_id"],"invitee_id":e["invited_client_id"],"recorded_at":at})
+        # Earliest recorded completed submission across ALL source campaigns.
+        # If it lacks verified modern evidence, the consumer cannot infer that
+        # a later modern completion was the invitee's first.
+        earliest=conn.execute("""SELECT id,created_at FROM quiz_submissions
+            WHERE client_id=? AND main_round_completed=1 AND max_correct_count>0
+                AND is_duplicate=0 AND timed_out=0 ORDER BY julianday(created_at),id LIMIT 1""",(cid,)).fetchone()
+        first_recorded=None
+        if earliest:
+            try:first_recorded={"submission_id":earliest["id"],"recorded_at":timestamp(earliest["created_at"])}
+            except (ValueError,TypeError):raise HTTPException(409,"invalid_completion_timestamp") from None
         # Legacy/unlinked submissions are counted only as missing coverage.
         unmatched=conn.execute("""SELECT COUNT(*) FROM quiz_submissions s LEFT JOIN quiz_attempts a ON a.id=s.attempt_id
             WHERE s.client_id=? AND (a.id IS NULL OR a.client_id IS NULL OR a.client_id<>s.client_id)""",(cid,)).fetchone()[0]
         return {"schema_version":1,"source_instance":principal.source_instance,"identity_id":str(principal.identity_id),
             "client_id":cid,"observed_at":datetime.now(timezone.utc).isoformat(),
             "coverage":"modern_member_attempts_partial","attempts":events,"referrals":referrals,
-            "excluded_attempts":excluded,"unmatched_submissions":int(unmatched)}
+            "excluded_attempts":excluded,"unmatched_submissions":int(unmatched),"first_recorded_completion":first_recorded}
 
 
 def install(api,app):
