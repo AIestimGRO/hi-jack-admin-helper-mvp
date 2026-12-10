@@ -1,0 +1,113 @@
+"""Isolated read-only bridge for existing, separately verified member mappings.
+
+No creation, account linking, login grants, wallet edits, or award writes.
+A dedicated machine credential is required; never expose this path publicly.
+"""
+import hmac
+import os
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+PREFIX = "/api/miniapp-bridge/v1"
+INSTANCE = re.compile(r"[A-Za-z0-9_-]{16,80}")
+
+
+class MemberQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: int = Field(strict=True, gt=0, le=2**63-1)
+    telegram_id: str = Field(pattern=r"^[1-9][0-9]{0,15}$")
+    source_instance: str = Field(pattern=r"^[A-Za-z0-9_-]{16,80}$")
+
+
+def _authorized(request):
+    token = os.getenv("HJC_MINIAPP_BRIDGE_TOKEN", "")
+    instance = os.getenv("HJC_MINIAPP_BRIDGE_INSTANCE", "")
+    hosts = {h.strip().lower() for h in os.getenv("HJC_MINIAPP_BRIDGE_HOSTS", "").split(",") if h.strip()}
+    if (os.getenv("HJC_MINIAPP_BRIDGE_ENABLED") != "true" or len(token) < 32
+            or not INSTANCE.fullmatch(instance) or request.url.hostname not in hosts):
+        raise HTTPException(404, "not_found")
+    if not hmac.compare_digest(request.headers.get("authorization", "").encode(), ("Bearer " + token).encode()):
+        raise HTTPException(401, "unauthorized")
+    return instance
+
+
+def read_member(db_path, query):
+    with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        # No lookup by phone, nickname, email or unverified app_user_id.
+        # Both supplied IDs must match a single active existing member.
+        matches = conn.execute("""
+            SELECT c.id, c.telegram_user_id, a.is_active, a.email_verified_at
+            FROM clients c LEFT JOIN member_accounts a ON a.client_id=c.id
+            WHERE c.telegram_user_id=?
+        """, (query.telegram_id,)).fetchall()
+        if (len(matches) != 1 or matches[0]["id"] != query.client_id
+                or matches[0]["is_active"] != 1 or not matches[0]["email_verified_at"]):
+            raise HTTPException(404, "mapping_unavailable")
+        balance = conn.execute("SELECT COALESCE(SUM(amount),0) FROM jackcoin_ledger WHERE client_id=?",
+                               (query.client_id,)).fetchone()[0]
+        # Submission observations only: campaign versions, daily releases and
+        # anti-cheat evidence must be normalized before rank qualification.
+        stats = conn.execute("""
+            SELECT COUNT(*) AS completed_submissions,
+                   COALESCE(SUM(CASE WHEN correct_count=max_correct_count THEN 1 ELSE 0 END),0) AS perfect_submissions
+            FROM quiz_submissions
+            WHERE client_id=? AND main_round_completed=1 AND max_correct_count>0
+                AND is_duplicate=0 AND timed_out=0
+        """, (query.client_id,)).fetchone()
+        return {"schema_version":1, "source_instance":query.source_instance,
+                "client_id":query.client_id, "telegram_id":query.telegram_id,
+                "jc_balance":int(balance),
+                "recorded_completed_submissions":int(stats["completed_submissions"]),
+                "recorded_perfect_submissions":int(stats["perfect_submissions"]),
+                "rank_facts":None, "coverage":"recorded_submissions_not_unique_quizzes"}
+
+
+def build_bridge(db_path):
+    api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+
+    @api.middleware("http")
+    async def no_cache(request, call_next):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @api.exception_handler(sqlite3.Error)
+    async def source_error(request, exc):
+        return JSONResponse({"detail":"source_unavailable"},status_code=503)
+
+    @api.post(PREFIX + "/member-summary")
+    def summary(request: Request, query: MemberQuery):
+        if _authorized(request) != query.source_instance:
+            raise HTTPException(404,"mapping_unavailable")
+        return read_member(db_path, query)
+
+    return api
+
+
+class BridgeDispatch:
+    def __init__(self, app, integration):
+        self.app, self.integration = app, integration
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if scope["type"] == "http" and (path == "/api/miniapp-bridge" or path.startswith("/api/miniapp-bridge/")):
+            await self.integration(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
+def install_miniapp_bridge(app):
+    if not getattr(app.state, "miniapp_bridge_installed", False):
+        app.add_middleware(BridgeDispatch, integration=build_bridge(app.state.settings.db_path))
+        app.state.miniapp_bridge_installed = True
+    return app
