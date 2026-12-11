@@ -86,7 +86,7 @@ def test_weekly_directory_slot():
 
 def seed_inventory(inventory):
     insert_run(inventory.conn, "catalog", {
-        "products": [{"productId": "p", "name": "Water", "type": "GOODS",
+        "products": [{"productId": "p", "name": "Water", "type": "GOODS", "amountUnitId": "unit",
                       "defaultMinimumStoreBalanceLevel": 5}],
         "stores": [{"id": "s", "name": "Bar"}]})
     insert_run(inventory.conn, "stock", {"stock": [
@@ -96,7 +96,12 @@ def seed_inventory(inventory):
 def test_low_stock_is_review_not_order(inventory):
     seed_inventory(inventory)
     assert "Water" in report(inventory.conn, ORG, TODAY, "stock", query="water")
-    assert "Ниже настроенного минимума" in report(inventory.conn, ORG, TODAY, "stock")
+    text=report(inventory.conn, ORG, TODAY, "stock", now=NOW)
+    assert "Ниже настроенного минимума (подтверждённые расчётные остатки, только сверка): 1" in text
+    assert "Water — 2" in text and "минимум основной позиции 5" in text
+    stale=report(inventory.conn, ORG, TODAY, "stock", now=NOW+timedelta(hours=15))
+    assert "Отрицательные суммарные остатки: н/д" in stale
+    assert "Ниже настроенного минимума (подтверждённые расчётные остатки, только сверка): н/д" in stale
 
 
 def test_report_and_task_once_with_explicit_leadership_target(inventory, tmp_path, monkeypatch):
