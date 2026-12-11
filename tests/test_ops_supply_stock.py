@@ -112,3 +112,12 @@ def test_daily_negative_report_keeps_negative_net_and_missing_evidence_separate(
     c,s,cfg=inputs((5,-17,1))
     negatives,uncertain=negative_control(c,s,"org",cfg,stock_at=NOW.isoformat(),now=NOW+timedelta(hours=15))
     assert not negatives and len(uncertain)==1
+
+
+
+def test_stale_positive_stock_does_not_claim_confirmed_zero_negatives():
+    from ops_agent.supply_stock import negative_control_messages,negative_control_summary
+    c,s,cfg=inputs((5,2,1))
+    now=NOW+timedelta(hours=15)
+    assert "Отрицательные суммарные остатки: н/д" in negative_control_summary(c,s,"org",cfg,stock_at=NOW.isoformat(),now=now)
+    assert "Отрицательные суммарные остатки: н/д" in "\n".join(negative_control_messages(c,s,"org",cfg,stock_at=NOW.isoformat(),now=now))
