@@ -4,6 +4,16 @@ from datetime import datetime, timedelta
 from .iiko_discrepancies import _products, _quantity, audit_discrepancies, candidate_pairs
 from .stock_policy import catalog_config, controlled, norm
 
+def stock_snapshot_fresh(stock_at,now):
+    if not stock_at or not now:
+        return False
+    try:
+        age=now-datetime.fromisoformat(stock_at)
+        return timedelta(0)<=age<=timedelta(hours=14)
+    except (ValueError,TypeError):
+        return False
+
+
 def consolidated_stock(catalog,stock,org,config=None,*,stock_at=None,now=None):
     """Signed sum by approved physical product, store and unit.
     Missing source rows are unknown except explicitly verified zero-omission
@@ -28,12 +38,7 @@ def consolidated_stock(catalog,stock,org,config=None,*,stock_at=None,now=None):
             if controlled(products.get(main),config):pending.setdefault(main,[]).append(alias)
         pending.setdefault(alias,[]).extend(c["candidate_ids"] or [alias])
     observations={(r["store_id"],r["product_id"]):r for r in config.get("physical_counts",[])}
-    fresh=False
-    if stock_at and now:
-        try:
-            age=now-datetime.fromisoformat(stock_at)
-            fresh=timedelta(0)<=age<=timedelta(hours=14)
-        except (ValueError,TypeError):pass
+    fresh=stock_snapshot_fresh(stock_at,now)
     # Owner verified that the API omits zero balances for specific aliases.
     # Scope the exception to the confirmed SKU, main SKU and store. An explicit
     # positive/negative balance always wins; no cross-store or stale inference.
@@ -147,7 +152,8 @@ def negative_control(catalog,stock,org,config,*,stock_at,now):
 
 def negative_control_summary(catalog,stock,org,config,*,stock_at,now):
     negatives,uncertain=negative_control(catalog,stock,org,config,stock_at=stock_at,now=now)
-    text=f"Отрицательные суммарные остатки: {len(negatives)}"
+    count=str(len(negatives)) if stock_snapshot_fresh(stock_at,now) else "н/д (снимок не подтверждён)"
+    text=f"Отрицательные суммарные остатки: {count}"
     if uncertain:
         text+=f"; требуют отдельной сверки: {len(uncertain)}"
     return text
@@ -157,8 +163,9 @@ def negative_control_messages(catalog,stock,org,config,*,stock_at,now):
     from .iiko import MSK
     negatives,uncertain=negative_control(catalog,stock,org,config,stock_at=stock_at,now=now)
     local=now.astimezone(MSK)
+    count=str(len(negatives)) if stock_snapshot_fresh(stock_at,now) else "н/д (снимок не подтверждён)"
     header=(f"JACK • склад • {local:%d.%m.%Y}\n"
-            f"Отрицательные суммарные остатки: {len(negatives)}\n"
+            f"Отрицательные суммарные остатки: {count}\n"
             f"Снимок: {datetime.fromisoformat(stock_at).astimezone(MSK):%d.%m %H:%M} МСК")
     chunks=[header]
     def append(line):
