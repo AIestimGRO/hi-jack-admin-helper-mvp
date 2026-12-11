@@ -216,7 +216,7 @@ def discrepancy_text(catalog, stock, org, config):
     return "\n".join(lines)
 
 
-def report(conn, org, today, kind="daily", audit_config=None, query=""):
+def report(conn, org, today, kind="daily", audit_config=None, query="", *, now=None):
     catalog, cat_at, _ = latest(conn, org, "catalog")
     stock, stock_at, _ = latest(conn, org, "stock")
     include_discrepancies=audit_config is not None
@@ -234,16 +234,27 @@ def report(conn, org, today, kind="daily", audit_config=None, query=""):
                     selected.append(f"{stores[r['storeId']]}: {p.get('name')} — {r.get('quantity')} [{LABELS[stock_mode(p,audit_config)]}]")
             return "Исходные остатки iiko на " + str(stock_at or "н/д") + "\n" + ("\n".join(selected[:30]) or "Нет совпадений; отсутствие строки не означает нулевой остаток.")
         from .supply_stock import consolidated_stock, render_stock, negative_control, operational_issues
-        now=datetime.now(MSK)
+        now=now or datetime.now(MSK)
         groups=consolidated_stock(catalog,stock,org,audit_config,stock_at=stock_at,now=now)
         issues,uncertain=negative_control(catalog,stock,org,audit_config,stock_at=stock_at,now=now)
         low=operational_issues(catalog,stock,org,audit_config,stock_at=stock_at,now=now)
         if query:
             return "Консолидированные остатки iiko на " + str(stock_at or "н/д") + "\n" + render_stock(groups,query) + "\nРасчётный ориентир, не подтверждённое физическое наличие."
         counts = policy_counts(products.values(),audit_config)
+        from .supply_stock import stock_snapshot_fresh
+        fresh=bool(cat_at) and stock_snapshot_fresh(stock_at,now)
+        below_minimum=[]
+        for group in groups:
+            qty=group["estimated_quantity"]
+            product=products[group["product_id"]]
+            minimum=minimum_for_store(product,group["store_id"]) if product.get("type")=="GOODS" else None
+            if (not group["reasons"] and qty is not None and minimum is not None
+                    and 0 <= qty < minimum):
+                below_minimum.append(group)
         return ("Склад (учётные данные iiko): " + str(stock_at or "нет данных") +
-                "\nОтрицательные суммарные остатки: " + (str(len(issues)) if stock_at and cat_at else "н/д") +
+                "\nОтрицательные суммарные остатки: " + (str(len(issues)) if fresh else "н/д (снимок не подтверждён)") +
                 "\nОтдельная сверка отрицательных строк: " + (str(len(uncertain)) if stock_at and cat_at else "н/д") +
+                "\nНиже настроенного минимума (подтверждённые расчётные остатки, только сверка): " + (str(len(below_minimum)) if fresh else "н/д") +
                 "\nВсего групп для операционной проверки: " + (str(len(low)) if stock_at and cat_at else "н/д") +
                 f"\nВ каталоге: стандартный контроль {counts['standard']}; упрощённый {counts['simplified']}; исключённый {counts['excluded']}." +
                 "\n" + "\n".join(x[2] for x in low[:25]) +
