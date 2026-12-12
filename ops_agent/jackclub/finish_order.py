@@ -105,6 +105,41 @@ def assert_same_outcome(old,new,chronological):
             raise ValueError("Изменились игровые позиции или килы.")
 
 
+def verify_previous_receipt(archive,p):
+    from .engine import import_rows
+    old,snapshot=archive.load(p["artifact"])
+    wire=p["write_wire"]
+    receipt=p["write_receipt"]
+    preview=p["preview"]
+    if (archive.file_hash(p["artifact"])!=p["file_hash"] or old.fingerprint()!=p["artifact"]
+            or str(old.rules.tournament_id)!=str(p["tid"]) or snapshot.get("preview")!=preview
+            or wire.get("file_hash")!=p["file_hash"] or wire.get("calculation_hash")!=p["artifact"]
+            or wire.get("preview_hash")!=preview.get("preview_hash")
+            or wire.get("rows")!=list(import_rows(old)) or not wire.get("idempotency_key")
+            or receipt.get("revision")!=wire["idempotency_key"] or receipt.get("staging") is not False
+            or receipt.get("tournament_id")!=p["tid"] or receipt.get("rows")!=len(preview["rows"])):
+        raise ValueError("Предыдущая квитанция не связана с исходным Excel.")
+
+
+def verify_preview_result(preview,result,users):
+    wanted={x.card:x for x in result.players if card(x.card)}
+    identity={}
+    for user in users:
+        key=card(user.get("phone"))
+        if user.get("is_active") is True and key in wanted:
+            uid=user["id"]
+            if key in identity or uid in identity.values():
+                raise ValueError("Неоднозначный профиль участника.")
+            identity[key]=uid
+    rows={x["user_id"]:x for x in preview["rows"]}
+    if set(identity)!=set(wanted) or set(rows)!=set(identity.values()) or len(rows)!=len(preview["rows"]):
+        raise ValueError("Состав предварительного импорта не совпадает с расчётом.")
+    for key,player in wanted.items():
+        row=rows[identity[key]]
+        if Decimal(str(row["points"]))!=player.rating or Decimal(str(row["knockouts"]))!=player.kills:
+            raise ValueError("Очки предварительного импорта не совпадают с расчётом.")
+
+
 def verify_publication(read,tid,expected):
     """Fail closed if published tournament rows no longer match the reviewed baseline."""
     if not isinstance(expected,list) or not expected:
