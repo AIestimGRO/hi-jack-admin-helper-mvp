@@ -13,7 +13,7 @@ from .multichat import observation_text
 from .owner_capabilities import authenticated
 from .jackclub.engine import card, classify, PHONE, MSK
 
-DOC=re.compile(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(?::(?:pre|watch))?(?::r[1-9]\d*)?")
+DOC=re.compile(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(?::(?:pre|watch|copy))?(?::r[1-9]\d*)?")
 ANSWER=re.compile(r"owner-rating-issues:([1-9]\d*):[1-9]\d*")
 # Fast paths must match the entire request, not a keyword inside a compound question.
 QUERY=re.compile(r"(?:(?:а\s+)?(?:какие(?:\s+(?:именно|конкретно))?|что за)\s+(?:вопросы|ошибки|проблемы)(?:\s+(?:к\s+исходным\s+данным|в\s+(?:этом\s+)?отч[её]те|по\s+(?:этому\s+)?отч[её]ту))?|(?:перечисли|покажи)\s+(?:все\s+)?(?:вопросы|ошибки|причины\s+блокировки)|почему\s+импорт\s+заблокирован)[.!? ]*",re.I)
