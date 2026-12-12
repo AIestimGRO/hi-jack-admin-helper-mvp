@@ -151,10 +151,6 @@ def _participant_profiles(result,users):
     for user in users:
         identity=card(user.get("phone"))
         if identity in players and user.get("is_active") is True:
-            uid=user.get("id")
-            if type(uid) is not int or uid<=0:
-                # Older test/read fixtures can still supply exact names.
-                uid=None
             if identity in profiles:
                 raise FinishOrderError("Неоднозначная привязка профиля участника.")
             profiles[identity]=user
@@ -205,7 +201,7 @@ def _suggest_players(result,users,selector,exact):
     players,profiles=_participant_profiles(result,users)
     key=norm(selector)
     tokens=re.findall(r"\w+",key)
-    if not tokens or key.startswith("id:"):
+    if not tokens or (key.startswith("id:") and not exact):
         return []
     found=[]
     for identity,player in players.items():
@@ -306,7 +302,7 @@ def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=Fal
     before=[x.card for x in ordered]
     if mode=="rank_swap":
         if abs(before.index(a)-before.index(b))!=1:
-            raise FinishOrderError("Игроки не соседние: уточни, нужно ли переместить одного игрока с пересчётом промежуточных мест.")
+            raise FinishOrderError("Игроки не соседние. Если нужно переместить первого сразу ниже второго с пересчётом промежуточных мест, используй /jc_rank_order вместо /jc_rank_swap.")
         after=list(before)
         ia,ib=before.index(a),before.index(b)
         if ia>ib:
