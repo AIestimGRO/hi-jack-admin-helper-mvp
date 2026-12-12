@@ -357,3 +357,35 @@ def test_natural_order_binds_only_unique_current_delivered_report(saved,monkeypa
     request=desk.get(8)[2]["finish_recalc"]
     assert request["mode"]=="rank_after" and request["natural"] is True
     assert request["artifact"]==p["artifact"] and request["revision"]==1
+
+
+def test_typos_produce_private_choices_but_never_executable_patch(saved):
+    from ops_agent.jackclub.finish_order import identity_choices,FinishOrderError
+    archive,p,old,_,users=saved
+    for i,user in enumerate(users,1):
+        user["id"]=i
+    users[3]["nickname"]="Артем"
+    users[2]["nickname"]="Максим TEST"
+    with pytest.raises(FinishOrderError) as err:
+        propose(archive,p,users,"Артемм","Максима test",456,mode="rank_swap",natural=True)
+    message=str(err.value)
+    assert "/jc_rank_swap 131 id:4 | id:3" in message
+    assert "Артем" in message and "Максим TEST" in message
+    assert all(identity not in message for identity in CARDS)
+    assert archive.load(p["artifact"])[0].fingerprint()==old.fingerprint()
+    _,new,_=propose(archive,p,users,"id:4","id:3",456,mode="rank_swap")
+    assert [x.card for x in new.players]==[CARDS[2],CARDS[3],CARDS[1],CARDS[0]]
+    assert identity_choices(old,users,"id:4","id:3","rank_after")== (CARDS[3],CARDS[2])
+
+
+def test_nonadjacent_typo_suggestion_requires_explicit_move(saved):
+    from ops_agent.jackclub.finish_order import FinishOrderError
+    archive,p,old,_,users=saved
+    for i,user in enumerate(users,1):
+        user["id"]=i
+    users[3]["nickname"]="Артем"
+    users[1]["nickname"]="Максим TEST"
+    with pytest.raises(FinishOrderError) as err:
+        propose(archive,p,users,"Артемм","Максима test",456,mode="rank_swap",natural=True)
+    assert "не соседние" in str(err.value)
+    assert "/jc_rank_order 131 id:4 | id:2" in str(err.value)
