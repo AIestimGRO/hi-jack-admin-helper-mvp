@@ -41,9 +41,15 @@ def enqueue(desk,i,p,actor,kind,*,tables=None):
     state=desk.get(i)[1]
     if kind=="prepare":
         session=p.get("session_recalc")
-        allowed=(state=="tables" and not session) or (
-            state=="blocked" and session and actor in {desk.s.owner_user_id,desk.artem}
-            and tables==p.get("tables") and session["patch"]["actor"]==actor)
+        finish=p.get("finish_recalc")
+        allowed=(state=="tables" and not session and not finish) or (
+            state=="blocked" and session and not finish and actor in {desk.s.owner_user_id,desk.artem}
+            and tables==p.get("tables") and session["patch"]["actor"]==actor) or (
+            finish and not session and state in {"owner","verified","blocked","rejected","approved_read_only"}
+            and state==finish.get("prior_state") and actor==desk.s.owner_user_id
+            and tables==p.get("tables") and p.get("revision")==finish.get("revision")
+            and p.get("artifact")==finish.get("artifact") and p.get("file_hash")==finish.get("file_hash")
+            and p.get("raw_events_hash")==finish.get("raw_hash"))
         if not allowed or actor not in desk.reviewers or tables not in (2,3): raise ValueError("Invalid calculation request")
     elif kind=="publish":
         if state!="approved_pending" or actor!=desk.s.owner_user_id: raise ValueError("Invalid publication request")
@@ -55,7 +61,7 @@ def enqueue(desk,i,p,actor,kind,*,tables=None):
       VALUES(?,?,?,?,?,?,'pending',?,?)""",(i,p["revision"],kind,actor,tables,json.dumps(p,ensure_ascii=False),now,now)).lastrowid
     if kind=="prepare": desk.save(i,"calculating",p,actor)
     elif kind=="recheck": desk.save(i,"rechecking",p,actor)
-    target=desk.staff if kind=="prepare" else desk.s.owner_user_id
+    target=desk.staff if kind=="prepare" and not p.get("finish_recalc") else desk.s.owner_user_id
     desk.queue(f"work-accepted:{wid}",target,f"{p['title']} #{p['tid']}: "+({"prepare":"расчёт","publish":"импорт и сверка","recheck":"проверка правил"}[kind])+" поставлен в очередь. Можно продолжать общение с Джеком.")
     return True
 
@@ -83,7 +89,13 @@ def fail(desk,row,error):
         status="uncertain" if kind=="publish" and state=="approved_pending" else "failed"
         desk.db.execute("UPDATE jc_rating_work SET status=?,error=?,updated=? WHERE id=?",(status,error,time.time(),row["id"]))
         if kind=="prepare" and same and state=="calculating":
-            if p.pop("session_recalc",None):
+            finish=p.pop("finish_recalc",None)
+            if finish:
+                desk.save(row["job_id"],finish["prior_state"],p,row["actor"])
+                desk.audit(row["job_id"],row["actor"],"finish_order_recalculation_failed")
+                desk.queue(f"finish-order-failed:{row['id']}",desk.s.owner_user_id,
+                    "Порядок не изменён. Проверь точные никнеймы, актуальность Excel и наличие одной однозначной строки Finishgame у каждого игрока. При расхождении опубликованных данных нужна отдельная сверка.")
+            elif p.pop("session_recalc",None):
                 desk.save(row["job_id"],"blocked",p,row["actor"])
                 desk.audit(row["job_id"],row["actor"],"session_clarification_recalculation_failed")
             else:
