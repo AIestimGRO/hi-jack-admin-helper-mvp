@@ -304,21 +304,32 @@ class ClubDesk:
 
     def handle_finish_order(self,update,message,chat,sender,text):
         """Reserve a report-bound relative order correction; only the owner may request it."""
-        from .finish_order import parse_request
+        from .finish_order import parse_intent,looks_like_order,recent_order_report
         from .rating_worker import enabled,enqueue,pending
         from ..owner_report_context import receipt,report_doc,latest_job
         if not self.cfg or not owner_capabilities.authenticated(self.s,message):
             return False
-        request=parse_request(text)
-        if not request and not re.match(r"^/jc_finish_order(?:@\w+)?(?:\s|$)",text.strip(),re.I):
+        request=parse_intent(text)
+        if not request and not looks_like_order(text):
             return False
         if not self.store.record_update(update):
             return True
-        usage="Ответь на актуальный Excel: Джек, порядок вылета: точный ник вылетевшего позже | точный ник вылетевшего раньше. Или /jc_finish_order ID позже | раньше."
+        usage=("В итоговом рейтинге: /jc_rank_order ID ник ниже | ник выше. "
+               "В порядке вылета: /jc_finish_order ID ник вылетевшего позже | ник вылетевшего раньше. "
+               "Можно ответить обычной фразой на актуальный Excel.")
         try:
-            if not request or not enabled():
-                raise ValueError("Нужна корректная команда и работающий расчётный сервис.")
-            tid,moved,anchor=request
+            if not request:
+                self.queue(f"finish-order-request:{update}",sender,
+                           "Понял, речь о порядке игроков. Уточни направление и точные ники. "+usage)
+                return True
+            if not enabled():
+                raise ValueError("Нужен работающий расчётный сервис.")
+            tid,moved,anchor,mode=request
+            if mode=="ambiguous":
+                self.queue(f"finish-order-request:{update}",sender,
+                           "Уточни, игрок должен стоять ниже в итоговом рейтинге (хуже место) или вылетел позже (лучше место)? "
+                           "Эти порядки обратные. "+usage+" Ничего не изменено.")
+                return True
             if message.get("reply_to_message") is not None:
                 bound=report_doc(self.db,sender,receipt(self.db,sender,message))
                 if not bound:
@@ -332,7 +343,10 @@ class ClubDesk:
                 if not found: raise ValueError("Расчёт турнира не найден.")
                 job,p=found
             else:
-                raise ValueError("Укажи турнир или ответь на его Excel.")
+                found=recent_order_report(self.db,sender)
+                if not found:
+                    raise ValueError("Нет единственного актуального доставленного Excel за последние 24 часа. Укажи турнир или ответь на его отчёт.")
+                job,p=found
             current=latest_job(self.db,p["tid"])
             if not current or current[0]["id"]!=job["id"]:
                 raise ValueError("Есть более новый расчёт турнира.")
@@ -341,13 +355,17 @@ class ClubDesk:
             if (not p.get("artifact") or not p.get("file_hash") or not p.get("raw_events_hash")
                     or p.get("tables") not in (2,3) or (p.get("write_wire") and job["state"]!="verified")):
                 raise ValueError("Нужна сверка исходного расчёта или предыдущего импорта.")
-            req={"moved":moved,"anchor":anchor,"prior_state":job["state"],"artifact":p["artifact"],
+            req={"moved":moved,"anchor":anchor,"mode":mode,
+                 "natural":not text.strip().startswith("/"),"prior_state":job["state"],"artifact":p["artifact"],
                  "file_hash":p["file_hash"],"revision":p["revision"],"raw_hash":p["raw_events_hash"]}
             p=dict(p,finish_recalc=req)
             if not enqueue(self,job["id"],p,sender,"prepare",tables=p["tables"]):
                 raise ValueError("Расчёт уже выполняется.")
             self.audit(job["id"],sender,"finish_order_requested")
-            reply=f"#{p['tid']}: проверю точные Finishgame и подготовлю новый расчёт. Уже опубликованные очки не изменятся до отдельного утверждения."
+            direction={"finish_after":"позже по вылету (лучше место)",
+                       "rank_after":"сразу ниже в итоговом рейтинге (хуже место)",
+                       "rank_swap":"обмен соседних мест в итоговом рейтинге"}[mode]
+            reply=f"#{p['tid']}, версия {p['revision']}: {direction}. Проверю участников и подготовлю новый расчёт. Уже опубликованные очки не изменятся до отдельного утверждения."
         except (ValueError,KeyError,TypeError,OSError):
             reply="Не удалось безопасно привязать исправление к актуальному расчёту. Рейтинг не изменён. "+usage
         self.queue(f"finish-order-request:{update}",sender,reply)
@@ -436,7 +454,8 @@ class ClubDesk:
             elif any(x.get("rankings_calculated") is not False for x in read.pages(f"/tournaments/{p['tid']}/participants/")):
                 raise ValueError("unexpected external publication")
             old,planned,patches=propose(self.archive(),p,list(read.pages("/users/")),finish_request["moved"],
-                                        finish_request["anchor"],actor)
+                                        finish_request["anchor"],actor,
+                                        mode=finish_request.get("mode","finish_after"),natural=finish_request.get("natural",False))
             tables_actor=old.rules.tables_confirmed_by
             if (tables_actor not in self.reviewers or old.rules.tables!=tables
                     or old.rules.bank_base!=p.get("bank_base") or old.rules.prize_places!=p.get("prize_places")
