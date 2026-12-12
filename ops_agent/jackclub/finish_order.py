@@ -27,25 +27,117 @@ def parse_request(text):
     return None
 
 
-def resolve_player(result, users, selector):
+# The leaderboard runs in reverse chronological Finishgame order. Never
+# silently reinterpret "after in the rating" as "eliminated after".
+_ORDER_SELECTOR=r'[^|«»"\n.!?;:]{1,100}?'
+_ORDER_VERB=r"(?:поменя(?:й|ть)|перестав(?:ь|ить)|замен(?:и|ить)|смен(?:и|ить)|постав(?:ь|ить)|исправ(?:ь|ить)|скорректиру(?:й|вать)|поправ(?:ь|ить)|сдвин(?:ь|уть))"
+_ORDER_WORDS=r"(?:долж(?:ен|на)(?:\s+(?:быть|стоять|идти|находиться))?|(?:надо|нужно)\s+(?:поставить|переставить)|(?:постав(?:ь|ить)|ид[её]т|стоит|следует|будет|находится|расположить|расположен(?:а)?))"
+_ORDER_SCOPE=r"(?:в\s+(?:расч[её]те\s+рейтинга|рейтинге|итоговой\s+таблице|таблице\s+рейтинга|результатах(?:\s+турнира)?))"
+_ORDER_HYPOTHETICAL=re.compile(r"\b(?:если|допустим|предположим|может|возможно|наверное|кажется|не\s+(?:надо|нужно|должен|должна|меняй|поменяй|ставь))\b",re.I)
+
+
+def parse_intent(text):
+    """Return a fully scoped deterministic intent, or None.
+
+    Legacy slash command and explicit elimination language retain their
+    historical semantics. The new ranking command moves the FIRST player in
+    leaderboard order; it is not implemented by exchanging the arguments.
+    """
+    raw=text.strip()
+    if not raw or len(raw)>600 or _ORDER_HYPOTHETICAL.search(raw) or "?" in raw:
+        return None
+    explicit=parse_request(raw)
+    if explicit:
+        return (*explicit,"finish_after")
+    m=re.fullmatch(r"/jc_rank_order(?:@\w+)?\s+([1-9]\d{0,8})\s+([^|\n]{1,100})\|([^|\n]{1,100})",raw,re.I)
+    if m:
+        return int(m[1]),m[2].strip(),m[3].strip(),"rank_after"
+    raw=re.sub(r"^джек[,!: ]+\s*","",raw,flags=re.I)
+    raw=raw.rstrip(".!").strip()
+    m=re.fullmatch(r"(?:порядок\s+(?:в\s+рейтинге|мест)):\s*([^|\n]{1,100})\|([^|\n]{1,100})",raw,re.I)
+    if m:
+        return None,m[1].strip(),m[2].strip(),"rank_after"
+    # Explicit swap-like requests commonly contain "поменять игроков
+    # местами в расчете рейтинга", followed by the desired relative order.
+    # Only the verified adjacent swap is allowed for this wording.
+    prefix=rf"{_ORDER_VERB}(?:\s+(?:двух\s+)?(?:игроков|участников|их|позиции|места))?\s+местами\s+{_ORDER_SCOPE}\s*[,.:—–-]?\s*"
+    m=re.fullmatch(prefix+rf'[«"]?({_ORDER_SELECTOR})[»"]?\s+(?:{_ORDER_WORDS}\s+)?(?:сразу\s+)?после\s+[«"]?({_ORDER_SELECTOR})[»"]?',raw,re.I)
+    if m:
+        return None,m[1].strip(),m[2].strip(),"rank_swap"
+    # Scope can precede or follow the actual order statement.
+    body=rf'[«"]?({_ORDER_SELECTOR})[»"]?\s+{_ORDER_WORDS}\s+(?:сразу\s+)?после\s+[«"]?({_ORDER_SELECTOR})[»"]?'
+    for pattern in (rf"(?:{_ORDER_VERB}\s+(?:порядок\s+)?)?{_ORDER_SCOPE}\s*[,.:—–-]?\s*"+body,
+                    body+rf"\s+{_ORDER_SCOPE}",
+                    rf"{_ORDER_VERB}\s+[«\"]?({_ORDER_SELECTOR})[»\"]?\s+(?:сразу\s+)?после\s+[«\"]?({_ORDER_SELECTOR})[»\"]?\s+{_ORDER_SCOPE}"):
+        m=re.fullmatch(pattern,raw,re.I)
+        if m:
+            return None,m[1].strip(),m[2].strip(),"rank_after"
+    # Bare relational wording is directionally ambiguous, so intercept it
+    # locally and request the one missing semantic distinction.
+    m=re.fullmatch(body,raw,re.I)
+    if m:
+        return None,m[1].strip(),m[2].strip(),"ambiguous"
+    return None
+
+
+def looks_like_order(text):
+    """Catch clear correction attempts outside the grammar, not read questions."""
+    raw=text.strip()
+    if not raw or len(raw)>1000 or "?" in raw or _ORDER_HYPOTHETICAL.search(raw):
+        return False
+    if re.match(r"^/jc_(?:finish|rank)_order(?:@\w+)?(?:\s|$)",raw,re.I):
+        return True
+    return bool(re.search(r"\b(?:finishgame|финишгейм|вылета|рейтинга|рейтинге|местами)\b",raw,re.I)
+                and re.search(r"\b(?:после|перед|выше|ниже|местами)\b",raw,re.I)
+                and re.search(rf"\b(?:{_ORDER_VERB}|{_ORDER_WORDS}|вылетел(?:а)?)\b",raw,re.I))
+
+
+def _genitive_alias(value):
+    """One deterministic Russian first-name inflection, full suffix retained.
+
+    The alias is only used for natural language, not slash commands. Collisions
+    across exact and inflected forms are rejected, never guessed.
+    """
+    words=norm(value).split()
+    if not words or not re.fullmatch(r"[а-я]{2,40}",words[0]):
+        return None
+    first=words[0]
+    if first.endswith("й") or first.endswith("ь"):
+        gen=first[:-1]+"я"
+    elif first.endswith("а"):
+        gen=first[:-1]+("и" if first[-2] in "гкхжчшщ" else "ы")
+    elif first.endswith("я"):
+        gen=first[:-1]+"и"
+    elif first[-1] in "бвгджзклмнпрстфхцчшщ":
+        gen=first+"а"
+    else:
+        return None
+    return " ".join([gen,*words[1:]])
+
+
+def resolve_player(result, users, selector, *, inflection=False):
     key=norm(selector)
     if not key:
         raise ValueError("Укажи точное имя или никнейм из отчёта.")
-    candidates={p.card for p in result.players if card(p.card) and norm(p.name)==key}
+    def matches(value):
+        return norm(value)==key or (inflection and _genitive_alias(value)==key)
+    candidates={p.card for p in result.players if card(p.card) and matches(p.name)}
     players={p.card for p in result.players if card(p.card)}
     for user in users:
         identity=card(user.get("phone"))
-        if identity in players and user.get("is_active") is True and key in {
-            norm(user.get("nickname") or ""),norm(user.get("username") or "")
-        }:
+        if identity in players and user.get("is_active") is True and any(
+            matches(value) for value in (user.get("nickname") or "",user.get("username") or "")
+        ):
             candidates.add(identity)
     if len(candidates)!=1:
         raise ValueError("Имя отсутствует или неоднозначно; используй точный никнейм участника.")
     return next(iter(candidates))
 
 
-def propose(archive,p,users,moved,anchor,actor):
-    """Verify immutable report, then move one player immediately after another."""
+def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=False):
+    """Verify immutable report and apply the requested relative order."""
+    if mode not in {"finish_after","rank_after","rank_swap"}:
+        raise ValueError("Не определено направление порядка.")
     artifact=p["artifact"]
     if archive.file_hash(artifact)!=p["file_hash"]:
         raise ValueError("Изменился исходный Excel.")
@@ -61,7 +153,7 @@ def propose(archive,p,users,moved,anchor,actor):
     if old.rules.bank_base is None or old.rules.prize_places is None:
         raise ValueError("Не подтверждены независимые параметры банка и призовых мест.")
     a=resolve_player(old,users,moved)
-    b=resolve_player(old,users,anchor)
+    b=resolve_player(old,users,anchor,inflection=natural)
     if a==b:
         raise ValueError("Это один и тот же игрок.")
     ordered=sorted(old.players,key=lambda player:stamp(player.finish))
@@ -69,10 +161,18 @@ def propose(archive,p,users,moved,anchor,actor):
     if len(slots)!=len(set(slots)):
         raise ValueError("Есть неоднозначные времена вылета; сначала уточни их порядок.")
     before=[x.card for x in ordered]
-    after=[x for x in before if x!=a]
-    after.insert(after.index(b)+1,a)
+    if mode=="rank_swap":
+        if abs(before.index(a)-before.index(b))!=1:
+            raise ValueError("Игроки не соседние: уточни, нужно ли переместить одного игрока с пересчётом промежуточных мест.")
+        after=list(before)
+        ia,ib=before.index(a),before.index(b)
+        if ia>ib:
+            after[ia],after[ib]=after[ib],after[ia]
+    else:
+        after=[x for x in before if x!=a]
+        after.insert(after.index(b)+(1 if mode=="finish_after" else 0),a)
     if before==after:
-        raise ValueError("В исходном расчёте игрок уже вылетел сразу после указанного участника.")
+        raise ValueError("В исходном расчёте игрок уже занимает указанный порядок.")
     lookup={x.card:x for x in ordered}
     ids=set()
     patches=[]
