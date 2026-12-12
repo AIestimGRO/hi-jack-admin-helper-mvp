@@ -102,7 +102,7 @@ def test_employee_copy_delivery_guard_after_owner_approval_and_revision_changes(
     db.execute("INSERT INTO jc_documents VALUES(1,123,'artifact','hash')")
     settings=SimpleNamespace(owner_user_id=456,sending_enabled=True)
     store=SimpleNamespace(conn=db)
-    row={"id":1,"target_chat_id":123,"event_key":"jc:doc:1:2:123:watch"}
+    row={"id":1,"target_chat_id":123,"event_key":"jc:doc:1:2:123:copy"}
     with patch("ops_agent.jackclub.desk.config",return_value=(-200,-100,123,{456})):
         assert outgoing_allowed(settings,store,row)
         assert not outgoing_allowed(settings,store,dict(row,event_key="jc:doc:1:2:123"))
@@ -128,7 +128,7 @@ def test_verified_report_resend_to_employee_is_copy_only(saved):
     desk.queue=Mock()
     desk.resend_excel(131,456,101,to_artem=True)
     assert desk.doc.call_args.args[2]==123 and desk.doc.call_args.args[4]==[]
-    assert desk.doc.call_args.kwargs["watch"] is True
+    assert desk.doc.call_args.kwargs["informational"] is True
     desk.audit.assert_called_once_with(8,456,"excel_resend_to_employee")
     assert desk.db.execute("SELECT state,payload FROM jc_jobs").fetchone()==("verified",json.dumps(p))
     desk.doc.reset_mock()
