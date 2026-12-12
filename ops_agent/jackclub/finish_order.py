@@ -92,6 +92,32 @@ def looks_like_order(text):
                 and re.search(rf"\b(?:{_ORDER_VERB}|{_ORDER_WORDS}|вылетел(?:а)?)\b",raw,re.I))
 
 
+def recent_order_report(db,owner):
+    """Use a unique CURRENT report delivered privately within 24 hours.
+
+    Do not choose the most recent report from multiple tournaments; don't
+    interpret an old report as the current version of a calculation.
+    """
+    from ..owner_report_context import latest_job, report_doc
+    matches={}
+    rows=db.execute("""SELECT * FROM outgoing WHERE target_chat_id=?
+        AND sent_message_id IS NOT NULL AND sent_at IS NOT NULL
+        AND datetime(sent_at)>=datetime('now','-1 day') AND datetime(sent_at)<=datetime('now')
+        AND event_key LIKE 'jc:doc:%' ORDER BY id DESC""",(owner,)).fetchall()
+    for row in rows:
+        bound=report_doc(db,owner,row)
+        if not bound:
+            continue
+        _,job,p,doc,revision=bound
+        if p.get("revision")!=revision or p.get("artifact")!=doc["artifact"] or p.get("file_hash")!=doc["file_hash"]:
+            continue
+        latest=latest_job(db,p["tid"])
+        if not latest or latest[0]["id"]!=job["id"]:
+            continue
+        matches[job["id"]]=(job,p)
+    return next(iter(matches.values())) if len(matches)==1 else None
+
+
 def _genitive_alias(value):
     """One deterministic Russian first-name inflection, full suffix retained.
 
