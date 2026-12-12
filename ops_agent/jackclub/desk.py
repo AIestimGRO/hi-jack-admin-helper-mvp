@@ -433,8 +433,12 @@ class ClubDesk:
             old,planned,patches=propose(self.archive(),p,list(read.pages("/users/")),finish_request["moved"],
                                         finish_request["anchor"],actor)
             tables_actor=old.rules.tables_confirmed_by
-            if tables_actor not in self.reviewers:
-                raise ValueError("unverified rules confirmation")
+            if (tables_actor not in self.reviewers or old.rules.tables!=tables
+                    or old.rules.bank_base!=p.get("bank_base") or old.rules.prize_places!=p.get("prize_places")
+                    or old.rules.knockout_mode!=p["mechanics"]["knockout_mode"]
+                    or old.rules.bounty_multiplier!=p["mechanics"]["bounty_multiplier"]
+                    or old.rules.rating_multiplier!=Decimal(p["mechanics"]["rating_multiplier"])):
+                raise ValueError("unverified or changed rules confirmation")
             p["corrections"]=[*p.get("corrections",[]),*patches]
             p["correction_raw_hash"]=raw_hash
             p.pop("write_receipt",None)
@@ -468,12 +472,22 @@ class ClubDesk:
         p.pop("preview_error",None)
         live=rating_writer()
         writer=live or stage
+        if p.get("correction_baseline"):
+            from .finish_order import verify_publication
+            if not live:
+                raise ValueError("previous publication requires production verification")
+            verify_publication(read,p["tid"],p["correction_baseline"])
         p["preview_mode"]="live" if live else ("stage" if stage else "read_only")
         p.pop("write_wire",None)
         if result.ready and not open_rows and writer:
             prefix="" if live else "/stage"
-            try: p["preview"]=writer.post(f"{prefix}/tournaments/{p['tid']}/rating/preview/",{"rows":list(import_rows(result))})
+            try:
+                p["preview"]=writer.post(f"{prefix}/tournaments/{p['tid']}/rating/preview/",{"rows":list(import_rows(result))})
+                if p.get("correction_baseline"):
+                    from .finish_order import verify_replacement_preview
+                    verify_replacement_preview(p["preview"],p["correction_baseline"])
             except Exception as exc:
+                p["preview"]=None
                 from .client import ApiError
                 p["preview_error"]=str(exc) if isinstance(exc,ApiError) and re.fullmatch(r"HTTP [1-5][0-9]{2}|circuit open",str(exc)) else type(exc).__name__
                 if live and p["preview_error"]=="HTTP 403":
@@ -501,7 +515,8 @@ class ClubDesk:
         n=len(result.issues)
         text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, вопросов {n}, открытых позиций {open_rows}. Версия {p['revision']}."
         if p.get("finish_order_summary"):
-            text+="\n"+p["finish_order_summary"]
+            self.queue(f"finish-order-summary:{i}:{p['revision']}",self.s.owner_user_id,p["finish_order_summary"])
+            text+="\nПорядок вылета исправлен локально; изменения — отдельным сообщением."
             if p.get("correction_baseline"):
                 text+="\nЭто корректировка ранее опубликованного рейтинга. До утверждения прежние очки остаются в Mini App."
         if result.ready and not open_rows and (not live or p["preview"]):
@@ -540,11 +555,13 @@ class ClubDesk:
         read,stage=clients()
         live=rating_writer()
         writer=live or stage
-        if p.get("correction_baseline") and not p.get("write_wire"):
-            from .finish_order import verify_publication
-            if not live:
-                raise ValueError("previous publication requires production verification")
-            verify_publication(read,p["tid"],p["correction_baseline"])
+        if p.get("correction_baseline"):
+            from .finish_order import verify_publication,verify_replacement_preview
+            if not live or snapshot.get("preview")!=p.get("preview"):
+                raise ValueError("previous publication requires production verification and exact archived preview")
+            verify_replacement_preview(p["preview"],p["correction_baseline"])
+            if not p.get("write_wire"):
+                verify_publication(read,p["tid"],p["correction_baseline"])
         t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
         if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]:
             if p.get("write_wire"): raise ValueError("Rules changed after a write was attempted; verify receipt")
