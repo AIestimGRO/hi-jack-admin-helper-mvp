@@ -159,3 +159,57 @@ def test_failed_owner_correction_restores_verified_state_and_does_not_publish():
         publisher.publish_rating.assert_not_called()
         assert state=={"state":"verified","payload":p}
         assert not pending(db,8)
+
+
+def test_replacement_preview_is_exact_delta_and_requires_prior_totals():
+    from ops_agent.jackclub.finish_order import verify_replacement_preview
+    baseline=[{"user_id":1,"points":100,"knockouts":2},{"user_id":2,"points":50,"knockouts":1}]
+    preview={"preview_hash":"hash","rows":[{"user_id":1,"points":50,"knockouts":2},{"user_id":2,"points":100,"knockouts":1}],
+             "delta":[{"user_id":1,"points_delta":-50,"knockouts_delta":0},{"user_id":2,"points_delta":50,"knockouts_delta":0}],
+             "prior_user_totals":[{"user_id":i,"rating":500,"knockouts":10,"rating_initial":0,"knockouts_initial":0} for i in (1,2)]}
+    verify_replacement_preview(preview,baseline)
+    preview["delta"][1]["points_delta"]=100
+    with pytest.raises(ValueError):
+        verify_replacement_preview(preview,baseline)
+    preview["delta"][1]["points_delta"]=50
+    preview["prior_user_totals"].pop()
+    with pytest.raises(ValueError):
+        verify_replacement_preview(preview,baseline)
+
+
+def test_owner_command_reserves_exact_verified_revision_and_rejects_stale_reply(saved,monkeypatch):
+    archive,p,_,_,_=saved
+    monkeypatch.setenv("HJOPS_RATING_WORKER_ENABLED","true")
+    monkeypatch.setenv("HJOPS_OWNER_CONTROL_ENABLED","true")
+    p.update(revision=1,title="Synthetic",tables=2,raw_events_hash="raw",write_wire={"key":"old"})
+    desk=ClubDesk.__new__(ClubDesk)
+    desk.s=SimpleNamespace(owner_user_id=456,sending_enabled=True)
+    desk.artem=123
+    desk.staff=-100
+    desk.reviewers={123,456}
+    desk.cfg=True
+    desk.db=sqlite3.connect(":memory:")
+    desk.db.row_factory=sqlite3.Row
+    desk.db.execute("CREATE TABLE jc_jobs(id INTEGER,kind TEXT,state TEXT,payload TEXT)")
+    desk.db.execute("CREATE TABLE jc_documents(outgoing_id INTEGER,target INTEGER,artifact TEXT,file_hash TEXT)")
+    desk.db.execute("CREATE TABLE outgoing(id INTEGER,target_chat_id INTEGER,sent_message_id INTEGER,sent_at TEXT,event_key TEXT)")
+    ensure_schema(desk.db)
+    desk.db.execute("INSERT INTO jc_jobs VALUES(8,'rating','verified',?)",(json.dumps(p),))
+    desk.db.execute("INSERT INTO jc_documents VALUES(1,456,?,?)",(p["artifact"],p["file_hash"]))
+    desk.db.execute("INSERT INTO outgoing VALUES(1,456,10,'now','jc:doc:8:0:456')")
+    desk.queue=Mock()
+    desk.audit=Mock()
+    desk.store=Mock()
+    desk.store.record_update.return_value=True
+    desk.archive=lambda:archive
+    message={"chat":{"type":"private","id":456},"from":{"id":456,"is_bot":False},"reply_to_message":{"message_id":10}}
+    assert desk.handle_finish_order(1,message,456,456,"Джек, порядок вылета: Nick 1 | Nick 3")
+    assert not pending(desk.db,8)
+    desk.db.execute("UPDATE outgoing SET event_key='jc:doc:8:1:456'")
+    assert desk.handle_finish_order(2,message,456,456,"Джек, порядок вылета: Nick 1 | Nick 3")
+    assert pending(desk.db,8)
+    assert desk.get(8)[1]=="calculating"
+    request=desk.get(8)[2]["finish_recalc"]
+    assert request["revision"]==1 and request["artifact"]==p["artifact"]
+    assert request["prior_state"]=="verified"
+    assert desk.db.execute("SELECT kind FROM jc_rating_work").fetchone()[0]=="prepare"
