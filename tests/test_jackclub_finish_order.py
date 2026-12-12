@@ -276,7 +276,7 @@ def test_verified_correction_computes_preview_without_apply_and_retains_prior_re
 
 def test_natural_rating_and_finish_directions_are_not_interchangeable():
     from ops_agent.jackclub.finish_order import parse_intent,looks_like_order
-    assert parse_intent("Поменять игроков местами в расчете рейтинга Игрок А поставить после Игрока Б")==(
+    assert parse_intent("Надо поменять местами в расчете рейтинга Игрок А поставить после Игрока Б")==(
         None,"Игрок А","Игрока Б","rank_swap")
     assert parse_intent("В расчёте рейтинга Игрок А должен стоять сразу после Игрока Б.")==(
         None,"Игрок А","Игрока Б","rank_after")
