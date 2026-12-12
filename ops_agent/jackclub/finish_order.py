@@ -13,7 +13,7 @@ from .resolution import snapshot_events
 
 
 class FinishOrderError(ValueError):
-    """Safe, static explanation for an owner-facing validation failure."""
+    """Safe explanation for a private owner-facing validation failure."""
 
 
 def parse_request(text):
@@ -53,9 +53,9 @@ def parse_intent(text):
     explicit=parse_request(raw)
     if explicit:
         return (*explicit,"finish_after")
-    m=re.fullmatch(r"/jc_rank_order(?:@\w+)?\s+([1-9]\d{0,8})\s+([^|\n]{1,100})\|([^|\n]{1,100})",raw,re.I)
+    m=re.fullmatch(r"/jc_rank_(order|swap)(?:@\w+)?\s+([1-9]\d{0,8})\s+([^|\n]{1,100})\|([^|\n]{1,100})",raw,re.I)
     if m:
-        return int(m[1]),m[2].strip(),m[3].strip(),"rank_after"
+        return int(m[2]),m[3].strip(),m[4].strip(),("rank_swap" if m[1].casefold()=="swap" else "rank_after")
     raw=re.sub(r"^джек[,!: ]+\s*","",raw,flags=re.I)
     raw=raw.rstrip(".!").strip()
     m=re.fullmatch(r"(?:порядок\s+(?:в\s+рейтинге|мест)):\s*([^|\n]{1,100})\|([^|\n]{1,100})",raw,re.I)
@@ -89,7 +89,7 @@ def looks_like_order(text):
     raw=text.strip()
     if not raw or len(raw)>1000 or "?" in raw or _ORDER_HYPOTHETICAL.search(raw):
         return False
-    if re.match(r"^/jc_(?:finish|rank)_order(?:@\w+)?(?:\s|$)",raw,re.I):
+    if re.match(r"^/jc_(?:finish_order|rank_order|rank_swap)(?:@\w+)?(?:\s|$)",raw,re.I):
         return True
     return bool(re.search(r"\b(?:finishgame|финишгейм|вылета|рейтинга|рейтинге|местами)\b",raw,re.I)
                 and re.search(r"\b(?:после|перед|выше|ниже|местами)\b",raw,re.I)
@@ -145,23 +145,137 @@ def _genitive_alias(value):
     return " ".join([gen,*words[1:]])
 
 
-def resolve_player(result, users, selector, *, inflection=False):
+def _participant_profiles(result,users):
+    players={p.card:p for p in result.players if card(p.card)}
+    profiles={}
+    for user in users:
+        identity=card(user.get("phone"))
+        if identity in players and user.get("is_active") is True:
+            uid=user.get("id")
+            if type(uid) is not int or uid<=0:
+                # Older test/read fixtures can still supply exact names.
+                uid=None
+            if identity in profiles:
+                raise FinishOrderError("Неоднозначная привязка профиля участника.")
+            profiles[identity]=user
+    ids=[u["id"] for u in profiles.values() if type(u.get("id")) is int and u["id"]>0]
+    if len(ids)!=len(set(ids)):
+        raise FinishOrderError("Неоднозначный идентификатор профиля.")
+    return players,profiles
+
+
+def _exact_players(result,users,selector,inflection=False):
     key=norm(selector)
     if not key:
         raise FinishOrderError("Укажи точное имя или никнейм из отчёта.")
+    players,profiles=_participant_profiles(result,users)
+    id_match=re.fullmatch(r"id:([1-9]\d{0,12})",key)
+    if id_match:
+        return {k for k,u in profiles.items() if u.get("id")==int(id_match[1])}
     def matches(value):
         return norm(value)==key or (inflection and _genitive_alias(value)==key)
-    candidates={p.card for p in result.players if card(p.card) and matches(p.name)}
-    players={p.card for p in result.players if card(p.card)}
-    for user in users:
-        identity=card(user.get("phone"))
-        if identity in players and user.get("is_active") is True and any(
-            matches(value) for value in (user.get("nickname") or "",user.get("username") or "")
-        ):
+    candidates={k for k,p in players.items() if matches(p.name)}
+    for identity,user in profiles.items():
+        if any(matches(v) for v in (user.get("nickname") or "",user.get("username") or "")):
             candidates.add(identity)
+    return candidates
+
+
+def resolve_player(result, users, selector, *, inflection=False):
+    candidates=_exact_players(result,users,selector,inflection)
     if len(candidates)!=1:
         raise FinishOrderError("Имя отсутствует или неоднозначно; используй точный никнейм участника.")
     return next(iter(candidates))
+
+
+def _distance(a,b):
+    if max(len(a),len(b))>100:
+        return 101
+    row=list(range(len(b)+1))
+    for i,x in enumerate(a,1):
+        nxt=[i]
+        for j,y in enumerate(b,1):
+            nxt.append(min(nxt[-1]+1,row[j]+1,row[j-1]+(x!=y)))
+        row=nxt
+    return row[-1]
+
+
+def _suggest_players(result,users,selector,exact):
+    """Suggestions only: a typo/token overlap never authorizes a correction."""
+    players,profiles=_participant_profiles(result,users)
+    key=norm(selector)
+    tokens=re.findall(r"\w+",key)
+    if not tokens or key.startswith("id:"):
+        return []
+    found=[]
+    for identity,player in players.items():
+        u=profiles.get(identity,{})
+        uid=u.get("id")
+        if type(uid) is not int or uid<=0:
+            continue
+        vals=[player.name,*[u.get(k) or "" for k in ("nickname","username","first_name")]]
+        score=0
+        if identity in exact:
+            score=100
+        elif exact:
+            continue
+        else:
+            for v in vals:
+                n=norm(v)
+                if not n:
+                    continue
+                if n==key or _genitive_alias(v)==key:
+                    score=max(score,90)
+                elif _distance(key,n)<=1 and min(len(key),len(n))>=4:
+                    score=max(score,80)
+                else:
+                    parts=re.findall(r"\w+",n)
+                    if any(a==b and len(a)>=3 for a in tokens for b in parts):
+                        score=max(score,60)
+                    if any(_distance(a,b)<=1 for a in tokens for b in parts if min(len(a),len(b))>=4):
+                        score=max(score,50)
+        if score:
+            found.append((score,identity))
+    found.sort(key=lambda x:(-x[0],players[x[1]].place or 100000,x[1]))
+    return [identity for _,identity in found[:5]]
+
+
+def identity_choices(result,users,moved,anchor,mode,*,natural=False):
+    """Private owner-only explanation and copyable explicit profile references.
+
+    Exact match is required to calculate. A unique approximate suggestion still
+    requires a new explicit owner command; never put the suggestion into an
+    executable patch. No phones, comments, or order identifiers in the message.
+    """
+    from ..owner_report_context import clean
+    users=list(users)
+    players,profiles=_participant_profiles(result,users)
+    a=_exact_players(result,users,moved)
+    b=_exact_players(result,users,anchor,natural)
+    if len(a)==len(b)==1:
+        return next(iter(a)),next(iter(b))
+    groups=[_suggest_players(result,users,moved,a),_suggest_players(result,users,anchor,b)]
+    lines=["Не удалось однозначно определить игроков по написанию. Ничего не пересчитано. Проверь предложенные профили:"]
+    for n,identities in enumerate(groups,1):
+        lines.append(("Кого переставить:" if n==1 else "Относительно кого:"))
+        if not identities:
+            lines.append("Нет подходящего участника в этом отчёте; укажи точный ник.")
+        for identity in identities:
+            u=profiles[identity]
+            label=clean(u.get("nickname") or players[identity].name or u.get("first_name") or "Участник",60)
+            lines.append(f"{label} · место {players[identity].place} · id:{u['id']}")
+    if len(groups[0])==len(groups[1])==1 and groups[0][0]!=groups[1][0]:
+        x,y=groups[0][0],groups[1][0]
+        cmd={"finish_after":"jc_finish_order","rank_after":"jc_rank_order","rank_swap":"jc_rank_swap"}[mode]
+        if mode=="rank_swap" and abs(players[x].place-players[y].place)!=1:
+            lines.append("Эти места не соседние. Если нужно переместить первого игрока сразу ниже второго с пересчётом промежуточных мест, подтверди именно это:")
+            cmd="jc_rank_order"
+        else:
+            lines.append("Если это именно нужные игроки, отправь команду:")
+        lines.append(f"/{cmd} {result.rules.tournament_id} id:{profiles[x]['id']} | id:{profiles[y]['id']}")
+    else:
+        lines.append("Выбери точные профили из отчёта и укажи их в команде.")
+    raise FinishOrderError("\n".join(lines))
 
 
 def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=False):
@@ -182,8 +296,7 @@ def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=Fal
         raise FinishOrderError("Сначала нужно разрешить блокирующие вопросы и подтвердить всех участников.")
     if old.rules.bank_base is None or old.rules.prize_places is None:
         raise FinishOrderError("Не подтверждены независимые параметры банка и призовых мест.")
-    a=resolve_player(old,users,moved)
-    b=resolve_player(old,users,anchor,inflection=natural)
+    a,b=identity_choices(old,users,moved,anchor,mode,natural=natural)
     if a==b:
         raise FinishOrderError("Это один и тот же игрок.")
     ordered=sorted(old.players,key=lambda player:stamp(player.finish))
