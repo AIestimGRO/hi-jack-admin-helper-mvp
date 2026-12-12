@@ -80,7 +80,7 @@ def claim(db):
         db.rollback()
         raise
 
-def fail(desk,row,error,*,detail=None):
+def fail(desk,row,error,*,detail=None,choice=None):
     """Never auto-retry an interrupted write. Reissue table card for failed read-only calculation."""
     with desk.db:
         _,state,p=desk.get(row["job_id"])
@@ -93,8 +93,11 @@ def fail(desk,row,error,*,detail=None):
             if finish:
                 desk.save(row["job_id"],finish["prior_state"],p,row["actor"])
                 desk.audit(row["job_id"],row["actor"],"finish_order_recalculation_failed")
-                desk.queue(f"finish-order-failed:{row['id']}",desk.s.owner_user_id,
-                    "Порядок не изменён. "+(detail or "Проверь актуальность Excel и исходных данных; при расхождении опубликованных данных нужна отдельная сверка."))
+                from .order_confirmation import offer
+                offered=offer(desk,row["job_id"],p,choice) if choice else None
+                if not offered:
+                    desk.queue(f"finish-order-failed:{row['id']}",desk.s.owner_user_id,
+                        "Порядок не изменён. "+(detail or "Проверь актуальность Excel и исходных данных; при расхождении опубликованных данных нужна отдельная сверка."))
             elif p.pop("session_recalc",None):
                 desk.save(row["job_id"],"blocked",p,row["actor"])
                 desk.audit(row["job_id"],row["actor"],"session_clarification_recalculation_failed")
@@ -152,7 +155,8 @@ def run_one(desk,publisher):
     except Exception as exc:
         log.warning("Rating worker operation failed: id=%s type=%s",row["id"],type(exc).__name__)
         from .finish_order import FinishOrderError
-        fail(desk,row,type(exc).__name__,detail=str(exc) if isinstance(exc,FinishOrderError) else None)
+        fail(desk,row,type(exc).__name__,detail=str(exc) if isinstance(exc,FinishOrderError) else None,
+             choice=exc.choice if isinstance(exc,FinishOrderError) else None)
     return True
 
 def main():

@@ -52,6 +52,8 @@ def outgoing_allowed(settings,store,row):
     reviewers={artem,settings.owner_user_id,*approvers}
     target=int(row["target_chat_id"])
     if not str(row["event_key"]).startswith("jc:"): return False
+    if str(row["event_key"]).startswith("jc:order-proposal:"):
+        return target==settings.owner_user_id
     reminder=re.fullmatch(r"jc:review-reminder:([1-9]\d*):(\d+):([1-9]\d*)",str(row["event_key"]))
     if reminder:
         if target!=artem: return False
@@ -650,6 +652,9 @@ class ClubDesk:
             self.queue(f"rating-summary:{i}:{p['revision']}",self.express,tournament_summary(self.db,result.start.astimezone(MSK).date()))
     def callback(self,update,cb):
         if not self.cfg or not self.s.sending_enabled: return
+        from .order_confirmation import handle as order_confirmation
+        if order_confirmation(self,update,cb):
+            return
         m=CALLBACK.fullmatch(str(cb.get("data","")));msg=cb.get("message") or {};chat=msg.get("chat") or {};sender=cb.get("from") or {}
         if not m or sender.get("is_bot") or type(sender.get("id")) is not int: return
         action,i=m.group(1),int(m.group(2));actor=sender["id"];target=chat.get("id")

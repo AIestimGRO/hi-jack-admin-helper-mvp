@@ -14,6 +14,7 @@ from .resolution import snapshot_events
 
 class FinishOrderError(ValueError):
     """Safe explanation for a private owner-facing validation failure."""
+    choice=None
 
 
 def parse_request(text):
@@ -58,16 +59,24 @@ def parse_intent(text):
         return int(m[2]),m[3].strip(),m[4].strip(),("rank_swap" if m[1].casefold()=="swap" else "rank_after")
     raw=re.sub(r"^джек[,!: ]+\s*","",raw,flags=re.I)
     raw=raw.rstrip(".!").strip()
+    # Optional explicit tournament and one conventional trailing instruction.
+    tid=None
+    scoped=re.fullmatch(r"(в\s+итоговом\s+рейтинге|в\s+рейтинге|в\s+расч[её]те\s+рейтинга)\s+турнира\s*(?:№|#)?\s*([1-9]\d{0,8})\s*[,.:—–-]?\s*(.+)",raw,re.I)
+    if scoped:
+        tid=int(scoped[2])
+        raw="в рейтинге "+scoped[3]
+    raw=re.sub(r"[.!]\s*исправь\s+порядок\s+(?:мест|вылета)\s+и\s+пересчитай\s+рейтинг$","",raw,flags=re.I)
+    raw=re.sub(r"^в\s+итоговом\s+рейтинге\s+","в рейтинге ",raw,flags=re.I)
     m=re.fullmatch(r"(?:порядок\s+(?:в\s+рейтинге|мест)):\s*([^|\n]{1,100})\|([^|\n]{1,100})",raw,re.I)
     if m:
-        return None,m[1].strip(),m[2].strip(),"rank_after"
+        return tid,m[1].strip(),m[2].strip(),"rank_after"
     # Explicit swap-like requests commonly contain "поменять игроков
     # местами в расчете рейтинга", followed by the desired relative order.
     # Only the verified adjacent swap is allowed for this wording.
     prefix=rf"(?:(?:надо|нужно|необходимо)\s+)?{_ORDER_VERB}(?:\s+(?:двух\s+)?(?:игроков|участников|их|позиции|места))?\s+местами\s+{_ORDER_SCOPE}\s*[,.:—–-]?\s*"
     m=re.fullmatch(prefix+rf'[«"]?({_ORDER_SELECTOR})[»"]?\s+(?:{_ORDER_WORDS}\s+)?(?:сразу\s+)?после\s+[«"]?({_ORDER_SELECTOR})[»"]?',raw,re.I)
     if m:
-        return None,m[1].strip(),m[2].strip(),"rank_swap"
+        return tid,m[1].strip(),m[2].strip(),"rank_swap"
     # Scope can precede or follow the actual order statement.
     body=rf'[«"]?({_ORDER_SELECTOR})[»"]?\s+{_ORDER_WORDS}\s+(?:сразу\s+)?после\s+[«"]?({_ORDER_SELECTOR})[»"]?'
     for pattern in (rf"(?:{_ORDER_VERB}\s+(?:порядок\s+)?)?{_ORDER_SCOPE}\s*[,.:—–-]?\s*"+body,
@@ -75,7 +84,7 @@ def parse_intent(text):
                     rf"{_ORDER_VERB}\s+[«\"]?({_ORDER_SELECTOR})[»\"]?\s+(?:сразу\s+)?после\s+[«\"]?({_ORDER_SELECTOR})[»\"]?\s+{_ORDER_SCOPE}"):
         m=re.fullmatch(pattern,raw,re.I)
         if m:
-            return None,m[1].strip(),m[2].strip(),"rank_after"
+            return tid,m[1].strip(),m[2].strip(),"rank_after"
     # Bare relational wording is directionally ambiguous, so intercept it
     # locally and request the one missing semantic distinction.
     m=re.fullmatch(body,raw,re.I)
@@ -260,6 +269,7 @@ def identity_choices(result,users,moved,anchor,mode,*,natural=False):
             u=profiles[identity]
             label=clean(u.get("nickname") or players[identity].name or u.get("first_name") or "Участник",60)
             lines.append(f"{label} · место {players[identity].place} · id:{u['id']}")
+    choice=None
     if len(groups[0])==len(groups[1])==1 and groups[0][0]!=groups[1][0]:
         x,y=groups[0][0],groups[1][0]
         cmd={"finish_after":"jc_finish_order","rank_after":"jc_rank_order","rank_swap":"jc_rank_swap"}[mode]
@@ -269,9 +279,26 @@ def identity_choices(result,users,moved,anchor,mode,*,natural=False):
         else:
             lines.append("Если это именно нужные игроки, отправь команду:")
         lines.append(f"/{cmd} {result.rules.tournament_id} id:{profiles[x]['id']} | id:{profiles[y]['id']}")
+        mode_for_card={"jc_finish_order":"finish_after","jc_rank_order":"rank_after","jc_rank_swap":"rank_swap"}[cmd]
+        order=[p.card for p in sorted(result.players,key=lambda p:p.place)]
+        reordered=list(order)
+        if mode_for_card=="rank_swap":
+            if order.index(x)<order.index(y):
+                ia,ib=order.index(x),order.index(y)
+                reordered[ia],reordered[ib]=reordered[ib],reordered[ia]
+        else:
+            reordered.remove(x)
+            reordered.insert(reordered.index(y)+(1 if mode_for_card=="rank_after" else 0),x)
+        if reordered!=order:
+            labels=lambda identity:clean(profiles[identity].get("nickname") or players[identity].name or "Участник",60)
+            changes=[f"{labels(k)}: {players[k].place} → {reordered.index(k)+1}" for k in order if k in profiles and order.index(k)!=reordered.index(k)]
+            choice={"moved":f"id:{profiles[x]['id']}","anchor":f"id:{profiles[y]['id']}","mode":mode_for_card,
+                    "description":"Найдены кандидаты. Предлагаемые места:\n"+"\n".join(changes[:19])}
     else:
         lines.append("Выбери точные профили из отчёта и укажи их в команде.")
-    raise FinishOrderError("\n".join(lines))
+    error=FinishOrderError("\n".join(lines))
+    error.choice=choice
+    raise error
 
 
 def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=False):
