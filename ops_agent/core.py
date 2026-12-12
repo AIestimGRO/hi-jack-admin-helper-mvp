@@ -612,6 +612,8 @@ class OperationsAgent:
                 from .jackclub import resolution_dialogue
                 if resolution_dialogue.handle(self.jackclub,update_id,message,chat_id,sender_id,text):
                     return
+                if self.jackclub.handle_finish_order(update_id,message,chat_id,sender_id,text):
+                    return
                 # A session statement alone no longer authorizes discarding a later Entry.
                 # Other phrasing is handled by the typed resolution tools, not legacy implicit overlays.
         # Normalize only an authenticated owner's own message; never forwarded
