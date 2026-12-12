@@ -64,7 +64,7 @@ def parse_intent(text):
     # Explicit swap-like requests commonly contain "поменять игроков
     # местами в расчете рейтинга", followed by the desired relative order.
     # Only the verified adjacent swap is allowed for this wording.
-    prefix=rf"{_ORDER_VERB}(?:\s+(?:двух\s+)?(?:игроков|участников|их|позиции|места))?\s+местами\s+{_ORDER_SCOPE}\s*[,.:—–-]?\s*"
+    prefix=rf"(?:(?:надо|нужно|необходимо)\s+)?{_ORDER_VERB}(?:\s+(?:двух\s+)?(?:игроков|участников|их|позиции|места))?\s+местами\s+{_ORDER_SCOPE}\s*[,.:—–-]?\s*"
     m=re.fullmatch(prefix+rf'[«"]?({_ORDER_SELECTOR})[»"]?\s+(?:{_ORDER_WORDS}\s+)?(?:сразу\s+)?после\s+[«"]?({_ORDER_SELECTOR})[»"]?',raw,re.I)
     if m:
         return None,m[1].strip(),m[2].strip(),"rank_swap"
