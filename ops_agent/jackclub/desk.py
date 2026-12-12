@@ -416,7 +416,7 @@ class ClubDesk:
         tables_actor=actor
         finish_request=p.get("finish_recalc")
         if finish_request:
-            from .finish_order import propose,verify_publication
+            from .finish_order import propose,verify_publication,verify_previous_receipt
             if (session or finish_request["artifact"]!=p["artifact"] or finish_request["file_hash"]!=p["file_hash"]
                     or finish_request["revision"]!=p["revision"] or raw_hash!=finish_request["raw_hash"]
                     or raw_hash!=p["raw_events_hash"] or p["tables"]!=tables):
@@ -425,6 +425,7 @@ class ClubDesk:
             if prior_state=="verified":
                 if p.get("preview_mode")!="live" or not p.get("write_receipt") or not p.get("write_wire"):
                     raise ValueError("verified publication receipt required")
+                verify_previous_receipt(self.archive(),p)
                 baseline=p["preview"]["rows"]
                 verify_publication(read,p["tid"],baseline)
                 history_entry={k:p[k] for k in ("revision","artifact","file_hash","preview","write_wire","write_receipt")}
@@ -488,8 +489,9 @@ class ClubDesk:
             try:
                 p["preview"]=writer.post(f"{prefix}/tournaments/{p['tid']}/rating/preview/",{"rows":list(import_rows(result))})
                 if p.get("correction_baseline"):
-                    from .finish_order import verify_replacement_preview
+                    from .finish_order import verify_replacement_preview,verify_preview_result
                     verify_replacement_preview(p["preview"],p["correction_baseline"])
+                    verify_preview_result(p["preview"],result,list(read.pages("/users/")))
             except Exception as exc:
                 p["preview"]=None
                 from .client import ApiError
@@ -560,10 +562,11 @@ class ClubDesk:
         live=rating_writer()
         writer=live or stage
         if p.get("correction_baseline"):
-            from .finish_order import verify_publication,verify_replacement_preview
+            from .finish_order import verify_publication,verify_replacement_preview,verify_preview_result
             if not live or snapshot.get("preview")!=p.get("preview"):
                 raise ValueError("previous publication requires production verification and exact archived preview")
             verify_replacement_preview(p["preview"],p["correction_baseline"])
+            verify_preview_result(p["preview"],result,list(read.pages("/users/")))
             if not p.get("write_wire"):
                 verify_publication(read,p["tid"],p["correction_baseline"])
         t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
