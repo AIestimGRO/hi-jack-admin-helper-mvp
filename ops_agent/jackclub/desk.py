@@ -315,6 +315,7 @@ class ClubDesk:
         if not self.store.record_update(update):
             return True
         usage=("В итоговом рейтинге: /jc_rank_order ID ник ниже | ник выше. "
+               "Обмен соседних мест: /jc_rank_swap ID ник ниже | ник выше. "
                "В порядке вылета: /jc_finish_order ID ник вылетевшего позже | ник вылетевшего раньше. "
                "Можно ответить обычной фразой на актуальный Excel.")
         try:
