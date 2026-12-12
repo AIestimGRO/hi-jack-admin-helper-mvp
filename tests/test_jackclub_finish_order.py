@@ -422,6 +422,7 @@ def test_candidate_confirmation_requires_actual_private_owner_receipt(saved,monk
     desk.db=sqlite3.connect(":memory:")
     desk.db.row_factory=sqlite3.Row
     desk.db.execute("CREATE TABLE jc_jobs(id INTEGER,kind TEXT,state TEXT,payload TEXT)")
+    desk.db.execute("CREATE TABLE jc_documents(outgoing_id INTEGER,target INTEGER,artifact TEXT,file_hash TEXT)")
     desk.db.execute("CREATE TABLE outgoing(id INTEGER PRIMARY KEY,target_chat_id INTEGER,sent_message_id INTEGER,sent_at TEXT,event_key TEXT,reply_markup_json TEXT)")
     ensure_schema(desk.db)
     desk.db.execute("INSERT INTO jc_jobs VALUES(8,'rating','verified',?)",(json.dumps(p),))
