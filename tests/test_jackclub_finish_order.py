@@ -213,3 +213,62 @@ def test_owner_command_reserves_exact_verified_revision_and_rejects_stale_reply(
     assert request["revision"]==1 and request["artifact"]==p["artifact"]
     assert request["prior_state"]=="verified"
     assert desk.db.execute("SELECT kind FROM jc_rating_work").fetchone()[0]=="prepare"
+
+
+def test_verified_correction_computes_preview_without_apply_and_retains_prior_receipt(saved,tmp_path):
+    from ops_agent.jackclub.engine import import_rows
+    from ops_agent.jackclub.finish_order import verify_previous_receipt
+    _,_,old,events,users=saved
+    for i,user in enumerate(users,1):
+        user["id"]=i
+    by_card={user["phone"]:user["id"] for user in users}
+    old_rows=[{"user_id":by_card[player.card],"points":player.rating,"knockouts":player.kills} for player in old.players]
+    old_preview={"preview_hash":"old-preview","rows":old_rows}
+    archive=Archive(tmp_path/"published")
+    report={"items":[{"source_id":e.source_id,"order":e.order,"close_time":END.isoformat()} for e in events]}
+    artifact,fh=archive.save(old,report,events,CARDS,old_preview,[],[])
+    wire={"rows":list(import_rows(old)),"file_hash":fh,"calculation_hash":artifact,
+          "preview_hash":"old-preview","idempotency_key":"old-key"}
+    receipt={"staging":False,"tournament_id":131,"revision":"old-key","rows":len(old_rows)}
+    raw=digest([asdict(e) for e in events])
+    p={"tid":131,"title":"Synthetic","description":"Synthetic","artifact":artifact,"file_hash":fh,
+       "source_events_hash":raw,"raw_events_hash":raw,"revision":1,"tables":2,"bank_base":5000,"prize_places":10,
+       "mechanics":{"knockout_mode":"bounty","bounty_multiplier":1,"rating_multiplier":"1"},
+       "source_rule_hash":digest({"title":"Synthetic","description":"Synthetic"}),
+       "start":START.isoformat(),"end":END.isoformat(),"preview_mode":"live",
+       "preview":old_preview,"write_wire":wire,"write_receipt":receipt}
+    verify_previous_receipt(archive,p)
+    with pytest.raises(ValueError):
+        verify_previous_receipt(archive,dict(p,write_receipt=dict(receipt,revision="wrong")))
+    p["finish_recalc"]={"moved":"Nick 1","anchor":"Nick 3","prior_state":"verified","artifact":artifact,
+                        "file_hash":fh,"revision":1,"raw_hash":raw}
+    read=Mock()
+    read.get.return_value={"item":{"title":"Synthetic","general_rules":"Synthetic","features":[]}}
+    read.pages.side_effect=lambda path:users if path=="/users/" else [dict(x,rankings_calculated=True) for x in old_rows]
+    writer=Mock()
+    old_by_id={x["user_id"]:x for x in old_rows}
+    def preview(path,request):
+        assert path=="/tournaments/131/rating/preview/"
+        rows=[{"user_id":by_card[x["Phone"][1:]],"points":x["ИГР Рейт"],"knockouts":x["ИГР Кил"]} for x in request["rows"]]
+        return {"preview_hash":"new-preview","rows":rows,
+                "delta":[{"user_id":x["user_id"],"points_delta":x["points"]-old_by_id[x["user_id"]]["points"],"knockouts_delta":0} for x in rows],
+                "prior_user_totals":[{"user_id":x["user_id"],"rating":10000,"knockouts":10,"rating_initial":0,"knockouts_initial":0} for x in rows]}
+    writer.post.side_effect=preview
+    desk=ClubDesk.__new__(ClubDesk)
+    desk.archive=lambda:archive
+    desk.reviewers={456,123}
+    desk.db=sqlite3.connect(":memory:")
+    with patch("ops_agent.jackclub.desk.clients",return_value=(read,None)), \
+         patch("ops_agent.jackclub.desk.source",return_value=(report,events)), \
+         patch("ops_agent.jackclub.desk.roster",return_value=CARDS), \
+         patch("ops_agent.jackclub.desk.rating_writer",return_value=writer), \
+         patch("ops_agent.jackclub.desk.source_integrity_issues",return_value=[]):
+        new_p,result=desk.compute_rating(8,p,456,2)
+    assert new_p["revision"]==2 and new_p["artifact"]!=artifact
+    assert new_p["preview"]["preview_hash"]=="new-preview"
+    assert new_p["publication_history"][-1]["write_receipt"]==receipt
+    assert new_p["correction_baseline"]==old_rows
+    assert not new_p.get("write_wire") and not new_p.get("write_receipt") and not new_p.get("finish_recalc")
+    assert result.bank==old.bank and [x.card for x in result.players]==[CARDS[3],CARDS[0],CARDS[2],CARDS[1]]
+    assert writer.post.call_count==1
+    assert archive.load(artifact)[0].fingerprint()==artifact
