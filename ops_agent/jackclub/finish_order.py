@@ -12,6 +12,10 @@ from .corrections import _session_events, apply_corrections
 from .resolution import snapshot_events
 
 
+class FinishOrderError(ValueError):
+    """Safe explanation for a private owner-facing validation failure."""
+
+
 def parse_request(text):
     """Exact command or explicit natural-language reply; never infer authority."""
     text=text.strip()
@@ -27,52 +31,287 @@ def parse_request(text):
     return None
 
 
-def resolve_player(result, users, selector):
-    key=norm(selector)
-    if not key:
-        raise ValueError("Укажи точное имя или никнейм из отчёта.")
-    candidates={p.card for p in result.players if card(p.card) and norm(p.name)==key}
-    players={p.card for p in result.players if card(p.card)}
+# The leaderboard runs in reverse chronological Finishgame order. Never
+# silently reinterpret "after in the rating" as "eliminated after".
+_ORDER_SELECTOR=r'[^|«»"\n.!?;:]{1,100}?'
+_ORDER_VERB=r"(?:поменя(?:й|ть)|перестав(?:ь|ить)|замен(?:и|ить)|смен(?:и|ить)|постав(?:ь|ить)|исправ(?:ь|ить)|скорректиру(?:й|вать)|поправ(?:ь|ить)|сдвин(?:ь|уть))"
+_ORDER_WORDS=r"(?:долж(?:ен|на)(?:\s+(?:быть|стоять|идти|находиться))?|(?:надо|нужно)\s+(?:поставить|переставить)|(?:постав(?:ь|ить)|ид[её]т|стоит|следует|будет|находится|расположить|расположен(?:а)?))"
+_ORDER_SCOPE=r"(?:в\s+(?:расч[её]те\s+рейтинга|рейтинге|итоговой\s+таблице|таблице\s+рейтинга|результатах(?:\s+турнира)?))"
+_ORDER_HYPOTHETICAL=re.compile(r"\b(?:если|допустим|предположим|может|возможно|наверное|кажется|не\s+(?:надо|нужно|должен|должна|меняй|поменяй|ставь))\b",re.I)
+
+
+def parse_intent(text):
+    """Return a fully scoped deterministic intent, or None.
+
+    Legacy slash command and explicit elimination language retain their
+    historical semantics. The new ranking command moves the FIRST player in
+    leaderboard order; it is not implemented by exchanging the arguments.
+    """
+    raw=text.strip()
+    if not raw or len(raw)>600 or _ORDER_HYPOTHETICAL.search(raw) or "?" in raw:
+        return None
+    explicit=parse_request(raw)
+    if explicit:
+        return (*explicit,"finish_after")
+    m=re.fullmatch(r"/jc_rank_(order|swap)(?:@\w+)?\s+([1-9]\d{0,8})\s+([^|\n]{1,100})\|([^|\n]{1,100})",raw,re.I)
+    if m:
+        return int(m[2]),m[3].strip(),m[4].strip(),("rank_swap" if m[1].casefold()=="swap" else "rank_after")
+    raw=re.sub(r"^джек[,!: ]+\s*","",raw,flags=re.I)
+    raw=raw.rstrip(".!").strip()
+    m=re.fullmatch(r"(?:порядок\s+(?:в\s+рейтинге|мест)):\s*([^|\n]{1,100})\|([^|\n]{1,100})",raw,re.I)
+    if m:
+        return None,m[1].strip(),m[2].strip(),"rank_after"
+    # Explicit swap-like requests commonly contain "поменять игроков
+    # местами в расчете рейтинга", followed by the desired relative order.
+    # Only the verified adjacent swap is allowed for this wording.
+    prefix=rf"(?:(?:надо|нужно|необходимо)\s+)?{_ORDER_VERB}(?:\s+(?:двух\s+)?(?:игроков|участников|их|позиции|места))?\s+местами\s+{_ORDER_SCOPE}\s*[,.:—–-]?\s*"
+    m=re.fullmatch(prefix+rf'[«"]?({_ORDER_SELECTOR})[»"]?\s+(?:{_ORDER_WORDS}\s+)?(?:сразу\s+)?после\s+[«"]?({_ORDER_SELECTOR})[»"]?',raw,re.I)
+    if m:
+        return None,m[1].strip(),m[2].strip(),"rank_swap"
+    # Scope can precede or follow the actual order statement.
+    body=rf'[«"]?({_ORDER_SELECTOR})[»"]?\s+{_ORDER_WORDS}\s+(?:сразу\s+)?после\s+[«"]?({_ORDER_SELECTOR})[»"]?'
+    for pattern in (rf"(?:{_ORDER_VERB}\s+(?:порядок\s+)?)?{_ORDER_SCOPE}\s*[,.:—–-]?\s*"+body,
+                    body+rf"\s+{_ORDER_SCOPE}",
+                    rf"{_ORDER_VERB}\s+[«\"]?({_ORDER_SELECTOR})[»\"]?\s+(?:сразу\s+)?после\s+[«\"]?({_ORDER_SELECTOR})[»\"]?\s+{_ORDER_SCOPE}"):
+        m=re.fullmatch(pattern,raw,re.I)
+        if m:
+            return None,m[1].strip(),m[2].strip(),"rank_after"
+    # Bare relational wording is directionally ambiguous, so intercept it
+    # locally and request the one missing semantic distinction.
+    m=re.fullmatch(body,raw,re.I)
+    if m:
+        return None,m[1].strip(),m[2].strip(),"ambiguous"
+    return None
+
+
+def looks_like_order(text):
+    """Catch clear correction attempts outside the grammar, not read questions."""
+    raw=text.strip()
+    if not raw or len(raw)>1000 or "?" in raw or _ORDER_HYPOTHETICAL.search(raw):
+        return False
+    if re.match(r"^/jc_(?:finish_order|rank_order|rank_swap)(?:@\w+)?(?:\s|$)",raw,re.I):
+        return True
+    return bool(re.search(r"\b(?:finishgame|финишгейм|вылета|рейтинга|рейтинге|местами)\b",raw,re.I)
+                and re.search(r"\b(?:после|перед|выше|ниже|местами)\b",raw,re.I)
+                and re.search(rf"\b(?:{_ORDER_VERB}|{_ORDER_WORDS}|вылетел(?:а)?)\b",raw,re.I))
+
+
+def recent_order_report(db,owner):
+    """Use a unique CURRENT report delivered privately within 24 hours.
+
+    Do not choose the most recent report from multiple tournaments; don't
+    interpret an old report as the current version of a calculation.
+    """
+    from ..owner_report_context import latest_job, report_doc
+    matches={}
+    rows=db.execute("""SELECT * FROM outgoing WHERE target_chat_id=?
+        AND sent_message_id IS NOT NULL AND sent_at IS NOT NULL
+        AND datetime(sent_at)>=datetime('now','-1 day') AND datetime(sent_at)<=datetime('now')
+        AND event_key LIKE 'jc:doc:%' ORDER BY id DESC""",(owner,)).fetchall()
+    for row in rows:
+        bound=report_doc(db,owner,row)
+        if not bound:
+            continue
+        _,job,p,doc,revision=bound
+        if p.get("revision")!=revision or p.get("artifact")!=doc["artifact"] or p.get("file_hash")!=doc["file_hash"]:
+            continue
+        latest=latest_job(db,p["tid"])
+        if not latest or latest[0]["id"]!=job["id"]:
+            continue
+        matches[job["id"]]=(job,p)
+    return next(iter(matches.values())) if len(matches)==1 else None
+
+
+def _genitive_alias(value):
+    """One deterministic Russian first-name inflection, full suffix retained.
+
+    The alias is only used for natural language, not slash commands. Collisions
+    across exact and inflected forms are rejected, never guessed.
+    """
+    words=norm(value).split()
+    if not words or not re.fullmatch(r"[а-я]{2,40}",words[0]):
+        return None
+    first=words[0]
+    if first.endswith("й") or first.endswith("ь"):
+        gen=first[:-1]+"я"
+    elif first.endswith("а"):
+        gen=first[:-1]+("и" if first[-2] in "гкхжчшщ" else "ы")
+    elif first.endswith("я"):
+        gen=first[:-1]+"и"
+    elif first[-1] in "бвгджзклмнпрстфхцчшщ":
+        gen=first+"а"
+    else:
+        return None
+    return " ".join([gen,*words[1:]])
+
+
+def _participant_profiles(result,users):
+    players={p.card:p for p in result.players if card(p.card)}
+    profiles={}
     for user in users:
         identity=card(user.get("phone"))
-        if identity in players and user.get("is_active") is True and key in {
-            norm(user.get("nickname") or ""),norm(user.get("username") or "")
-        }:
+        if identity in players and user.get("is_active") is True:
+            if identity in profiles:
+                raise FinishOrderError("Неоднозначная привязка профиля участника.")
+            profiles[identity]=user
+    ids=[u["id"] for u in profiles.values() if type(u.get("id")) is int and u["id"]>0]
+    if len(ids)!=len(set(ids)):
+        raise FinishOrderError("Неоднозначный идентификатор профиля.")
+    return players,profiles
+
+
+def _exact_players(result,users,selector,inflection=False):
+    key=norm(selector)
+    if not key:
+        raise FinishOrderError("Укажи точное имя или никнейм из отчёта.")
+    players,profiles=_participant_profiles(result,users)
+    id_match=re.fullmatch(r"id:([1-9]\d{0,12})",key)
+    if id_match:
+        return {k for k,u in profiles.items() if u.get("id")==int(id_match[1])}
+    def matches(value):
+        return norm(value)==key or (inflection and _genitive_alias(value)==key)
+    candidates={k for k,p in players.items() if matches(p.name)}
+    for identity,user in profiles.items():
+        if any(matches(v) for v in (user.get("nickname") or "",user.get("username") or "")):
             candidates.add(identity)
+    return candidates
+
+
+def resolve_player(result, users, selector, *, inflection=False):
+    candidates=_exact_players(result,users,selector,inflection)
     if len(candidates)!=1:
-        raise ValueError("Имя отсутствует или неоднозначно; используй точный никнейм участника.")
+        raise FinishOrderError("Имя отсутствует или неоднозначно; используй точный никнейм участника.")
     return next(iter(candidates))
 
 
-def propose(archive,p,users,moved,anchor,actor):
-    """Verify immutable report, then move one player immediately after another."""
+def _distance(a,b):
+    if max(len(a),len(b))>100:
+        return 101
+    row=list(range(len(b)+1))
+    for i,x in enumerate(a,1):
+        nxt=[i]
+        for j,y in enumerate(b,1):
+            nxt.append(min(nxt[-1]+1,row[j]+1,row[j-1]+(x!=y)))
+        row=nxt
+    return row[-1]
+
+
+def _suggest_players(result,users,selector,exact):
+    """Suggestions only: a typo/token overlap never authorizes a correction."""
+    players,profiles=_participant_profiles(result,users)
+    key=norm(selector)
+    tokens=re.findall(r"\w+",key)
+    if not tokens or (key.startswith("id:") and not exact):
+        return []
+    found=[]
+    for identity,player in players.items():
+        u=profiles.get(identity,{})
+        uid=u.get("id")
+        if type(uid) is not int or uid<=0:
+            continue
+        vals=[player.name,*[u.get(k) or "" for k in ("nickname","username","first_name")]]
+        score=0
+        if identity in exact:
+            score=100
+        elif exact:
+            continue
+        else:
+            for v in vals:
+                n=norm(v)
+                if not n:
+                    continue
+                if n==key or _genitive_alias(v)==key:
+                    score=max(score,90)
+                elif _distance(key,n)<=1 and min(len(key),len(n))>=4:
+                    score=max(score,80)
+                else:
+                    parts=re.findall(r"\w+",n)
+                    if any(a==b and len(a)>=3 for a in tokens for b in parts):
+                        score=max(score,60)
+                    if any(_distance(a,b)<=1 for a in tokens for b in parts if min(len(a),len(b))>=4):
+                        score=max(score,50)
+        if score:
+            found.append((score,identity))
+    found.sort(key=lambda x:(-x[0],players[x[1]].place or 100000,x[1]))
+    return [identity for _,identity in found[:5]]
+
+
+def identity_choices(result,users,moved,anchor,mode,*,natural=False):
+    """Private owner-only explanation and copyable explicit profile references.
+
+    Exact match is required to calculate. A unique approximate suggestion still
+    requires a new explicit owner command; never put the suggestion into an
+    executable patch. No phones, comments, or order identifiers in the message.
+    """
+    from ..owner_report_context import clean
+    users=list(users)
+    players,profiles=_participant_profiles(result,users)
+    a=_exact_players(result,users,moved)
+    b=_exact_players(result,users,anchor,natural)
+    if len(a)==len(b)==1:
+        return next(iter(a)),next(iter(b))
+    groups=[_suggest_players(result,users,moved,a),_suggest_players(result,users,anchor,b)]
+    lines=["Не удалось однозначно определить игроков по написанию. Ничего не пересчитано. Проверь предложенные профили:"]
+    for n,identities in enumerate(groups,1):
+        lines.append(("Кого переставить:" if n==1 else "Относительно кого:"))
+        if not identities:
+            lines.append("Нет подходящего участника в этом отчёте; укажи точный ник.")
+        for identity in identities:
+            u=profiles[identity]
+            label=clean(u.get("nickname") or players[identity].name or u.get("first_name") or "Участник",60)
+            lines.append(f"{label} · место {players[identity].place} · id:{u['id']}")
+    if len(groups[0])==len(groups[1])==1 and groups[0][0]!=groups[1][0]:
+        x,y=groups[0][0],groups[1][0]
+        cmd={"finish_after":"jc_finish_order","rank_after":"jc_rank_order","rank_swap":"jc_rank_swap"}[mode]
+        if mode=="rank_swap" and abs(players[x].place-players[y].place)!=1:
+            lines.append("Эти места не соседние. Если нужно переместить первого игрока сразу ниже второго с пересчётом промежуточных мест, подтверди именно это:")
+            cmd="jc_rank_order"
+        else:
+            lines.append("Если это именно нужные игроки, отправь команду:")
+        lines.append(f"/{cmd} {result.rules.tournament_id} id:{profiles[x]['id']} | id:{profiles[y]['id']}")
+    else:
+        lines.append("Выбери точные профили из отчёта и укажи их в команде.")
+    raise FinishOrderError("\n".join(lines))
+
+
+def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=False):
+    """Verify immutable report and apply the requested relative order."""
+    if mode not in {"finish_after","rank_after","rank_swap"}:
+        raise FinishOrderError("Не определено направление порядка.")
     artifact=p["artifact"]
     if archive.file_hash(artifact)!=p["file_hash"]:
-        raise ValueError("Изменился исходный Excel.")
+        raise FinishOrderError("Изменился исходный Excel.")
     old,snapshot=archive.load(artifact)
     if (old.fingerprint()!=artifact or str(old.rules.tournament_id)!=str(p["tid"])
             or snapshot.get("corrections",[])!=p.get("corrections",[])):
-        raise ValueError("Изменилась версия расчёта.")
+        raise FinishOrderError("Изменилась версия расчёта.")
     events=snapshot_events(snapshot)
     if digest([asdict(e) for e in events])!=p.get("source_events_hash"):
-        raise ValueError("Изменились исходные события.")
+        raise FinishOrderError("Изменились исходные события.")
     if not old.ready or any(not card(x.card) or x.finish is None for x in old.players):
-        raise ValueError("Сначала нужно разрешить блокирующие вопросы и подтвердить всех участников.")
+        raise FinishOrderError("Сначала нужно разрешить блокирующие вопросы и подтвердить всех участников.")
     if old.rules.bank_base is None or old.rules.prize_places is None:
-        raise ValueError("Не подтверждены независимые параметры банка и призовых мест.")
-    a=resolve_player(old,users,moved)
-    b=resolve_player(old,users,anchor)
+        raise FinishOrderError("Не подтверждены независимые параметры банка и призовых мест.")
+    a,b=identity_choices(old,users,moved,anchor,mode,natural=natural)
     if a==b:
-        raise ValueError("Это один и тот же игрок.")
+        raise FinishOrderError("Это один и тот же игрок.")
     ordered=sorted(old.players,key=lambda player:stamp(player.finish))
     slots=[stamp(x.finish) for x in ordered]
     if len(slots)!=len(set(slots)):
-        raise ValueError("Есть неоднозначные времена вылета; сначала уточни их порядок.")
+        raise FinishOrderError("Есть неоднозначные времена вылета; сначала уточни их порядок.")
     before=[x.card for x in ordered]
-    after=[x for x in before if x!=a]
-    after.insert(after.index(b)+1,a)
+    if mode=="rank_swap":
+        if abs(before.index(a)-before.index(b))!=1:
+            raise FinishOrderError("Игроки не соседние. Если нужно переместить первого сразу ниже второго с пересчётом промежуточных мест, используй /jc_rank_order вместо /jc_rank_swap.")
+        after=list(before)
+        ia,ib=before.index(a),before.index(b)
+        if ia>ib:
+            after[ia],after[ib]=after[ib],after[ia]
+    else:
+        after=[x for x in before if x!=a]
+        after.insert(after.index(b)+(1 if mode=="finish_after" else 0),a)
     if before==after:
-        raise ValueError("В исходном расчёте игрок уже вылетел сразу после указанного участника.")
+        raise FinishOrderError("В исходном расчёте игрок уже занимает указанный порядок.")
     lookup={x.card:x for x in ordered}
     ids=set()
     patches=[]
@@ -83,7 +322,7 @@ def propose(archive,p,users,moved,anchor,actor):
                 or stamp(rows[0].time)!=stamp(player.finish)
                 or sum(e.source_id==rows[0].source_id for e in events)!=1
                 or rows[0].source_id in ids):
-            raise ValueError("Не удалось однозначно привязать Finishgame к исходной строке.")
+            raise FinishOrderError("Не удалось однозначно привязать Finishgame к исходной строке.")
         ids.add(rows[0].source_id)
         if stamp(player.finish)!=new_time:
             patches.append({"kind":"event","target":rows[0].source_id,"fields":{"time":new_time.isoformat()},
@@ -97,12 +336,12 @@ def propose(archive,p,users,moved,anchor,actor):
 
 def assert_same_outcome(old,new,chronological):
     if not new.ready or old.bank!=new.bank or list(reversed(chronological))!=[x.card for x in new.players]:
-        raise ValueError("Нарушена ожидаемая последовательность или банк.")
+        raise FinishOrderError("Нарушена ожидаемая последовательность или банк.")
     previous={p.card:p for p in old.players}
     for player in new.players:
         base=previous[player.card]
         if (player.quantities,player.bounty,player.ko,player.kills)!=(base.quantities,base.bounty,base.ko,base.kills):
-            raise ValueError("Изменились игровые позиции или килы.")
+            raise FinishOrderError("Изменились игровые позиции или килы.")
 
 
 def verify_previous_receipt(archive,p):
@@ -118,7 +357,7 @@ def verify_previous_receipt(archive,p):
             or wire.get("rows")!=list(import_rows(old)) or not wire.get("idempotency_key")
             or receipt.get("revision")!=wire["idempotency_key"] or receipt.get("staging") is not False
             or receipt.get("tournament_id")!=p["tid"] or receipt.get("rows")!=len(preview["rows"])):
-        raise ValueError("Предыдущая квитанция не связана с исходным Excel.")
+        raise FinishOrderError("Предыдущая квитанция не связана с исходным Excel.")
 
 
 def verify_preview_result(preview,result,users):
@@ -129,35 +368,35 @@ def verify_preview_result(preview,result,users):
         if user.get("is_active") is True and key in wanted:
             uid=user["id"]
             if key in identity or uid in identity.values():
-                raise ValueError("Неоднозначный профиль участника.")
+                raise FinishOrderError("Неоднозначный профиль участника.")
             identity[key]=uid
     rows={x["user_id"]:x for x in preview["rows"]}
     if set(identity)!=set(wanted) or set(rows)!=set(identity.values()) or len(rows)!=len(preview["rows"]):
-        raise ValueError("Состав предварительного импорта не совпадает с расчётом.")
+        raise FinishOrderError("Состав предварительного импорта не совпадает с расчётом.")
     for key,player in wanted.items():
         row=rows[identity[key]]
         if Decimal(str(row["points"]))!=player.rating or Decimal(str(row["knockouts"]))!=player.kills:
-            raise ValueError("Очки предварительного импорта не совпадают с расчётом.")
+            raise FinishOrderError("Очки предварительного импорта не совпадают с расчётом.")
 
 
 def verify_publication(read,tid,expected):
     """Fail closed if published tournament rows no longer match the reviewed baseline."""
     if not isinstance(expected,list) or not expected:
-        raise ValueError("Нет проверенного снимка предыдущей публикации.")
+        raise FinishOrderError("Нет проверенного снимка предыдущей публикации.")
     actual=list(read.pages(f"/tournaments/{tid}/participants/"))
     by_id={x["user_id"]:x for x in actual}
     wanted={x["user_id"]:x for x in expected}
     if len(by_id)!=len(actual) or len(wanted)!=len(expected):
-        raise ValueError("Неоднозначные строки опубликованного рейтинга.")
+        raise FinishOrderError("Неоднозначные строки опубликованного рейтинга.")
     for uid,row in wanted.items():
         current=by_id.get(uid)
         if (not current or current.get("rankings_calculated") is not True
                 or Decimal(str(current["points"]))!=Decimal(str(row["points"]))
                 or Decimal(str(current["knockouts"]))!=Decimal(str(row["knockouts"]))
                 or ("place" in row and current.get("place")!=row["place"])):
-            raise ValueError("Опубликованный рейтинг изменился; сначала нужна сверка.")
+            raise FinishOrderError("Опубликованный рейтинг изменился; сначала нужна сверка.")
     if any(x.get("rankings_calculated") is not False for uid,x in by_id.items() if uid not in wanted):
-        raise ValueError("Найдены другие опубликованные или неизвестные результаты.")
+        raise FinishOrderError("Найдены другие опубликованные или неизвестные результаты.")
 
 
 def verify_replacement_preview(preview,baseline):
@@ -167,40 +406,40 @@ def verify_replacement_preview(preview,baseline):
     changes are authorized by an elimination-order correction.
     """
     if not isinstance(preview,dict) or not preview.get("preview_hash"):
-        raise ValueError("Нет проверенного предварительного импорта.")
+        raise FinishOrderError("Нет проверенного предварительного импорта.")
     old={x["user_id"]:x for x in baseline}
     rows=preview["rows"]
     new={x["user_id"]:x for x in rows}
     if set(old)!=set(new) or len(new)!=len(rows) or len(old)!=len(baseline):
-        raise ValueError("Изменился состав импорта.")
+        raise FinishOrderError("Изменился состав импорта.")
     delta=preview["delta"]
     changes={x["user_id"]:x for x in delta}
     if len(changes)!=len(delta):
-        raise ValueError("Неоднозначные изменения импорта.")
+        raise FinishOrderError("Неоднозначные изменения импорта.")
     for uid,row in new.items():
         before=old[uid]
         expected=Decimal(str(row["points"]))-Decimal(str(before["points"]))
         if Decimal(str(row["knockouts"]))!=Decimal(str(before["knockouts"])):
-            raise ValueError("Изменилось количество килов.")
+            raise FinishOrderError("Изменилось количество килов.")
         if expected and uid not in changes:
-            raise ValueError("Нет изменения очков в предварительном импорте.")
+            raise FinishOrderError("Нет изменения очков в предварительном импорте.")
         change=changes.get(uid)
         if change and (Decimal(str(change["points_delta"]))!=expected or Decimal(str(change["knockouts_delta"]))!=0):
-            raise ValueError("Предварительный импорт не совпадает с разницей рейтинга.")
+            raise FinishOrderError("Предварительный импорт не совпадает с разницей рейтинга.")
     if any(Decimal(str(x["points_delta"]))!=0 or Decimal(str(x["knockouts_delta"]))!=0
            for uid,x in changes.items() if uid not in old):
-        raise ValueError("Есть изменения посторонних участников.")
+        raise FinishOrderError("Есть изменения посторонних участников.")
     totals=preview.get("prior_user_totals")
     if not isinstance(totals,list):
-        raise ValueError("Нет снимка общих очков до корректировки.")
+        raise FinishOrderError("Нет снимка общих очков до корректировки.")
     prior={x["user_id"]:x for x in totals}
     if len(prior)!=len(totals) or not set(changes)<=set(prior):
-        raise ValueError("Не подтверждены общие очки всех затронутых игроков.")
+        raise FinishOrderError("Не подтверждены общие очки всех затронутых игроков.")
     for uid in changes:
         x=prior[uid]
         if (not Decimal(str(x["rating"])).is_finite() or not Decimal(str(x["knockouts"])).is_finite()
                 or "rating_initial" not in x or "knockouts_initial" not in x):
-            raise ValueError("Некорректный снимок общих очков.")
+            raise FinishOrderError("Некорректный снимок общих очков.")
 
 
 def summarize(old,new):

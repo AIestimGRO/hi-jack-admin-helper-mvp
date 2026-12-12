@@ -272,3 +272,120 @@ def test_verified_correction_computes_preview_without_apply_and_retains_prior_re
     assert result.bank==old.bank and [x.card for x in result.players]==[CARDS[3],CARDS[0],CARDS[2],CARDS[1]]
     assert writer.post.call_count==1
     assert archive.load(artifact)[0].fingerprint()==artifact
+
+
+def test_natural_rating_and_finish_directions_are_not_interchangeable():
+    from ops_agent.jackclub.finish_order import parse_intent,looks_like_order
+    assert parse_intent("Надо поменять местами в расчете рейтинга Игрок А поставить после Игрока Б")==(
+        None,"Игрок А","Игрока Б","rank_swap")
+    assert parse_intent("В расчёте рейтинга Игрок А должен стоять сразу после Игрока Б.")==(
+        None,"Игрок А","Игрока Б","rank_after")
+    assert parse_intent("Джек, Игрок А должен быть после Игрока Б")==(
+        None,"Игрок А","Игрока Б","ambiguous")
+    assert parse_intent("Джек, Игрок А вылетел сразу после Игрока Б.")==(
+        None,"Игрок А","Игрока Б","finish_after")
+    assert parse_intent("/jc_rank_order 131 Nick 1 | Nick 3")==(
+        131,"Nick 1","Nick 3","rank_after")
+    assert parse_intent("Если Игрок А должен быть после Игрока Б") is None
+    assert not looks_like_order("Почему Игрок А стоит после Игрока Б?")
+    assert not looks_like_order("Посчитай рейтинг за вчера")
+
+
+def test_rank_after_moves_first_player_not_anchor_and_swap_requires_adjacency(saved):
+    archive,p,old,_,users=saved
+    _,new,_=propose(archive,p,users,"Nick 4","Nick 2",456,mode="rank_after")
+    assert [x.card for x in new.players]==[CARDS[2],CARDS[1],CARDS[3],CARDS[0]]
+    assert new.bank==old.bank
+    _,swapped,_=propose(archive,p,users,"Nick 4","Nick 3",456,mode="rank_swap")
+    assert [x.card for x in swapped.players]==[CARDS[2],CARDS[3],CARDS[1],CARDS[0]]
+    with pytest.raises(ValueError):
+        propose(archive,p,users,"Nick 4","Nick 2",456,mode="rank_swap")
+
+
+def test_unique_russian_genitive_full_nickname_only(saved):
+    from ops_agent.jackclub.finish_order import resolve_player
+    _,_,old,_,users=saved
+    users[1]["nickname"]="Максим TEST"
+    assert resolve_player(old,users,"Максима test",inflection=True)==CARDS[1]
+    with pytest.raises(ValueError):
+        resolve_player(old,users,"Максима test")
+    with pytest.raises(ValueError):
+        resolve_player(old,users,"Максима",inflection=True)
+    users[2]["nickname"]="Максима TEST"
+    with pytest.raises(ValueError):
+        resolve_player(old,users,"Максима test",inflection=True)
+
+
+def test_natural_order_binds_only_unique_current_delivered_report(saved,monkeypatch):
+    from ops_agent.jackclub.finish_order import recent_order_report
+    archive,p,_,_,_=saved
+    monkeypatch.setenv("HJOPS_RATING_WORKER_ENABLED","true")
+    monkeypatch.setenv("HJOPS_OWNER_CONTROL_ENABLED","true")
+    p.update(revision=1,title="Synthetic",tables=2,raw_events_hash="raw",write_wire={"key":"old"})
+    desk=ClubDesk.__new__(ClubDesk)
+    desk.s=SimpleNamespace(owner_user_id=456,sending_enabled=True)
+    desk.artem=123
+    desk.staff=-100
+    desk.reviewers={123,456}
+    desk.cfg=True
+    desk.db=sqlite3.connect(":memory:")
+    desk.db.row_factory=sqlite3.Row
+    desk.db.execute("CREATE TABLE jc_jobs(id INTEGER,kind TEXT,state TEXT,payload TEXT)")
+    desk.db.execute("CREATE TABLE jc_documents(outgoing_id INTEGER,target INTEGER,artifact TEXT,file_hash TEXT)")
+    desk.db.execute("CREATE TABLE outgoing(id INTEGER,target_chat_id INTEGER,sent_message_id INTEGER,sent_at TEXT,event_key TEXT)")
+    ensure_schema(desk.db)
+    desk.db.execute("INSERT INTO jc_jobs VALUES(8,'rating','verified',?)",(json.dumps(p),))
+    desk.db.execute("INSERT INTO jc_documents VALUES(1,456,?,?)",(p["artifact"],p["file_hash"]))
+    desk.db.execute("INSERT INTO outgoing VALUES(1,456,10,datetime('now'),'jc:doc:8:1:456')")
+    assert recent_order_report(desk.db,456)[0]["id"]==8
+    desk.db.execute("INSERT INTO jc_jobs VALUES(9,'rating','verified',?)",(json.dumps(dict(p,tid=132)),))
+    desk.db.execute("INSERT INTO jc_documents VALUES(2,456,?,?)",(p["artifact"],p["file_hash"]))
+    desk.db.execute("INSERT INTO outgoing VALUES(2,456,11,datetime('now'),'jc:doc:9:1:456')")
+    assert recent_order_report(desk.db,456) is None
+    desk.db.execute("UPDATE outgoing SET sent_at=datetime('now','-2 days') WHERE id=2")
+    desk.queue=Mock()
+    desk.audit=Mock()
+    desk.store=Mock()
+    desk.store.record_update.return_value=True
+    desk.archive=lambda:archive
+    message={"chat":{"type":"private","id":456},"from":{"id":456,"is_bot":False}}
+    assert desk.handle_finish_order(3,message,456,456,"Nick 1 должен быть после Nick 3")
+    assert not pending(desk.db,8)
+    assert "позже" in desk.queue.call_args.args[2]
+    assert desk.handle_finish_order(4,message,456,456,"В расчете рейтинга Nick 1 должен быть после Nick 3")
+    assert pending(desk.db,8)
+    request=desk.get(8)[2]["finish_recalc"]
+    assert request["mode"]=="rank_after" and request["natural"] is True
+    assert request["artifact"]==p["artifact"] and request["revision"]==1
+
+
+def test_typos_produce_private_choices_but_never_executable_patch(saved):
+    from ops_agent.jackclub.finish_order import identity_choices,FinishOrderError
+    archive,p,old,_,users=saved
+    for i,user in enumerate(users,1):
+        user["id"]=i
+    users[3]["nickname"]="Артем"
+    users[2]["nickname"]="Максим TEST"
+    with pytest.raises(FinishOrderError) as err:
+        propose(archive,p,users,"Артемм","Максима test",456,mode="rank_swap",natural=True)
+    message=str(err.value)
+    assert "/jc_rank_swap 131 id:4 | id:3" in message
+    assert "Артем" in message and "Максим TEST" in message
+    assert all(identity not in message for identity in CARDS)
+    assert archive.load(p["artifact"])[0].fingerprint()==old.fingerprint()
+    _,new,_=propose(archive,p,users,"id:4","id:3",456,mode="rank_swap")
+    assert [x.card for x in new.players]==[CARDS[2],CARDS[3],CARDS[1],CARDS[0]]
+    assert identity_choices(old,users,"id:4","id:3","rank_after")== (CARDS[3],CARDS[2])
+
+
+def test_nonadjacent_typo_suggestion_requires_explicit_move(saved):
+    from ops_agent.jackclub.finish_order import FinishOrderError
+    archive,p,old,_,users=saved
+    for i,user in enumerate(users,1):
+        user["id"]=i
+    users[3]["nickname"]="Артем"
+    users[1]["nickname"]="Максим TEST"
+    with pytest.raises(FinishOrderError) as err:
+        propose(archive,p,users,"Артемм","Максима test",456,mode="rank_swap",natural=True)
+    assert "не соседние" in str(err.value)
+    assert "/jc_rank_order 131 id:4 | id:2" in str(err.value)
