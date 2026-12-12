@@ -69,9 +69,11 @@ def outgoing_allowed(settings,store,row):
         payload=json.loads(rec[1])
         return (payload.get("artifact")==doc[0] and payload.get("file_hash")==doc[1]
                 and payload.get("revision")==int(match.group(2)) and int(match.group(3))==target
-                and ((rec[0]=="artem" and ((target==artem and not match.group(4)) or (target in approvers and match.group(4)==":pre") or (target==settings.owner_user_id and match.group(4)==":watch")))
-                     or (rec[0]=="blocked" and not match.group(4))
-                     or (rec[0]=="owner" and target==settings.owner_user_id and not match.group(4))))
+                and ((rec[0]=="artem" and ((target==artem and not match.group(4)) or (target in approvers and match.group(4)==":pre") or (target in {settings.owner_user_id,artem} and match.group(4)==":watch")))
+                     or (rec[0]=="blocked" and (not match.group(4) or (target==artem and match.group(4)==":watch")))
+                     or (rec[0]=="owner" and target==settings.owner_user_id and not match.group(4))
+                     or (rec[0] in {"owner","approved_pending","approved_read_only","published","verified"}
+                         and target in {artem,settings.owner_user_id} and match.group(4)==":watch")))
     return target in {express,staff,*reviewers}
 
 def document_attachment(settings,store,row):
@@ -296,6 +298,57 @@ class ClubDesk:
         self.audit(i,actor,"owner_resolution_accepted")
         return "calculating"
 
+    def handle_finish_order(self,update,message,chat,sender,text):
+        """Reserve a report-bound relative order correction; only the owner may request it."""
+        from .finish_order import parse_request
+        from .rating_worker import enabled,enqueue,pending
+        from ..owner_report_context import receipt,report_doc,latest_job
+        if not self.cfg or not owner_capabilities.authenticated(self.s,message):
+            return False
+        request=parse_request(text)
+        if not request and not re.match(r"^/jc_finish_order(?:@\w+)?(?:\s|$)",text.strip(),re.I):
+            return False
+        if not self.store.record_update(update):
+            return True
+        usage="Ответь на актуальный Excel: Джек, порядок вылета: точный ник вылетевшего позже | точный ник вылетевшего раньше. Или /jc_finish_order ID позже | раньше."
+        try:
+            if not request or not enabled():
+                raise ValueError("Нужна корректная команда и работающий расчётный сервис.")
+            tid,moved,anchor=request
+            if message.get("reply_to_message") is not None:
+                bound=report_doc(self.db,sender,receipt(self.db,sender,message))
+                if not bound:
+                    raise ValueError("Не удалось привязать ответ к Excel.")
+                _,job,p,doc,revision=bound
+                if ((tid is not None and tid!=p.get("tid")) or p.get("revision")!=revision
+                        or p.get("artifact")!=doc["artifact"] or p.get("file_hash")!=doc["file_hash"]):
+                    raise ValueError("Отчёт устарел или относится к другому турниру.")
+            elif tid is not None:
+                found=latest_job(self.db,tid)
+                if not found: raise ValueError("Расчёт турнира не найден.")
+                job,p=found
+            else:
+                raise ValueError("Укажи турнир или ответь на его Excel.")
+            current=latest_job(self.db,p["tid"])
+            if not current or current[0]["id"]!=job["id"]:
+                raise ValueError("Есть более новый расчёт турнира.")
+            if job["state"] not in {"owner","verified","blocked","rejected","approved_read_only"} or pending(self.db,job["id"]):
+                raise ValueError("Расчёт недоступен или запись ещё не сверена.")
+            if (not p.get("artifact") or not p.get("file_hash") or not p.get("raw_events_hash")
+                    or p.get("tables") not in (2,3) or (p.get("write_wire") and job["state"]!="verified")):
+                raise ValueError("Нужна сверка исходного расчёта или предыдущего импорта.")
+            req={"moved":moved,"anchor":anchor,"prior_state":job["state"],"artifact":p["artifact"],
+                 "file_hash":p["file_hash"],"revision":p["revision"],"raw_hash":p["raw_events_hash"]}
+            p=dict(p,finish_recalc=req)
+            if not enqueue(self,job["id"],p,sender,"prepare",tables=p["tables"]):
+                raise ValueError("Расчёт уже выполняется.")
+            self.audit(job["id"],sender,"finish_order_requested")
+            reply=f"#{p['tid']}: проверю точные Finishgame и подготовлю новый расчёт. Уже опубликованные очки не изменятся до отдельного утверждения."
+        except (ValueError,KeyError,TypeError,OSError):
+            reply="Не удалось безопасно привязать исправление к актуальному расчёту. Рейтинг не изменён. "+usage
+        self.queue(f"finish-order-request:{update}",sender,reply)
+        return True
+
     def handle_session_clarification(self,update,message,chat,sender,text):
         """Accept only explicit human confirmation bound to a delivered private report."""
         if not self.cfg or not self.s.sending_enabled:
@@ -357,6 +410,34 @@ class ClubDesk:
         if p.get("correction_raw_hash") and p["correction_raw_hash"]!=raw_hash:
             raise ValueError("source changed since owner resolution")
         tables_actor=actor
+        finish_request=p.get("finish_recalc")
+        if finish_request:
+            from .finish_order import propose,verify_publication
+            if (session or finish_request["artifact"]!=p["artifact"] or finish_request["file_hash"]!=p["file_hash"]
+                    or finish_request["revision"]!=p["revision"] or raw_hash!=finish_request["raw_hash"]
+                    or raw_hash!=p["raw_events_hash"] or p["tables"]!=tables):
+                raise ValueError("finish order source changed")
+            prior_state=finish_request["prior_state"]
+            if prior_state=="verified":
+                if p.get("preview_mode")!="live" or not p.get("write_receipt") or not p.get("write_wire"):
+                    raise ValueError("verified publication receipt required")
+                baseline=p["preview"]["rows"]
+                verify_publication(read,p["tid"],baseline)
+                history_entry={k:p[k] for k in ("revision","artifact","file_hash","preview","write_wire","write_receipt")}
+                p["publication_history"]=[*p.get("publication_history",[]),history_entry]
+                p["correction_baseline"]=baseline
+            elif p.get("correction_baseline"):
+                verify_publication(read,p["tid"],p["correction_baseline"])
+            elif any(x.get("rankings_calculated") is not False for x in read.pages(f"/tournaments/{p['tid']}/participants/")):
+                raise ValueError("unexpected external publication")
+            old,planned,patches=propose(self.archive(),p,list(read.pages("/users/")),finish_request["moved"],
+                                        finish_request["anchor"],actor)
+            tables_actor=old.rules.tables_confirmed_by
+            if tables_actor not in self.reviewers:
+                raise ValueError("unverified rules confirmation")
+            p["corrections"]=[*p.get("corrections",[]),*patches]
+            p["correction_raw_hash"]=raw_hash
+            p.pop("write_receipt",None)
         if session:
             if raw_hash!=session["raw_hash"] or p["tables"]!=tables:
                 raise ValueError("source changed since clarification")
@@ -376,6 +457,12 @@ class ClubDesk:
         for x in open_rows:
             source_issues.append(Issue("open_order",x["order"],"Нет времени закрытия игрового счета"))
         result=calculate(events,rules,start,end,cards,source_issues=source_issues)
+        if finish_request:
+            from .finish_order import assert_same_outcome,summarize
+            assert_same_outcome(old,result,list(reversed([x.card for x in planned.players])))
+            if [(x.card,x.place,x.rating,x.kills) for x in result.players]!=[(x.card,x.place,x.rating,x.kills) for x in planned.players]:
+                raise ValueError("finish order outcome changed")
+            p["finish_order_summary"]=summarize(old,result)
         p["open_rows"]=len(open_rows)
         p["preview"]=None
         p.pop("preview_error",None)
@@ -403,6 +490,7 @@ class ClubDesk:
         a=self.archive();key,fh=a.save(result,report,events,cards,p["preview"],source_issues,p.get("corrections",[]));p["artifact"]=key;p["file_hash"]=fh
         p["source_events_hash"]=digest([asdict(e) for e in events])
         p.pop("session_recalc",None)
+        p.pop("finish_recalc",None)
         return p,result
     def finish_rating(self,i,p,actor,result):
         fh=p["file_hash"]
@@ -412,12 +500,17 @@ class ClubDesk:
         open_rows=p["open_rows"]
         n=len(result.issues)
         text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, вопросов {n}, открытых позиций {open_rows}. Версия {p['revision']}."
+        if p.get("finish_order_summary"):
+            text+="\n"+p["finish_order_summary"]
+            if p.get("correction_baseline"):
+                text+="\nЭто корректировка ранее опубликованного рейтинга. До утверждения прежние очки остаются в Mini App."
         if result.ready and not open_rows and (not live or p["preview"]):
             p["approval_policy"]="owner_only"
             self.reviews().submit_owner(result,fh)
             self.save(i,"owner",p,actor)
             self.doc(i,p,self.s.owner_user_id,text+" Проверь Excel. Твоего решения достаточно для публикации.",
                      [("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"])
+            self.doc(i,p,self.artem,text+" Копия для проверки. Утверждает только владелец.",[],p["revision"],watch=True)
         else:
             self.reviews().invalidate(p["tid"],actor)
             self.save(i,"blocked",p,actor)
@@ -428,7 +521,7 @@ class ClubDesk:
             self.doc(i,p,self.artem,text+" Исправь данные в iiko или уточни у руководителя. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             for reviewer in sorted(self.approvers-{self.artem}):
                 self.doc(i,p,reviewer,text+" Есть вопросы к исходным данным. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
-            self.queue(f"rating-blocked:{i}:{p['revision']}",self.staff,f"Артём, расчёт #{p['tid']} требует проверки. Excel отправлен тебе лично.")
+            self.queue(f"rating-blocked:{i}:{p['revision']}",self.staff,f"Артём, расчёт #{p['tid']} требует проверки. Excel поставлен в очередь личной доставки.")
     def publish_rating(self,i,p,actor):
         a=self.archive();result,snapshot=a.load(p["artifact"]);fh=a.file_hash(p["artifact"])
         if fh!=p["file_hash"]:
@@ -447,6 +540,11 @@ class ClubDesk:
         read,stage=clients()
         live=rating_writer()
         writer=live or stage
+        if p.get("correction_baseline") and not p.get("write_wire"):
+            from .finish_order import verify_publication
+            if not live:
+                raise ValueError("previous publication requires production verification")
+            verify_publication(read,p["tid"],p["correction_baseline"])
         t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
         if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]:
             if p.get("write_wire"): raise ValueError("Rules changed after a write was attempted; verify receipt")
@@ -499,6 +597,8 @@ class ClubDesk:
             for d in p["preview"]["delta"]:
                 before=prior[d["user_id"]];actual=read.get(f"/users/{d['user_id']}/")["item"]
                 ok=ok and Decimal(actual["points"])==before["rating"]+d["points_delta"] and Decimal(actual["knockouts"])==before["knockouts"]+d["knockouts_delta"] and actual.get("rating_initial")==before["rating_initial"] and actual.get("knockouts_initial")==before["knockouts_initial"]
+        if ok:
+            p.pop("correction_baseline",None)
         self.save(i,"verified" if ok else "published",p,actor)
         self.queue(f"rating-receipt:{i}:{p['revision']}",self.s.owner_user_id,("Рейтинг записан в Mini App; " if live else "ТЕСТОВЫЙ рейтинг записан; ")+("контрольная сверка прошла." if ok else "сверка не совпала, требуется проверка."))
         if live and ok:
@@ -643,6 +743,8 @@ class ClubDesk:
 
     def handle(self,update,message,role,chat,sender,text,private_owner):
         if not self.cfg or not self.s.sending_enabled or message.get("sender_chat"): return False
+        if self.handle_finish_order(update,message,chat,sender,text):
+            return True
         private_artem=chat==sender and sender in self.reviewers and (message.get("chat") or {}).get("type")=="private"
         private_schedule=private_owner and owner_capabilities.authenticated(self.s,message)
         schedule_scope=(chat==self.express and sender in self.approvers) or private_schedule
@@ -652,10 +754,12 @@ class ClubDesk:
         rating_cmd=(private_owner or private_artem or (chat==self.staff and sender in self.reviewers)) and (bool(re.match(r"^/jc_rating(?:@\w+)?(?:\s|$)",text.strip(),re.I)) or bool(rating_words))
         resend_cmd=private_artem and sender in {self.artem,self.s.owner_user_id} and bool(re.fullmatch(r"/jc_excel [1-9]\d*",text.strip()))
         owner_cmd=private_owner and text.split(maxsplit=1)[0:1] in (["/jc_players"],["/jc_player"],["/jc_tournaments"],["/jc_jobs"],["/jc_rules"],["/jc_adjust"],["/jc_rating_period"],["/jc_rating_month"],["/jc_repost"],["/jc_recheck"])
-        if not any((schedule,final_source,rating_cmd,owner_cmd,resend_cmd)): return False
+        employee_copy_cmd=private_owner and owner_capabilities.authenticated(self.s,message) and bool(re.fullmatch(r"/jc_excel_artem [1-9]\d*",text.strip()))
+        if not any((schedule,final_source,rating_cmd,owner_cmd,resend_cmd,employee_copy_cmd)): return False
         if not self.store.record_update(update): return True
         try:
-            if resend_cmd: self.resend_excel(int(text.split()[1]),sender,update)
+            if employee_copy_cmd: self.resend_excel(int(text.split()[1]),sender,update,to_artem=True)
+            elif resend_cmd: self.resend_excel(int(text.split()[1]),sender,update)
             elif schedule: self.begin_schedule(message,sender,private=private_schedule)
             elif final_source:
                 row=self.db.execute("SELECT id FROM jc_jobs WHERE kind='schedule' AND state IN ('source','needs_information','approval') AND COALESCE(json_extract(payload,'$.schedule_target'),?)=? ORDER BY id DESC LIMIT 1",(self.express,chat)).fetchone()
@@ -787,29 +891,33 @@ class ClubDesk:
         self.save(i,"owner",p,actor)
         self.doc(i,p,self.s.owner_user_id,f"{p['title']} #{p['tid']}. Версия {p['revision']}: достаточно решения владельца.",
                  [("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"],resend=int(time.time()*1000000))
+        self.doc(i,p,self.artem,f"{p['title']} #{p['tid']}. Копия для проверки. Утверждает только владелец.",[],p["revision"],watch=True)
 
-    def resend_excel(self,tid,actor,update):
+    def resend_excel(self,tid,actor,update,*,to_artem=False):
         """Reissue the current immutable artifact without touching calculation or approvals."""
-        if actor not in {self.artem,self.s.owner_user_id}:
+        if actor not in {self.artem,self.s.owner_user_id} or (to_artem and actor!=self.s.owner_user_id):
             self.queue(f"excel-status:{update}",actor,"Повторная отправка доступна только Артёму и владельцу.");return
         row=next((x for x in self.db.execute("SELECT id,state,payload FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC") if json.loads(x[2]).get("tid")==tid),None)
         if not row:
             self.queue(f"excel-status:{update}",actor,"Расчёт не найден.");return
         i,state,raw=row;p=json.loads(raw)
-        if state not in {"artem","owner","blocked"} or not p.get("artifact"):
+        if state not in {"artem","owner","blocked","approved_pending","approved_read_only","published","verified"} or not p.get("artifact"):
             self.queue(f"excel-status:{update}",actor,"Нет актуального Excel для согласования: "+state+".");return
         if self.archive().file_hash(p["artifact"])!=p["file_hash"]: raise ValueError("Changed review attachment")
-        if state in ("artem","owner") and actor==self.s.owner_user_id and p.get("approval_policy")!="owner_only":
+        if not to_artem and state in ("artem","owner") and actor==self.s.owner_user_id and p.get("approval_policy")!="owner_only":
             self.owner_review_card(i,p,actor);return
-        if state=="owner" and actor!=self.s.owner_user_id:
-            self.queue(f"excel-status:{update}",actor,"Предварительное согласование уже завершено.");return
-        watch=state=="artem" and actor==self.s.owner_user_id
+        target=self.artem if to_artem else actor
+        watch=(to_artem or state in {"approved_pending","approved_read_only","published","verified"}
+               or (state=="owner" and target==self.artem) or (state=="artem" and actor==self.s.owner_user_id))
         if watch: buttons=[]
         elif state=="artem": buttons=[("Подтвердить",f"jc:artem:{i}"),("Есть замечания",f"jc:reject:{i}")]
         elif state=="owner": buttons=[("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")]
         else: buttons=[("Повторить после исправлений",f"jc:refresh:{i}")]
-        self.doc(i,p,actor,f"{p['title']} #{tid}. Повторная отправка Excel версии {p['revision']}. Согласования не сброшены.",buttons,p["revision"],watch=watch,resend=update)
-        self.audit(i,actor,"excel_resend")
+        note=" Копия для проверки, без права утверждения." if watch else ""
+        self.doc(i,p,target,f"{p['title']} #{tid}. Повторная отправка Excel версии {p['revision']}. Согласования не сброшены."+note,buttons,p["revision"],watch=watch,resend=update)
+        self.audit(i,actor,"excel_resend_to_employee" if to_artem else "excel_resend")
+        if to_artem:
+            self.queue(f"excel-status:{update}",actor,"Excel поставлен в очередь личной доставки Артёму. Рейтинг не изменён.")
 
     def remind_reviewers(self,now=None):
         """Twenty-minute intervals from confirmed Telegram delivery, per immutable revision."""
