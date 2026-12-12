@@ -389,3 +389,58 @@ def test_nonadjacent_typo_suggestion_requires_explicit_move(saved):
         propose(archive,p,users,"Артемм","Максима test",456,mode="rank_swap",natural=True)
     assert "не соседние" in str(err.value)
     assert "/jc_rank_order 131 id:4 | id:2" in str(err.value)
+
+
+def test_explicit_tournament_natural_instruction():
+    from ops_agent.jackclub.finish_order import parse_intent
+    assert parse_intent("Джек, в итоговом рейтинге турнира №131 Игрок А должен стоять сразу после Игрока Б. Исправь порядок мест и пересчитай рейтинг.")==(
+        131,"Игрок А","Игрока Б","rank_after")
+
+
+def test_candidate_confirmation_requires_actual_private_owner_receipt(saved,monkeypatch):
+    from ops_agent.jackclub.order_confirmation import offer,handle
+    from ops_agent.jackclub.finish_order import FinishOrderError
+    archive,p,old,_,users=saved
+    monkeypatch.setenv("HJOPS_RATING_WORKER_ENABLED","true")
+    monkeypatch.setenv("HJOPS_OWNER_CONTROL_ENABLED","true")
+    p.update(revision=1,title="Synthetic",tables=2,raw_events_hash="raw",write_wire={"key":"old"})
+    for i,user in enumerate(users,1):
+        user["id"]=i
+    users[3]["nickname"]="Артем"
+    users[1]["nickname"]="Максим TEST"
+    with pytest.raises(FinishOrderError) as err:
+        propose(archive,p,users,"Артемм","Максима test",456,mode="rank_swap",natural=True)
+    choice=err.value.choice
+    assert choice and choice["mode"]=="rank_after"
+    assert "Артем: 1 → 3" in choice["description"]
+    desk=ClubDesk.__new__(ClubDesk)
+    desk.s=SimpleNamespace(owner_user_id=456,sending_enabled=True)
+    desk.artem=123
+    desk.staff=-100
+    desk.reviewers={123,456}
+    desk.cfg=True
+    desk.db=sqlite3.connect(":memory:")
+    desk.db.row_factory=sqlite3.Row
+    desk.db.execute("CREATE TABLE jc_jobs(id INTEGER,kind TEXT,state TEXT,payload TEXT)")
+    desk.db.execute("CREATE TABLE outgoing(id INTEGER PRIMARY KEY,target_chat_id INTEGER,sent_message_id INTEGER,sent_at TEXT,event_key TEXT,reply_markup_json TEXT)")
+    ensure_schema(desk.db)
+    desk.db.execute("INSERT INTO jc_jobs VALUES(8,'rating','verified',?)",(json.dumps(p),))
+    desk.audit=Mock()
+    desk.store=Mock()
+    desk.store.record_update.return_value=True
+    def queue(key,target,text,buttons=(),reply=None):
+        markup={"inline_keyboard":[[{"text":label,"callback_data":data}] for label,data in buttons]}
+        return desk.db.execute("INSERT INTO outgoing(target_chat_id,event_key,reply_markup_json) VALUES(?,?,?)",(target,"jc:"+key,json.dumps(markup))).lastrowid
+    desk.queue=queue
+    pid=offer(desk,8,p,choice)
+    assert pid and offer(desk,8,p,choice)==pid
+    assert desk.get(8)[1]=="verified" and not pending(desk.db,8)
+    cb={"data":f"jc:order-confirm:{pid}","from":{"id":456,"is_bot":False},"message":{"chat":{"type":"private","id":456},"message_id":10}}
+    assert handle(desk,1,cb) and not pending(desk.db,8)
+    desk.db.execute("UPDATE outgoing SET sent_message_id=10,sent_at=datetime('now')")
+    assert handle(desk,2,dict(cb,**{"from":{"id":123,"is_bot":False}})) and not pending(desk.db,8)
+    assert handle(desk,3,cb) and pending(desk.db,8)
+    assert desk.get(8)[2]["finish_recalc"]["moved"]=="id:4"
+    assert desk.db.execute("SELECT kind FROM jc_rating_work").fetchone()[0]=="prepare"
+    assert handle(desk,4,cb)
+    assert desk.db.execute("SELECT COUNT(*) FROM jc_rating_work").fetchone()[0]==1
