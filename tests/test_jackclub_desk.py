@@ -113,7 +113,7 @@ class DeskTests(unittest.TestCase):
         self.assertEqual([call.args[2] for call in desk.doc.call_args_list],[456,123])
         self.assertEqual(desk.doc.call_args_list[0].args[4][0][1],"jc:owner:1")
         self.assertEqual(desk.doc.call_args_list[1].args[4],[])
-        self.assertTrue(desk.doc.call_args_list[1].kwargs["watch"])
+        self.assertTrue(desk.doc.call_args_list[1].kwargs["informational"])
         self.assertEqual(p["approval_policy"],"owner_only")
         desk.archive.return_value.file_hash.return_value="changed"
         with self.assertRaises(ValueError):
