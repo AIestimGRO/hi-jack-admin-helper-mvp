@@ -125,14 +125,58 @@ def verify_publication(read,tid,expected):
         raise ValueError("Найдены другие опубликованные или неизвестные результаты.")
 
 
+def verify_replacement_preview(preview,baseline):
+    """Existing Mini App preview must represent only the expected rating delta.
+
+    No registration creation/removal, no knockout delta and no unrelated point
+    changes are authorized by an elimination-order correction.
+    """
+    if not isinstance(preview,dict) or not preview.get("preview_hash"):
+        raise ValueError("Нет проверенного предварительного импорта.")
+    old={x["user_id"]:x for x in baseline}
+    rows=preview["rows"]
+    new={x["user_id"]:x for x in rows}
+    if set(old)!=set(new) or len(new)!=len(rows) or len(old)!=len(baseline):
+        raise ValueError("Изменился состав импорта.")
+    delta=preview["delta"]
+    changes={x["user_id"]:x for x in delta}
+    if len(changes)!=len(delta):
+        raise ValueError("Неоднозначные изменения импорта.")
+    for uid,row in new.items():
+        before=old[uid]
+        expected=Decimal(str(row["points"]))-Decimal(str(before["points"]))
+        if Decimal(str(row["knockouts"]))!=Decimal(str(before["knockouts"])):
+            raise ValueError("Изменилось количество килов.")
+        if expected and uid not in changes:
+            raise ValueError("Нет изменения очков в предварительном импорте.")
+        change=changes.get(uid)
+        if change and (Decimal(str(change["points_delta"]))!=expected or Decimal(str(change["knockouts_delta"]))!=0):
+            raise ValueError("Предварительный импорт не совпадает с разницей рейтинга.")
+    if any(Decimal(str(x["points_delta"]))!=0 or Decimal(str(x["knockouts_delta"]))!=0
+           for uid,x in changes.items() if uid not in old):
+        raise ValueError("Есть изменения посторонних участников.")
+    totals=preview.get("prior_user_totals")
+    if not isinstance(totals,list):
+        raise ValueError("Нет снимка общих очков до корректировки.")
+    prior={x["user_id"]:x for x in totals}
+    if len(prior)!=len(totals) or not set(changes)<=set(prior):
+        raise ValueError("Не подтверждены общие очки всех затронутых игроков.")
+    for uid in changes:
+        x=prior[uid]
+        if (not Decimal(str(x["rating"])).is_finite() or not Decimal(str(x["knockouts"])).is_finite()
+                or "rating_initial" not in x or "knockouts_initial" not in x):
+            raise ValueError("Некорректный снимок общих очков.")
+
+
 def summarize(old,new):
+    from ..owner_report_context import clean
     previous={p.card:p for p in old.players}
     lines=["Порядок вылета исправлен локально. Время в расчёте — слоты порядка, не новое время iiko. Банк и килы сохранены."]
     for p in new.players:
         before=previous[p.card]
         if (before.place,before.rating)==(p.place,p.rating):
             continue
-        name=" ".join((p.name or "Участник").split())[:60]
+        name=clean(" ".join((p.name or "Участник").split()),60)
         line=f"{name}: место {before.place} → {p.place}; очки {before.rating} → {p.rating} ({p.rating-before.rating:+d})."
         if sum(len(x)+1 for x in lines)+len(line)>1500:
             lines.append("Остальные изменения — в Excel и предварительном импорте.")
