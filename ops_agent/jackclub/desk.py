@@ -62,18 +62,20 @@ def outgoing_allowed(settings,store,row):
     if str(row["event_key"]).startswith("jc:doc:"):
         if target not in reviewers: return False
         doc=store.conn.execute("SELECT artifact,file_hash FROM jc_documents WHERE outgoing_id=? AND target=?",(row["id"],target)).fetchone()
-        match=re.fullmatch(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(:pre|:watch)?(?::r[1-9]\d*)?",str(row["event_key"]))
+        match=re.fullmatch(r"jc:doc:([1-9]\d*):([1-9]\d*):([1-9]\d*)(:pre|:watch|:copy)?(?::r[1-9]\d*)?",str(row["event_key"]))
         if not doc or not match: return False
         rec=store.conn.execute("SELECT state,payload FROM jc_jobs WHERE id=? AND kind='rating'",(int(match.group(1)),)).fetchone()
         if not rec: return False
         payload=json.loads(rec[1])
         return (payload.get("artifact")==doc[0] and payload.get("file_hash")==doc[1]
                 and payload.get("revision")==int(match.group(2)) and int(match.group(3))==target
-                and ((rec[0]=="artem" and ((target==artem and not match.group(4)) or (target in approvers and match.group(4)==":pre") or (target in {settings.owner_user_id,artem} and match.group(4)==":watch")))
-                     or (rec[0]=="blocked" and (not match.group(4) or (target==artem and match.group(4)==":watch")))
+                and ((rec[0]=="artem" and ((target==artem and not match.group(4)) or (target in approvers and match.group(4)==":pre") or (target==settings.owner_user_id and match.group(4)==":watch")))
+                     or (rec[0]=="blocked" and not match.group(4))
                      or (rec[0]=="owner" and target==settings.owner_user_id and not match.group(4))
-                     or (rec[0] in {"owner","approved_pending","approved_read_only","published","verified"}
-                         and target in {artem,settings.owner_user_id} and match.group(4)==":watch")))
+                     or (rec[0] in {"artem","blocked","owner","approved_pending","approved_read_only","published","verified"}
+                         and target==artem and match.group(4)==":copy")
+                     or (rec[0] in {"approved_pending","approved_read_only","published","verified"}
+                         and target==settings.owner_user_id and match.group(4)==":copy")))
     return target in {express,staff,*reviewers}
 
 def document_attachment(settings,store,row):
@@ -150,8 +152,10 @@ class ClubDesk:
     def queue(self,key,target,text,buttons=(),reply=None):
         markup={"inline_keyboard":[[{"text":label,"callback_data":data}] for label,data in buttons]} if buttons else None
         return self.store.queue("jc:"+key,target,text,reply_to=reply,markup=markup)
-    def doc(self,i,p,target,text,buttons,version,preliminary=False,watch=False,resend=None):
-        suffix=":watch" if watch else ":pre" if preliminary else ""
+    def doc(self,i,p,target,text,buttons,version,preliminary=False,watch=False,resend=None,informational=False):
+        if informational and (buttons or preliminary or watch):
+            raise ValueError("informational copy cannot carry approval controls")
+        suffix=":copy" if informational else ":watch" if watch else ":pre" if preliminary else ""
         if resend is not None: suffix+=f":r{resend}"
         oid=self.queue(f"doc:{i}:{version}:{target}{suffix}",target,text,buttons)
         self.db.execute("INSERT OR IGNORE INTO jc_documents VALUES(?,?,?,?)",(oid,target,p["artifact"],p["file_hash"]))
@@ -525,7 +529,7 @@ class ClubDesk:
             self.save(i,"owner",p,actor)
             self.doc(i,p,self.s.owner_user_id,text+" Проверь Excel. Твоего решения достаточно для публикации.",
                      [("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"])
-            self.doc(i,p,self.artem,text+" Копия для проверки. Утверждает только владелец.",[],p["revision"],watch=True)
+            self.doc(i,p,self.artem,text+" Копия для проверки. Утверждает только владелец.",[],p["revision"],informational=True)
         else:
             self.reviews().invalidate(p["tid"],actor)
             self.save(i,"blocked",p,actor)
@@ -906,9 +910,9 @@ class ClubDesk:
         self.reviews().submit_owner(result,fh)
         p["approval_policy"]="owner_only"
         self.save(i,"owner",p,actor)
+        self.doc(i,p,self.artem,f"{p['title']} #{p['tid']}. Копия для проверки. Утверждает только владелец.",[],p["revision"],informational=True)
         self.doc(i,p,self.s.owner_user_id,f"{p['title']} #{p['tid']}. Версия {p['revision']}: достаточно решения владельца.",
                  [("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"],resend=int(time.time()*1000000))
-        self.doc(i,p,self.artem,f"{p['title']} #{p['tid']}. Копия для проверки. Утверждает только владелец.",[],p["revision"],watch=True)
 
     def resend_excel(self,tid,actor,update,*,to_artem=False):
         """Reissue the current immutable artifact without touching calculation or approvals."""
@@ -924,14 +928,15 @@ class ClubDesk:
         if not to_artem and state in ("artem","owner") and actor==self.s.owner_user_id and p.get("approval_policy")!="owner_only":
             self.owner_review_card(i,p,actor);return
         target=self.artem if to_artem else actor
-        watch=(to_artem or state in {"approved_pending","approved_read_only","published","verified"}
-               or (state=="owner" and target==self.artem) or (state=="artem" and actor==self.s.owner_user_id))
-        if watch: buttons=[]
+        informational=(to_artem or state in {"approved_pending","approved_read_only","published","verified"}
+                       or (state=="owner" and target==self.artem))
+        watch=not informational and state=="artem" and actor==self.s.owner_user_id
+        if informational or watch: buttons=[]
         elif state=="artem": buttons=[("Подтвердить",f"jc:artem:{i}"),("Есть замечания",f"jc:reject:{i}")]
         elif state=="owner": buttons=[("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")]
         else: buttons=[("Повторить после исправлений",f"jc:refresh:{i}")]
-        note=" Копия для проверки, без права утверждения." if watch else ""
-        self.doc(i,p,target,f"{p['title']} #{tid}. Повторная отправка Excel версии {p['revision']}. Согласования не сброшены."+note,buttons,p["revision"],watch=watch,resend=update)
+        note=" Копия для проверки, без права утверждения." if informational or watch else ""
+        self.doc(i,p,target,f"{p['title']} #{tid}. Повторная отправка Excel версии {p['revision']}. Согласования не сброшены."+note,buttons,p["revision"],watch=watch,resend=update,informational=informational)
         self.audit(i,actor,"excel_resend_to_employee" if to_artem else "excel_resend")
         if to_artem:
             self.queue(f"excel-status:{update}",actor,"Excel поставлен в очередь личной доставки Артёму. Рейтинг не изменён.")
