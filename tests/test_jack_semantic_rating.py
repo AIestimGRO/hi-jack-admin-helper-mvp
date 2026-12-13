@@ -219,7 +219,7 @@ def test_semantic_resolution_requires_human_grounding(case):
         selections(decision(row["utterance"],treatment="duplicate_entry"),row,old,archive.load(p["artifact"])[1],[])
     grounded=decision("Synthetic A, Entry пробили ошибочно — это технический дубль.",
                       treatment="duplicate_entry",quote="Entry пробили ошибочно — это технический дубль.")
-    assert selections(grounded,{"utterance":grounded["facts"][0]["quote"],"history":[]},
+    assert selections(grounded,{"utterance":"Synthetic A, "+grounded["facts"][0]["quote"],"history":[]},
                       old,archive.load(p["artifact"])[1],[])[0]["entry_treatment"]=="duplicate_entry"
     separate=decision("это другой человек",kind="separate",name="",quote="это другой человек")
     with pytest.raises(ValueError):
