@@ -69,7 +69,8 @@ def export_review(result,path,source_events=(),preview=None):
             values=[p.card if card(p.card) else '',p.name,p.finish.isoformat() if p.finish else '',*map(float,p.bounty),*map(float,p.quantities),float(p.share/100),float(p.total),p.rating,p.kills,'7'+p.card if card(p.card) else '',p.place,float(p.ko),float(p.kills_raw),'; '.join(x.code for x in problems) if card(p.card) else 'Не импортируется; учтён в банке и местах']
             for j,v in enumerate(values): sh.write(i,j,v,fmt)
         sh.autofilter(1,0,max(1,len(result.players)+1),len(headers)-1)
-        check.write_row(0,0,['Состояние','Готов к согласованию' if result.ready else 'ЗАБЛОКИРОВАНО']); check.write_row(1,0,['Хэш расчёта',result.fingerprint()]); check.write_row(2,0,['Подтверждение столов',str(result.rules.tables_confirmed_by)]); check.write_row(3,0,['Источник правил',result.rules.evidence]); check.write_row(4,0,['Код','Игрок/заказ','Описание','Блокирует'],header); check.set_column(0,0,26);check.set_column(1,1,70);check.set_column(2,2,70);check.set_column(3,3,14);check.freeze_panes(5,0)
+        state='Готов к согласованию' if result.ready else 'ЧАСТИЧНЫЙ ИМПОРТ ДОСТУПЕН' if result.publication_ready else 'ЗАБЛОКИРОВАНО'
+        check.write_row(0,0,['Состояние',state]); check.write_row(1,0,['Хэш расчёта',result.fingerprint()]); check.write_row(2,0,['Подтверждение столов',str(result.rules.tables_confirmed_by)]); check.write_row(3,0,['Источник правил',result.rules.evidence]); check.write_row(4,0,['Код','Игрок/заказ','Описание','Блокирует полную проверку'],header); check.set_column(0,0,30);check.set_column(1,1,70);check.set_column(2,2,70);check.set_column(3,3,24);check.freeze_panes(5,0)
         for i,x in enumerate(result.issues,5): check.write_row(i,0,[x.code,x.subject,x.detail,'Да' if x.blocking else 'Нет'],red if x.blocking else yellow)
         if result.issues and source_events:
             subjects={x.subject for x in result.issues}
@@ -83,6 +84,14 @@ def export_review(result,path,source_events=(),preview=None):
                 row+=1
                 check.write_row(row,0,[e.source_id,e.order,e.dish,e.time.isoformat(),float(e.quantity),e.card,e.name,e.comment])
         row=check.dim_rowmax+3
+        if result.publication_ready and result.omitted_players:
+            check.write_row(row,0,['Частичная загрузка'],header)
+            check.write(row+1,0,f'В Mini App отправятся {len(import_rows(result))} участников. {len(result.omitted_players)} участник(ов) останутся в расчёте, банке и местах, но не получат запись в Mini App.')
+            check.write_row(row+2,0,['Место','Участник','Причина пропуска'],header)
+            for j,p in enumerate(result.omitted_players,row+3):
+                reason='Нет номера/карты' if not card(p.card) else 'Нет активного профиля в Mini App'
+                check.write_row(j,0,[p.place or '—',p.name or 'Игрок без профиля',reason])
+            row=check.dim_rowmax+2
         check.write_row(row,0,['Предварительная сверка с Mini App'],header)
         if preview is None:
             check.write(row+1,0,'Предварительный импорт недоступен. Запись отключена.',yellow)
@@ -91,7 +100,7 @@ def export_review(result,path,source_events=(),preview=None):
             for j,d in enumerate(preview.get('delta',[]),row+2):
                 check.write_row(j,0,[d['user_id'],d['points_delta'],d['knockouts_delta']])
         imp.activate();imp.set_column(0,3,18)
-        if result.ready:
+        if result.publication_ready:
             rows=import_rows(result)
             imp.write_row(0,0,list(rows[0]),header)
             for i,row in enumerate(rows,1): imp.write_row(i,0,list(row.values()))
