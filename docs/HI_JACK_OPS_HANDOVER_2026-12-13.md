@@ -304,3 +304,5 @@ Production deploy не выполнялся.
 - Combined regression #49130119762: compile passed; natural-follow-up test referenced a non-existent table name. Corrected the assertion to inspect agent_step_approvals joined to agent_steps; full CI rerun pending.
 
 - Дополнительная safety-проверка: неявное продолжение разрешено только при полном отсутствии любых non-terminal миссий, включая route/plan/execute, а не только wait_model/wait_question/wait_approval. Добавлен regression test, блокирующий привязку к старому финалу при другой активной миссии.
+
+- CI regression showed that a separate new mission could still receive implicit prior-final context via MissionDesk.create while another mission was active, even though followup() correctly refused the binding. Added a second guard at context admission: unanchored context is dropped whenever any non-terminal mission exists; the new message remains a separate goal and enters normal routing. Explicit replies retain their intentional anchor. Updated the test to assert no previous_mission context is inherited.

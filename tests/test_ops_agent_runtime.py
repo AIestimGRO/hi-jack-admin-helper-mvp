@@ -2167,5 +2167,7 @@ def test_plain_language_followup_does_not_bind_while_another_mission_is_active(e
     e.a.missions.admit(253,"Другая активная миссия")
     e.a.missions.set(253,"plan",tier="fast",recommended="fast")
     msg(e.a,254,"Сравни это с прошлой неделей и объясни, что изменилось")
-    assert e.a.missions.row(254) is None
+    separate=e.a.missions.row(254)
+    assert separate is not None and separate["status"]=="route"
+    assert all(x.get("previous_mission")!=252 for x in json.loads(separate["context"]))
     assert e.a.missions.row(253)["status"]=="plan"

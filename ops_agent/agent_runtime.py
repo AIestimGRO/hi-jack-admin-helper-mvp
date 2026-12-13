@@ -219,6 +219,11 @@ class MissionDesk:
             if not self.store.record_update(update): return True
             from .owner_report_context import mission_context
             context=mission_context(self.db,self.s.owner_user_id,message,text,semantic=True)
+            if context and not message.get("reply_to_message"):
+                active=self.db.execute("SELECT 1 FROM agent_missions WHERE actor=? AND status NOT IN (?,?,?,?,?,?) LIMIT 1",
+                                       (self.s.owner_user_id,*TERMINAL)).fetchone()
+                if active:
+                    context=[]
             # Independent, fully matched workflows stay free of model calls
             # even if a recent report is available as an implicit candidate.
             local=workflows.resolve_workflow(text) if (workflows.enabled() and not message.get("reply_to_message")
