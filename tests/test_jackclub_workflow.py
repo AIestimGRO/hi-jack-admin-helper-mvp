@@ -43,6 +43,7 @@ class ReviewTests(unittest.TestCase):
             imported=list(read_sheet(p,'Импорт'))
             self.assertEqual(len(imported),2)
             self.assertEqual(imported[1][1]['C'],'7'+C2)
+            self.assertEqual(imported[1][1]['D'],3)
             check=str(list(read_sheet(p,'Проверка')))
             self.assertIn('ЧАСТИЧНЫЙ ИМПОРТ ДОСТУПЕН',check)
             self.assertIn('Частичная загрузка',check)
@@ -65,6 +66,7 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(db.decide_owner('1',r.fingerprint(),h,456,True),'approved_owner')
             payload=db.owner_payload(r,h)
             self.assertEqual([x['Phone'] for x in payload['rows']],['7'+C2])
+            self.assertEqual([x['Место'] for x in payload['rows']],[2])
             self.assertEqual(payload['tournament_id'],'1')
 
     def test_blocked_export(self):
