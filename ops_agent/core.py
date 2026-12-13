@@ -779,22 +779,31 @@ class OperationsAgent:
         source_type = role or "operations"
         finding = None
         if not private_owner:
-            analyzer = self.strategy_analyzer if strategic else self.analyzer
-            try:
-                set_role = getattr(analyzer, "set_source_role", None)
-                if callable(set_role):
-                    set_role(role)
-                if self.settings.management_enabled:
-                    set_context = getattr(analyzer, "set_context", None)
-                    if callable(set_context):
-                        set_context(self.manager.knowledge_context())
-                classify=getattr(analyzer,"analyze_with_tasks",None)
-                contextual=bool(related_tasks and callable(classify))
-                finding=classify(staff_text,related_tasks,strategic=strategic) if contextual else analyzer.analyze(staff_text,strategic=strategic)
-            except Exception as exc:
-                # Never turn AI failures into permissions to act.
-                log.warning("Classification failed: %s", type(exc).__name__)
-                finding = Finding(False,"",relation="ambiguous") if contextual else RuleAnalyzer().analyze(staff_text, strategic=strategic)
+            # Do not spend a model call classifying every ordinary group message.
+            # Only explicit work language or an anchored reply to an existing task
+            # can create/amend work. Direct requests to JACK are handled by the
+            # separate dialogue path below and must not be analysed twice.
+            from .task_admission import explicit_action
+            should_classify = bool(contextual or (
+                role in {"operations","staff","dealer"} and explicit_action(staff_text)
+            ))
+            if should_classify:
+                analyzer = self.strategy_analyzer if strategic else self.analyzer
+                try:
+                    set_role = getattr(analyzer, "set_source_role", None)
+                    if callable(set_role):
+                        set_role(role)
+                    if self.settings.management_enabled:
+                        set_context = getattr(analyzer, "set_context", None)
+                        if callable(set_context):
+                            set_context(self.manager.knowledge_context())
+                    classify=getattr(analyzer,"analyze_with_tasks",None)
+                    contextual=bool(related_tasks and callable(classify))
+                    finding=classify(staff_text,related_tasks,strategic=strategic) if contextual else analyzer.analyze(staff_text,strategic=strategic)
+                except Exception as exc:
+                    # Never turn AI failures into permissions to act.
+                    log.warning("Classification failed: %s", type(exc).__name__)
+                    finding = Finding(False,"",relation="ambiguous") if contextual else RuleAnalyzer().analyze(staff_text, strategic=strategic)
         with self.store.conn:
             if (private_owner or not self.settings.multichat_enabled) and not self.store.record_update(update_id):
                 return
