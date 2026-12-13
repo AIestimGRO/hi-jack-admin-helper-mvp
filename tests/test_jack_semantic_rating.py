@@ -224,6 +224,11 @@ def test_semantic_resolution_requires_human_grounding(case):
     separate=decision("это другой человек",kind="separate",name="",quote="это другой человек")
     with pytest.raises(ValueError):
         selections(separate,{"utterance":"это другой человек","history":[]},old,archive.load(p["artifact"])[1],[])
+    missing_card_only=decision("это отдельный игрок, у него нет карты",kind="separate",
+                                name="",quote="это отдельный игрок, у него нет карты")
+    with pytest.raises(ValueError):
+        selections(missing_card_only,{"utterance":"это отдельный игрок, у него нет карты","history":[]},
+                   old,archive.load(p["artifact"])[1],[])
     separate=decision("это отдельный игрок, у него нет профиля в Mini App",kind="separate",
                       name="",quote="это отдельный игрок, у него нет профиля в Mini App")
     assert selections(separate,{"utterance":separate["facts"][0]["quote"],"history":[]},
