@@ -58,7 +58,7 @@ def resolution(archive,p,selections,actor):
             if len(issues)!=1 or issues[0].code!="missing_card":
                 raise ValueError("one missing-card issue required")
             ref=selection["player_ref"]
-            match=re.fullmatch(r"P([1-9]\\d{0,3})",ref) if isinstance(ref,str) else None
+            match=re.fullmatch(r"P([1-9]\d{0,3})",ref) if isinstance(ref,str) else None
             if not match or int(match[1])>len(old.players):
                 raise ValueError("verified report player reference required")
             player=old.players[int(match[1])-1]

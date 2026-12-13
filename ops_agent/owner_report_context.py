@@ -409,7 +409,7 @@ def mission_context(db,owner,message,text,*,semantic=False):
     # For implicit context, attach only real delivered reports/mission finals.
     # An arbitrary notification must not become the object of a new request.
     if semantic and not message.get("reply_to_message") and row is not None:
-        if not report_doc(db,owner,row) and not re.fullmatch(r"agent:[1-9]\\d*:final",row["event_key"]):
+        if not report_doc(db,owner,row) and not re.fullmatch(r"agent:[1-9]\d*:final",row["event_key"]):
             return []
     if row is None:return []
     data={"bot_message_id":row["sent_message_id"],"delivered_at":row["sent_at"],
