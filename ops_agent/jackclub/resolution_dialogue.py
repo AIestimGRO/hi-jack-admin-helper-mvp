@@ -9,7 +9,6 @@ from collections import Counter
 from . import session_dialogue as legacy
 from .resolution import resolution
 from ..owner_report_context import receipt,clean,LABELS,archived
-from .engine import card
 
 ANCHOR=re.compile(r"jc:resolution:([1-9]\d*):([1-9]\d*)")
 REPEAT=re.compile(r"(?:это\s+)?(?:(?:это|там)\s+)?(?:был\s+)?(?:реальный\s+|оплаченный\s+)?(?:повторный\s+вход|реэнтри|re-entry)[.! ]*",re.I)
@@ -83,9 +82,7 @@ def _issue_label(number,issue):
     if issue.code=="missing_card":
         order=clean(str(issue.subject),40).strip()
         return f"в заказе {order}" if order else "в комментарии заказа нет карты/телефона"
-    value=card(str(issue.subject or ""))
-    suffix=("…"+value[-4:]) if value else "не указан"
-    return f"карта {suffix}: игрок отсутствует в Mini App"
+    return "игрок из строки Excel отсутствует в Mini App"
 
 def _parse_numbers(text,candidates,*,allow_plain=False):
     match=ISSUE_LIST.search(text)
