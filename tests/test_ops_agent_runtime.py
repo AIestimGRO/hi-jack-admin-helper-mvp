@@ -548,6 +548,26 @@ def test_followup_to_finished_mission_starts_new_context_without_approvals(env):
     assert "Задачи проверены" in ctx[0]["previous_answer"]
 
 
+def test_plain_language_followup_without_reply_inherits_latest_delivered_context(env):
+    e=env
+    msg(e.a,242,"Проверь задачи")
+    route(e)
+    step(e,action("tasks"))
+    step(e)
+    step(e,action(kind="finish",message="Задачи проверены",evidence=[last_step(e,242)["id"]]))
+    drain(e)
+    final=e.st.conn.execute("SELECT id,sent_message_id FROM outgoing WHERE event_key='agent:242:final'").fetchone()
+    assert final and final["sent_message_id"]
+    # No reply_to_message and no hard-coded referential phrase.
+    msg(e.a,243,"Сравни это с прошлой неделей и объясни, что изменилось")
+    m=e.a.missions.row(243)
+    assert m["status"]=="route" and m["active_step"] is None
+    ctx=json.loads(m["context"])
+    assert ctx[0]["previous_mission"]==242
+    assert "Задачи проверены" in ctx[0]["previous_answer"]
+    assert ctx[0]["owner_followup"]=="Сравни это с прошлой неделей и объясни, что изменилось"
+
+
 def test_file_ingestion_cross_tool_document_delivery(env,monkeypatch):
     e=env
     monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
