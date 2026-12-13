@@ -125,6 +125,76 @@ def player_evidence(result,snapshot):
     return out
 
 
+def missing_order_evidence(result,snapshot,issue):
+    """Only verified source rows; no guessed staff member or order timestamps."""
+    rows=[]
+    for e in snapshot.get("events",[]):
+        if e.get("order")!=issue.subject or not classify(e.get("dish",""))[0]:
+            continue
+        try:
+            t=event_time(e["time"])
+            if result.start<=t<result.end:
+                rows.append((t,e))
+        except (ValueError,TypeError,KeyError):
+            continue
+    rows.sort(key=lambda pair:(pair[0],str(pair[1].get("source_id",""))))
+    comments=list(dict.fromkeys(clean(e.get("comment",""),180) for _,e in rows
+                              if isinstance(e.get("comment"),str) and e["comment"].strip()))
+    known=bool(rows) and all("comment" in e and e["comment"] is not None for _,e in rows)
+    status="есть" if comments else "пуст" if known else "не подтверждён"
+    metadata=snapshot.get("source",{})
+    items=metadata.get("items",[]) if isinstance(metadata,dict) else []
+    ids={e.get("source_id") for _,e in rows if e.get("source_id")}
+    source_rows=[e for e in items if isinstance(e,dict) and e.get("source_id") in ids]
+    def times(key):
+        out=set()
+        for e in source_rows:
+            if not e.get(key):
+                continue
+            try:
+                t=event_time(e[key])
+                if t.tzinfo is None:t=t.replace(tzinfo=MSK)
+                out.add(t.astimezone(MSK).strftime("%d.%m %H:%M"))
+            except (ValueError,TypeError,AttributeError):
+                continue
+        return sorted(out)
+    def staff_names():
+        vals=[]
+        for e in source_rows:
+            for key in ("waiter","employee","operator"):
+                if isinstance(e.get(key),str) and e[key].strip():
+                    vals.append(clean(e[key],60))
+        return list(dict.fromkeys(vals))
+    return {"order":clean(issue.subject,80),"positions":[
+            {"dish":clean(e["dish"],60),"quantity":clean(e["quantity"],20),"time":t.astimezone(MSK).strftime("%d.%m %H:%M")}
+            for t,e in rows],
+            "comment_status":status,"comments":comments,"opened":times("open_time"),"closed":times("close_time"),
+            "staff":staff_names()}
+
+def private_order_text(result,snapshot,*,max_chars=560):
+    """Private owner/Artem caption. The model receives only structured evidence."""
+    lines=[]
+    for number,issue in enumerate(result.issues,1):
+        if issue.code!="missing_card" or not issue.blocking:
+            continue
+        ev=missing_order_evidence(result,snapshot,issue)
+        text=f"Вопрос №{number}: заказ {ev['order']}, без карты/номера. "
+        text+="Открыт: "+(", ".join(ev["opened"]) or "не передано")+"; закрыт: "+(", ".join(ev["closed"]) or "не передано")+". "
+        if ev["staff"]:
+            text+="Сотрудник: "+", ".join(ev["staff"])+". "
+        text+="Комментарий: "+(" / ".join(ev["comments"]) if ev["comments"] else ev["comment_status"])+".\n"
+        text+="Игровые строки ("+str(len(ev["positions"]))+"): "+", ".join(f"{r['dish']} ×{r['quantity']} в {r['time']}" for r in ev["positions"][:8])+"."
+        if len(ev["positions"])>8:
+            text+=" Остальные позиции в Excel."
+        lines.append(text)
+    if not lines:
+        return ""
+    body="\n".join(lines)
+    suffix="\nОтветь своими словами, чей это заказ: уже учтённый или отдельный игрок."
+    if len(body)+len(suffix)>max_chars:
+        body=body[:max(0,max_chars-len(suffix)-35)].rstrip()+"… Полные данные в Excel."
+    return body+suffix
+
 def details(result,snapshot):
     rows=[]
     refs={p.card:f"P{n}" for n,p in enumerate(result.players,1)}
@@ -141,24 +211,24 @@ def details(result,snapshot):
             else:
                 label+=": больше одного; требуется ровно 1"
         elif i.code=="missing_card":
-            events=[]
-            for e in snapshot.get("events",[]):
-                if e.get("order")!=i.subject or not classify(e.get("dish",""))[0]:continue
-                try:
-                    t=event_time(e["time"])
-                    if result.start<=t<result.end:
-                        events.append((t,clean(e["dish"],60),clean(e["quantity"],20)))
-                except (KeyError,ValueError,TypeError):continue
-            if events:
-                label+="; "+", ".join(f"{dish} ×{q} в {t.astimezone(MSK):%H:%M}" for t,dish,q in sorted(events)[:8])
+            ev=missing_order_evidence(result,snapshot,i)
+            if ev["positions"]:
+                label+="; "+", ".join(f"{r['dish']} ×{r['quantity']} в {r['time']}" for r in ev["positions"][:8])
+            label+="; комментарий "+ev["comment_status"]
+            if ev["comment_status"]=="есть":
+                label+=f" (для владельца: [[C{number}]]; исходный текст в Excel)"
         if player and i.code in ("entry_count","finish_count"):
             kinds={"энтри","фриэнтри"} if i.code=="entry_count" else {"финишгейм"}
             evidence=player_events(result,snapshot,i.subject,kinds)
             if evidence:
                 label+=". Записи: "+"; ".join(f"{dish} ×{q} в {t.astimezone(MSK):%d.%m %H:%M}, заказ {order}" for t,dish,q,order in evidence[:4])
                 if len(evidence)>4:label+="; остальные — в Excel"
-        rows.append({"number":number,"code":i.code,"subject":subject,"detail":label,"blocking":i.blocking,
-                     "player_ref":refs.get(i.subject) if player else None})
+        row={"number":number,"code":i.code,"subject":subject,"detail":label,"blocking":i.blocking,
+             "player_ref":refs.get(i.subject) if player else None}
+        if i.code=="missing_card":
+            row["order_evidence"]={k:v for k,v in ev.items() if k not in ("comments","staff")}
+            row["comment_ref"]=f"C{number}" if ev["comments"] else None
+        rows.append(row)
     return rows
 
 def archived(archive,artifact,file_hash,tid):
@@ -177,6 +247,9 @@ def latest_job(db,tid):
         if p.get("tid")==tid:return j,p
     return None
 
+def identified_players(result):
+    return [{"player_ref":f"P{n}","place":getattr(p,"place",None)} for n,p in enumerate(result.players,1) if card(p.card)]
+
 def read_latest(db,archive,tid):
     found=latest_job(db,tid)
     if not found:raise ValueError("no local rating")
@@ -186,7 +259,7 @@ def read_latest(db,archive,tid):
     _,snapshot=archive.load(p["artifact"])
     return {"tournament_id":tid,"title":clean(result.rules.title,100),"revision":p["revision"],
             "local_state":j["state"],"players":len(result.players),"bank":result.bank,
-            "issues":issues,"affected_player_evidence":player_evidence(result,snapshot),"source":"verified immutable local archive; not current Mini App publication"}
+            "issues":issues,"identified_players":identified_players(result),"affected_player_evidence":player_evidence(result,snapshot),"source":"verified immutable local archive; not current Mini App publication"}
 
 def receipt(db,owner,message,*,implicit=False):
     reply=message.get("reply_to_message")
@@ -271,7 +344,7 @@ def read_receipt(db,archive,owner,message_id,tid):
     return {"tournament_id":tid,"title":clean(result.rules.title,100),"revision":revision,
             "historical":p["revision"]!=revision or j["state"]=="superseded",
             "players":len(result.players),"bank":result.bank,"issues":issues,
-            "affected_player_evidence":player_evidence(result,snapshot),
+            "identified_players":identified_players(result),"affected_player_evidence":player_evidence(result,snapshot),
             "report_message_id":row["sent_message_id"],
             "source":"verified archived report; not current Mini App publication"}
 
@@ -288,7 +361,7 @@ def inherited_report_context(db,owner,prior):
                 "note":"Подтверждённая привязка предыдущего диалога. Для rating_issues используй эту версию; не переноси прежние разрешения."}
     return list(refs.values())[:3]
 
-PLAYER_TOKEN=re.compile(r"\[\[(P[1-9][0-9]{0,3})\]\]")
+PLAYER_TOKEN=re.compile(r"\[\[([PC][1-9][0-9]{0,3})\]\]")
 
 def render_owner_names(db,owner,mission_id,visible,archive=None):
     """Replace verified player references only for private owner delivery.
@@ -315,6 +388,11 @@ def render_owner_names(db,owner,mission_id,visible,archive=None):
             from .jackclub.archive import Archive
             archive=Archive(os.environ["HJOPS_JACKCLUB_ARCHIVE_DIR"])
         result,_=archived(archive,doc[3]["artifact"],doc[3]["file_hash"],tid)
+        _,snapshot=archive.load(doc[3]["artifact"])
+        for number,issue in enumerate(result.issues,1):
+            if issue.code=="missing_card":
+                ev=missing_order_evidence(result,snapshot,issue)
+                names[f"C{number}"]=" / ".join(ev["comments"]) if ev["comments"] else "комментарий "+ev["comment_status"]
         affected={i.subject for i in result.issues}
         for n,p in enumerate(result.players,1):
             if p.card not in affected:continue
@@ -323,11 +401,16 @@ def render_owner_names(db,owner,mission_id,visible,archive=None):
                 names[f"P{n}"]=" ".join(name.split())+" (имя из сохранённого расчёта)"
     except (OSError,ValueError,TypeError,KeyError):
         names={}
-    return PLAYER_TOKEN.sub(lambda m:names.get(m[1],"имя не подтверждено по архиву"),visible)
+    return PLAYER_TOKEN.sub(lambda m:names.get(m[1],"комментарий не подтверждён по архиву" if m[1].startswith("C") else "имя не подтверждено по архиву"),visible)
 
-def mission_context(db,owner,message,text):
+def mission_context(db,owner,message,text,*,semantic=False):
     """Provide real delivered context, not a quoted Telegram payload or authority."""
-    row=receipt(db,owner,message,implicit=bool(REFER.match(text.strip())))
+    row=receipt(db,owner,message,implicit=semantic or bool(REFER.match(text.strip())))
+    # For implicit context, attach only real delivered reports/mission finals.
+    # An arbitrary notification must not become the object of a new request.
+    if semantic and not message.get("reply_to_message") and row is not None:
+        if not report_doc(db,owner,row) and not re.fullmatch(r"agent:[1-9]\d*:final",row["event_key"]):
+            return []
     if row is None:return []
     data={"bot_message_id":row["sent_message_id"],"delivered_at":row["sent_at"],
           "bot_report":clean(row["text"],1800),
@@ -340,10 +423,19 @@ def mission_context(db,owner,message,text):
         if prior:
             data["bot_report"]=clean(prior["final"] or "",1800)
             data["previous_goal"]=clean(prior["goal"],1000)
-            return [data,*inherited_report_context(db,owner,prior)]
+            inherited=inherited_report_context(db,owner,prior)
+            if semantic and not message.get("reply_to_message"):
+                data["context_candidate"]=True
+                inherited=[{**x,"context_candidate":True} for x in inherited]
+            return [data,*inherited]
     report=report_doc(db,owner,row)
     if report:
+        # Private captions may include original comments and staff names.
+        # Never pass them to the model through the conversational context.
+        data["bot_report"]="Доставлен проверяемый отчёт рейтинга турнира #"+str(report[2]["tid"])+", версия "+str(report[4])+"."
+        if semantic and not message.get("reply_to_message"):
+            data["context_candidate"]=True
         data.update(tournament_id=report[2]["tid"],report_revision=report[4],
                     report_message_id=report[0]["sent_message_id"],
-                    note=data["note"]+" Для вопросов рейтинга используй rating_issues с ID турнира и report_message_id. Отвечай именно на уточнение, не повторяй весь отчёт. player_ref обозначает одного и того же игрока в пределах этой версии. Не утверждай, какую строку удалять, если это не подтверждено.")
+                    note=data["note"]+" Для вопросов именно об этом отчёте используй rating_issues с ID турнира и report_message_id. Если новый запрос явно относится к другому турниру, не переносить контекст-кандидат на него. Отвечай именно на уточнение, не повторяй весь отчёт. player_ref обозначает одного и того же игрока в пределах этой версии. Не утверждай, какую строку удалять, если это не подтверждено.")
     return [data]
