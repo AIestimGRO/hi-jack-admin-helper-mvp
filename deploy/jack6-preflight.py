@@ -174,7 +174,37 @@ def available_models(env):
     except HTTPError as exc:return {"status":"HTTP "+str(exc.code)}
     except Exception as exc:return {"status":type(exc).__name__}
 
-def inventory(list_models=False):
+def telegram_identity(env):
+    """Optional read-only Telegram getMe probe; never sends a message or logs the token."""
+    token=env.get("HJOPS_TELEGRAM_BOT_TOKEN","")
+    expected=env.get("HJOPS_EXPECTED_BOT_USERNAME","").lstrip("@").strip()
+    if not token:return {"status":"credential_not_configured"}
+    if not re.fullmatch(r"\\d{5,}:[A-Za-z0-9_-]{20,}",token):
+        return {"status":"invalid_credential_format","request_sent":False}
+    if not re.fullmatch(r"[A-Za-z0-9_]{5,32}",expected):
+        return {"status":"expected_username_not_configured","request_sent":False}
+    try:
+        req=Request("https://api.telegram.org/bot"+token+"/getMe",
+                    headers={"Accept":"application/json"},method="GET")
+        with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=10) as response:
+            raw=response.read(65537)
+        if len(raw)>65536:return {"status":"response_too_large"}
+        data=json.loads(raw)
+        result=data.get("result") if isinstance(data,dict) and data.get("ok") is True else None
+        if not isinstance(result,dict):return {"status":"api_rejected_credential"}
+        username=result.get("username");bot_id=result.get("id")
+        if result.get("is_bot") is not True or not isinstance(username,str) or type(bot_id) is not int:
+            return {"status":"invalid_bot_identity_response"}
+        matched=username.casefold()==expected.casefold()
+        return {"status":"verified" if matched else "wrong_bot_identity",
+                "username":username,"id":bot_id,"expected_username_match":matched}
+    except HTTPError as exc:
+        return {"status":"HTTP "+str(exc.code)}
+    except Exception as exc:
+        return {"status":type(exc).__name__}
+
+
+def inventory(list_models=False,check_telegram=False):
     units={n:unit(n) for n in UNITS}
     main_env=env_for(units[SERVICE].get("MainPID","0"))
     worker_env=env_for(units[AGENT_SERVICE].get("MainPID","0"))
@@ -186,7 +216,9 @@ def inventory(list_models=False):
             "shallow":run("git","-C",str(APP),"rev-parse","--is-shallow-repository"),
             "units":units,
             "main_bot":{"service":SERVICE,"environment_available":bool(main_env),
-                        "flags":safe_flags(main_env)},
+                        "flags":safe_flags(main_env),
+                        "credential_present":{"telegram_bot":bool(main_env.get("HJOPS_TELEGRAM_BOT_TOKEN")),
+                            "expected_username":bool(main_env.get("HJOPS_EXPECTED_BOT_USERNAME"))}},
             "agent_worker":{"service":AGENT_SERVICE,"active":bool(worker_env),
                 "flags":safe_flags(worker_env),
                 "configuration":agent_configuration(worker_env) if worker_env else {"status":"not_running"}},
@@ -205,14 +237,19 @@ def inventory(list_models=False):
             "python":run(str(APP/".venv/bin/python"),"--version")}
     if list_models:
         result["api_catalog"]=available_models(worker_env) if worker_env else {"status":"agent worker not running; no request sent"}
+    if check_telegram:
+        result["telegram_identity"]=telegram_identity(main_env)
+    else:
+        result["telegram_identity"]={"status":"not_requested"}
     return result
 
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--list-models",action="store_true",help="GET configured provider model catalog, no inference")
+    parser.add_argument("--check-telegram",action="store_true",help="GET Telegram getMe only; verifies bot identity, sends no messages")
     args=parser.parse_args()
     if os.geteuid()!=0:raise SystemExit("Run as root to inspect process configuration without printing secrets.")
-    try: print(json.dumps(inventory(args.list_models),ensure_ascii=False,indent=2))
+    try: print(json.dumps(inventory(args.list_models,args.check_telegram),ensure_ascii=False,indent=2))
     except Exception as exc:raise SystemExit("Preflight failed: "+type(exc).__name__) from None
 
 if __name__=="__main__":main()
