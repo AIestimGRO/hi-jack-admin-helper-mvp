@@ -125,7 +125,7 @@ class Result:
         # Identity gaps are safe to omit from the API payload because their
         # events still participate in the bank and places. All other blocking
         # issues remain a hard stop, even after the owner asks to publish.
-        tolerated={"missing_card","unknown_player"}
+        tolerated={"unknown_player"}
         return tuple(i for i in self.issues if i.blocking and i.code not in tolerated)
 
     @property
@@ -139,11 +139,9 @@ class Result:
         return tuple(p for p in self.players if p.card not in imported)
 
 
-def calculate(events, rules, start, end, registered_cards=None, *, source_issues=(), include_missing_card=False):
-    """Produce a provisional calculation; safe identity gaps may be omitted from owner-approved partial uploads.
+def calculate(events, rules, start, end, registered_cards=None, *, source_issues=()):
+    """Produce a provisional calculation; unknown Mini App profiles may be omitted from an owner-approved partial upload.
     registered_cards: authoritative normalized Mini App card list; None blocks publish.
-    include_missing_card is reserved for the rating publication pipeline. It counts
-    an unidentified order only when it has exactly one primary Entry and one Finishgame.
     All event rows must already be scoped to the correct club and tournament.
     """
     start,end=stamp(start),stamp(end)
@@ -196,19 +194,7 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
             identity='unlinked:'+order
             name='Игрок без профиля'
         elif identity is None:
-            issue('missing_card',order,'No valid card or phone in order comments')
-            if not include_missing_card:
-                continue
-            primary=sum(1 for e in game if classify(e.dish)[0] in ('энтри','фриэнтри'))
-            finishes=sum(1 for e in game if classify(e.dish)[0]==FINISH)
-            if primary!=1 or finishes!=1:
-                issue('missing_card_session_incomplete',order,
-                      'Unidentified order must have exactly one primary Entry and one Finishgame before it can affect the bank')
-                continue
-            # Keep a complete unidentified participant in the bank and finishing
-            # order. This order-scoped key is calculation-only, never an API ID.
-            identity='unlinked:'+order
-            name='Игрок без профиля'
+            issue('missing_card',order,'No valid card or phone in order comments'); continue
         elif not explicit:
             extracted=[PHONE.sub('',e.comment or '').strip(' ,;:-') for e in rows if PHONE.search(e.comment or '')]
             name=next((x for x in extracted if re.search(r'[A-Za-zА-Яа-яЁё]',x)), '')
