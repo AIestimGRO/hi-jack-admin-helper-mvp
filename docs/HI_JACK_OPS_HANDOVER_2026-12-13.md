@@ -229,3 +229,19 @@ Production deploy не выполнялся.
 - Дополнительно запрещено применять модельную интерпретацию вопроса или неуверенного предположения как факт: имя, место, отдельный участник и классификация Entry должны быть утверждены в сообщении человека; вопросительные и неуверенные формулировки переводятся в уточнение. Добавлены тесты на «это Саша?», «это дубль?», «он на втором месте?» и «да, это он, но не уверен».
 
 - CI #49124316336 выявил ошибку только в синтетическом тесте: тест передавал history как Python list, тогда как runtime хранит JSON-текст. Исправлен fixture; продуктовый код не менялся в этом fix. Новый CI ожидается.
+
+
+### JACK Unified Semantic Core — первый блок после PR #89
+- PR #89 merged into development integration branch `feature/jack62-deterministic-schedule`, squash merge `08c5d60ba3b22dd9c4ddb1bd901d8fba0216d628`. PR head `4435376571fdc8b7bf94c0af620049c4366607ec`: full CI (Ruff, Compile, Pytest, pip-audit, Playwright E2E) and combined regression both SUCCESS. No Production deployment.
+- New branch `feature/jack-unified-semantic-core-20261213` starts from merge SHA. Next gap: Agent Core previously had iiko stock/sales reads but did not expose the existing JACK CONTROL supply forecast. Added read-only `supply_plan` tool, reusing Control.supply() and the existing deterministic forecast, filtering by product/supplier. Tool output explicitly marks planning_only/order_submission=false. Planner instructed to use this for «что заказать/докупить», inspect coverage and blockers, and may produce a local draft file through existing artifact tools; no supplier submission/payment. Existing forecast calculation and supplier policy are not changed.
+- CI for this branch pending. No API budget, model config, iiko, supplier, Production or Mini App changes.
+
+- Supply tool output hardened: separately ranks actionable recommendations and blocked lines, exposes catalog/stock timestamps and coverage, and returns only a whitelist of non-sensitive supplier policy fields. The raw supplier policy is not added to the control API response. The model cannot mistake a truncated blocker list or an unverified stock snapshot for a complete order list.
+
+- Supplier search supports both internal supplier key and the approved display name; category/product queries also include the matching supplier basket. Agent output whitelists supplier fields and does not expose arbitrary contact fields from the policy object.
+
+- Refactor before merge: the Agent Core supply tool no longer instantiates the HTTP Control adapter (whose constructor initializes/commits its own runtime). Stock reading and supply forecast are extracted as shared deterministic functions and reused by both Control and Agent Core, avoiding adapter duplication and preserving the same cache, supplier policy, and calculation. Tournament calendar remains optional; if unavailable, the forecast is explicitly a baseline without calendar split.
+
+- The supply tool now reports whether a complete tournament calendar was actually available; if not, the planner must label its result as a baseline without tournament-day adjustment. Added helper-level regression for cached sales coverage, supplier directory, tournament-day split and the no-calendar baseline.
+
+- CI #49126290181: Ruff caught two E701 formatting issues in the new helper regression test; corrected. Combined regression #49126290233 SUCCESS; E2E SUCCESS on the previous code head, full backend rerun pending.

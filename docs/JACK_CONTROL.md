@@ -30,9 +30,7 @@ orders goods or pays a supplier.
   submits agent missions rather than imitating Telegram polling updates.
 - Report documents (Excel/PDF), real tournament media, detailed rating review
   and role-specific legacy approvals need dedicated owner-protected adapters.
-- Supply forecast and basket submission are not connected. Rioba: ask during
-  the first actual METRO order of a calendar month; no standalone reminder;
-  add only on owner request.
+- Read-only supply forecast is exposed to JACK Agent Core through `supply_plan`, reusing the deterministic JACK CONTROL calculation. It is a forecast, not an order; no supplier submission or payment is connected. Rioba: ask during the first actual METRO order of a calendar month; no standalone reminder; add only on owner request.
 - Future broadcasting adapter: inspect the existing club broadcast app and
   OBS integration first. Start with read-only health and preview, then
   explicit scene and start/stop actions through a scoped authenticated bridge.

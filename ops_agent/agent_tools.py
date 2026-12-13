@@ -75,6 +75,7 @@ TOOLS=(
  Tool("chat_history","Последние сохранённые сообщения конкретного разрешённого чата, не полный Telegram архив","read",{"chat":T(24),"limit":I(20,True)},"chat_history"),
  Tool("iiko_summary","Сводка iiko с отметками полноты и свежести, склад, закупочные цены или проводки; не чистая прибыль","read",{"kind":E("daily","stock","stock_raw","prices","finance"),"query":T(150,True)},"iiko_summary"),
  Tool("inventory_observations","Последние утверждённые физические пересчёты и условный ориентир по снимкам iiko; не текущий фактический остаток и не основание для автоматической закупки","read",{"query":T(150,True)},"inventory_observations"),
+ Tool("supply_plan","Детерминированный прогноз пополнения по проверенным снимкам iiko, покрытию продаж, подтверждённым поставщикам и календарю турниров. Используй для вопросов «что заказать/докупить». Показывает только обоснованные suggested_qty; неизвестный остаток, неполное покрытие, неподтверждённый поставщик, единицы или цена остаются причиной проверки. Только планирование: не создаёт заказ, не отправляет поставщику и не оплачивает.","read",{"query":T(150,True)},"supply_plan"),
  Tool("sales_period","Детерминированные агрегаты продаж iiko за период, конец исключён; при неполном покрытии только частичные данные","read",{"start":D,"end":D},"sales_period"),
  Tool("jackside_summary","Агрегаты покупок и погашений JC, не подтверждение фактической выдачи","read",{},"jackside_summary"),
  Tool("tournaments","Турниры Mini App за период по фактической дате МСК, конец исключён","read",{"start":D,"end":D,"title":T(64,True)},"tournaments"),
@@ -260,6 +261,83 @@ class DomainTools:
         return result({"source":"iiko cache","report":text})
     def inventory_observations(self,a,s):
         return result({"text":self.domain().iiko.inventory.status(a.get("query","")),"purchase_authorized":False})
+    def supply_plan(self,a,s):
+        """Reuse the already-tested JACK CONTROL forecast; no supplier write path."""
+        from datetime import datetime,timedelta
+        from .control_supply import read_stock_snapshot,build_supply_forecast
+        from .iiko import MSK
+        d=self.domain().iiko
+        if not d.enabled: raise ToolBlocked("iiko отключена")
+        today=datetime.now(MSK).date()
+        stock=read_stock_snapshot(d)
+        if stock is None: raise ToolBlocked("Нет снимка iiko")
+        calendar=None
+        try:
+            response=self.tournaments({"start":str(today-timedelta(days=30)),
+                                       "end":str(today+timedelta(days=15))},s)
+            calendar=response.get("data") if isinstance(response,dict) and response.get("state")=="done" else None
+        except Exception:
+            # Tournament calendar is optional; the forecast remains an explicit
+            # non-calendar baseline when the Mini App read is unavailable.
+            calendar=None
+        data=build_supply_forecast(d,stock,calendar,today)
+        query=(a.get("query") or "").strip().casefold()
+        forecast=data.get("forecast",[])
+        baskets=data.get("baskets",[])
+        supplier_directory=data.get("suppliers",{})
+        def supplier_match(code):
+            details=supplier_directory.get(code,{}) if isinstance(supplier_directory,dict) else {}
+            return query in str(code or "").casefold() or query in str(details.get("name","")).casefold()
+        if query:
+            forecast=[x for x in forecast if query in str(x.get("name","")).casefold()
+                      or query in str(x.get("category","")).casefold()
+                      or supplier_match(x.get("supplier"))]
+            matched_ids={x.get("product_id") for x in forecast}
+            baskets=[b for b in baskets if query in str(b.get("name","")).casefold()
+                     or supplier_match(b.get("supplier"))
+                     or any(x.get("product_id") in matched_ids
+                            or query in str(x.get("name","")).casefold()
+                            or query in str(x.get("category","")).casefold()
+                            for x in b.get("lines",[]))]
+        if query:
+            recommended=[x for x in forecast if x.get("suggested_qty")]
+            blocked=[x for x in forecast if not x.get("suggested_qty") and x.get("reasons")]
+            recommended.sort(key=lambda x:(-(x.get("suggested_qty") or 0),str(x.get("name","")).casefold()))
+            blocked.sort(key=lambda x:(len(x.get("reasons",[])),str(x.get("name","")).casefold()))
+        else:
+            recommended=[x for x in forecast if x.get("suggested_qty")]
+            blocked=[x for x in forecast if not x.get("suggested_qty") and x.get("reasons")]
+            recommended.sort(key=lambda x:(-(x.get("suggested_qty") or 0),str(x.get("name","")).casefold()))
+            blocked.sort(key=lambda x:(len(x.get("reasons",[])),str(x.get("name","")).casefold()))
+        shown=[("recommended",x) for x in recommended[:20]]+[("blocked",x) for x in blocked[:20]]
+        fields=("product_id","name","category","unit","balance","sales","daily_rate",
+                "tournament_rate","other_day_rate","days_left","target","target_days",
+                "minimum","suggested_qty","supplier","historical_unit_price","price_date","reasons")
+        items=[{"planning_status":kind,**{k:x.get(k) for k in fields if k in x}} for kind,x in shown]
+        basket_fields=("supplier","name","status","units","estimated_total","minimum_rub",
+                       "known_frozen_units","approx_free_space","reasons")
+        basket_rows=[]
+        for b in baskets:
+            row={k:b.get(k) for k in basket_fields if k in b}
+            row["lines"]=[{k:x.get(k) for k in fields if k in x} for x in b.get("lines",[])[:20]]
+            row["lines_truncated"]=len(b.get("lines",[]))>20
+            basket_rows.append(row)
+        supplier_policy=data.get("suppliers",{})
+        safe_suppliers={key:{k:v[k] for k in ("name","expected_delivery_days","minimum_rub",
+            "indicative_minimum_range_rub","minimum_total_units","line_multiple",
+            "approximate_freezer_capacity_units") if k in v}
+            for key,v in supplier_policy.items() if isinstance(v,dict)}
+        return result({"date":str(today),"stock_at":data.get("stock_at"),
+            "catalog_at":data.get("catalog_at"),"stock_coverage":data.get("stock_coverage"),
+            "coverage":data.get("coverage"),"horizon_days":data.get("horizon_days"),
+            "calendar_available":data.get("calendar_available",False),
+            "method":data.get("method"),"items":items,"items_total":len(forecast),
+            "items_truncated":len(recommended)>20 or len(blocked)>20,"baskets":basket_rows,
+            "suppliers":safe_suppliers,"supplier_policy_configured":bool(safe_suppliers),
+            "supplier_routing_configured":any(x.get("supplier") for x in forecast),
+            "off_ledger_items":data.get("off_ledger_items",{}),
+            "mode":"planning_only","order_submission":False,"notice":data.get("notice"),
+            "coverage_warning":"Смотри coverage и reasons; отсутствие строки не означает нулевой остаток."})
     def sales_period(self,a,s):
         desk=self.domain().iiko
         if not desk.enabled: raise ToolBlocked("iiko отключена")

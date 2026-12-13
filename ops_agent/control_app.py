@@ -132,23 +132,14 @@ class Control:
         return items
 
     def stock(self):
-        from .iiko_analytics import open_readonly,latest
-        from .supply_stock import consolidated_stock
+        from .control_supply import read_stock_snapshot
         d=self.tools.domain().iiko
         if not d.enabled:
             raise ToolBlocked("iiko отключена")
-        with closing(open_readonly(d.path)) as db:
-            cat,ct,_=latest(db,d.org,"catalog")
-            stock,st,_=latest(db,d.org,"stock")
-            if not ct or not st:
-                raise ToolBlocked("Нет снимка iiko")
-            rows=consolidated_stock(cat,stock,d.org,d.audit_config(),stock_at=st,now=datetime.now(timezone.utc))
-            from .control_stock import organize_stock
-            rows,hidden=organize_stock(rows,cat)
-            units={u["id"]:u.get("name","") for u in cat.get("units",[])}
-            for row in rows:
-                row["unit"]=units.get(row["unit_id"],"")
-            return {"items":rows,"hidden":hidden,"stock_at":st,"catalog_at":ct,"coverage":"consolidated accounting estimate; not physical count"}
+        rows=read_stock_snapshot(d)
+        if rows is None:
+            raise ToolBlocked("Нет снимка iiko")
+        return rows
 
     def reports(self):
         # Only private owner reports already generated/delivered by JACK.
@@ -224,30 +215,12 @@ class Control:
                 "coverage":"Выручка только за закрытый день; явка по сообщениям; календарь Mini App."}
 
     def supply(self,today):
-        from .iiko_analytics import open_readonly,latest,day_rows
-        from .control_supply import plan_supply
+        from .control_supply import build_supply_forecast
         d=self.tools.domain().iiko
         if not d.enabled:raise ToolBlocked("iiko отключена")
-        policy=d.audit_config().get("supply_policy",{})
         stock=self.stock()
-        with closing(open_readonly(d.path)) as db:
-            catalog,_,_=latest(db,d.org,"catalog")
-            directory,_,_=latest(db,d.org,"directory")
-            catalog["suppliers"]=directory.get("suppliers",[])
-            sales,c90=day_rows(db,d.org,"sales",today-timedelta(days=90),today)
-            _,c30=day_rows(db,d.org,"sales",today-timedelta(days=30),today)
-            _,c7=day_rows(db,d.org,"sales",today-timedelta(days=7),today)
-            invoices,_=day_rows(db,d.org,"invoices",today-timedelta(days=90),today)
         calendar=self.optional_read("tournaments",{"start":str(today-timedelta(days=30)),"end":str(today+timedelta(days=15))})
-        past=future=None
-        if calendar is not None and not calendar.get("truncated"):
-            dates=[(datetime.fromisoformat(x["started_at"]).astimezone(MSK).date(),str(x["status"]).upper()) for x in calendar.get("items",[])]
-            past={day for day,status in dates if day<today and status=="INACTIVE"}
-            future={day for day,status in dates if day>=today and status=="ACTIVE"}
-        result=plan_supply(stock,catalog,sales,invoices,policy,today,{7:c7,30:c30,90:c90},past,future)
-        return {**result,"suppliers":policy.get("suppliers",{}),"mode":"planning_only",
-                "stock_at":stock["stock_at"],"off_ledger_items":policy.get("off_ledger_items",{}),
-                "notice":"Расчетные черновики, не заказы. Цена и упаковка требуют проверки. Фактическое наличие подтверждает сотрудник."}
+        return build_supply_forecast(d,stock,calendar,today)
 
     def section(self,section,params):
         if section not in SECTIONS:

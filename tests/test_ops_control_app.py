@@ -330,3 +330,51 @@ def test_acknowledgement_of_staff_proposal_does_not_execute_or_reject_task(env):
     assert c.decisions()["native_count"]==0
     assert env.st.get_item(n)["status"]=="pending"
     assert c.db.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0]==0
+
+
+def test_shared_supply_forecast_preserves_cache_coverage_and_calendar(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+    from ops_agent import control_supply
+    class DB:
+        def close(self): pass
+    policy={"suppliers":{"metro":{"name":"METRO","minimum_rub":10000}},
+            "routing_review":{"named_candidates":{"metro":["Корона"]}},
+            "off_ledger_items":{"Rioba":"только по запросу"}}
+    d=SimpleNamespace(path="readonly.sqlite",org="club",audit_config=lambda:{"supply_policy":policy})
+    monkeypatch.setattr("ops_agent.iiko_analytics.open_readonly",lambda path:DB())
+    def latest(db,org,job):
+        if job=="catalog":
+            return ({"products":[]}, "catalog-stamp","slot")
+        if job=="directory":
+            return ({"suppliers":[{"id":"s","name":"METRO"}]}, "directory-stamp","slot")
+        raise AssertionError(job)
+    calls=[]
+    def day_rows(db,org,job,start,end):
+        calls.append((job,start,end))
+        return ([],(end-start).days)
+    monkeypatch.setattr("ops_agent.iiko_analytics.latest",latest)
+    monkeypatch.setattr("ops_agent.iiko_analytics.day_rows",day_rows)
+    captured={}
+    def plan(stock,catalog,sales,invoices,received_policy,today,covered,past,future):
+        captured.update(stock=stock,catalog=catalog,sales=sales,invoices=invoices,
+                        policy=received_policy,today=today,covered=covered,past=past,future=future)
+        return {"forecast":[],"baskets":[],"coverage":{"7":7,"30":30,"90":90},
+                "horizon_days":7,"method":"synthetic","order_submission":False}
+    monkeypatch.setattr(control_supply,"plan_supply",plan)
+    today=date(2026,12,13)
+    stock={"items":[],"stock_at":"stock-stamp","catalog_at":"catalog-stamp","coverage":"fresh"}
+    calendar={"truncated":False,"items":[
+        {"started_at":"2026-12-01T19:00:00+03:00","status":"INACTIVE"},
+        {"started_at":"2026-12-20T19:00:00+03:00","status":"ACTIVE"}]}
+    result=control_supply.build_supply_forecast(d,stock,calendar,today)
+    assert captured["covered"]=={7:7,30:30,90:90}
+    assert captured["past"]=={date(2026,12,1)}
+    assert captured["future"]=={date(2026,12,20)}
+    assert captured["catalog"]["suppliers"]==[{"id":"s","name":"METRO"}]
+    assert len(calls)==4 and result["calendar_available"] is True
+    assert result["stock_at"]=="stock-stamp" and result["catalog_at"]=="catalog-stamp"
+    assert result["suppliers"]==policy["suppliers"] and result["off_ledger_items"]==policy["off_ledger_items"]
+    baseline=control_supply.build_supply_forecast(d,stock,None,today)
+    assert baseline["calendar_available"] is False
+    assert captured["past"] is None and captured["future"] is None

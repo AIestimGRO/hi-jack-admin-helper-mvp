@@ -144,3 +144,55 @@ def plan_supply(stock, catalog, sales, invoices, policy, today, covered, tournam
     return {"forecast":forecasts,"baskets":list(baskets.values()),"coverage":{str(n):covered.get(n,0) for n in (7,30,90)},
             "horizon_days":7,"method":"Прямые продажи товаров за закрытые дни; прогноз на 7 дней после поставки. Календарь турниров — сценарий, не факт посещения.",
             "order_submission":False}
+
+
+def read_stock_snapshot(d,now=None):
+    """Read the same consolidated, owner-reviewed stock view used by JACK CONTROL."""
+    from contextlib import closing
+    from datetime import datetime,timezone
+    from .iiko_analytics import open_readonly,latest
+    from .supply_stock import consolidated_stock
+    from .control_stock import organize_stock
+    with closing(open_readonly(d.path)) as db:
+        catalog,catalog_at,_=latest(db,d.org,"catalog")
+        stock,stock_at,_=latest(db,d.org,"stock")
+    if not catalog_at or not stock_at:
+        return None
+    rows=consolidated_stock(catalog,stock,d.org,d.audit_config(),
+                            stock_at=stock_at,now=now or datetime.now(timezone.utc))
+    rows,hidden=organize_stock(rows,catalog)
+    units={u["id"]:u.get("name","") for u in catalog.get("units",[])}
+    for row in rows:
+        row["unit"]=units.get(row["unit_id"],"")
+    return {"items":rows,"hidden":hidden,"stock_at":stock_at,"catalog_at":catalog_at,
+            "coverage":"consolidated accounting estimate; not physical count"}
+
+
+def build_supply_forecast(d,stock,calendar,today):
+    """Build the same deterministic, read-only replenishment estimate for all callers."""
+    from contextlib import closing
+    from datetime import timedelta,datetime
+    from .iiko_analytics import open_readonly,latest,day_rows
+    from .iiko import MSK
+    policy=d.audit_config().get("supply_policy",{})
+    with closing(open_readonly(d.path)) as db:
+        catalog,_,_=latest(db,d.org,"catalog")
+        directory,_,_=latest(db,d.org,"directory")
+        catalog["suppliers"]=directory.get("suppliers",[])
+        sales,c90=day_rows(db,d.org,"sales",today-timedelta(days=90),today)
+        _,c30=day_rows(db,d.org,"sales",today-timedelta(days=30),today)
+        _,c7=day_rows(db,d.org,"sales",today-timedelta(days=7),today)
+        invoices,_=day_rows(db,d.org,"invoices",today-timedelta(days=90),today)
+    calendar_available=calendar is not None and not calendar.get("truncated")
+    past=future=None
+    if calendar_available:
+        dates=[(datetime.fromisoformat(x["started_at"]).astimezone(MSK).date(),
+                str(x["status"]).upper()) for x in calendar.get("items",[])]
+        past={day for day,status in dates if day<today and status=="INACTIVE"}
+        future={day for day,status in dates if day>=today and status=="ACTIVE"}
+    result=plan_supply(stock,catalog,sales,invoices,policy,today,{7:c7,30:c30,90:c90},past,future)
+    return {**result,"suppliers":policy.get("suppliers",{}),"mode":"planning_only",
+            "calendar_available":calendar_available,
+            "stock_at":stock["stock_at"],"catalog_at":stock["catalog_at"],
+            "stock_coverage":stock["coverage"],"off_ledger_items":policy.get("off_ledger_items",{}),
+            "notice":"Расчетные черновики, не заказы. Цена и упаковка требуют проверки. Фактическое наличие подтверждает сотрудник."}

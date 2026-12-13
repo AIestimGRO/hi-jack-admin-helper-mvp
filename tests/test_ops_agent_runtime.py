@@ -2066,3 +2066,42 @@ def test_jack8_terminal_context_retains_facts_not_permissions(env,terminal_state
     from ops_agent.agent_runtime import answered_question,carry_clarifications
     assert answered_question(json.loads(m["context"]),"Это повторная закупка или дубль?")
     assert carry_clarifications(m)==ctx["prior_clarifications"]
+
+
+def test_jack_unified_supply_plan_is_read_only_and_queryable(local_env):
+    from unittest.mock import patch
+    from ops_agent.agent_tools import REGISTRY
+    e=local_env
+    assert REGISTRY["supply_plan"].effect=="read"
+    payload={"forecast":[
+        {"product_id":"a","name":"Корона","category":"beer","suggested_qty":12,"supplier":"metro","reasons":[]},
+        {"product_id":"b","name":"Pringles","category":"snacks","suggested_qty":None,"supplier":None,"reasons":["поставщик не подтвержден"]},
+        {"product_id":"c","name":"Lay's","category":"snacks","suggested_qty":5,"supplier":"aqualand","reasons":[]}],
+        "baskets":[{"supplier":"metro","name":"METRO","status":"draft_only","units":12,
+                    "estimated_total":1200,"lines":[{"product_id":"a","name":"Корона","category":"beer","suggested_qty":12}],"reasons":["черновик"]},
+                   {"supplier":"aqualand","name":"Акваленд","status":"draft_only","units":5,
+                    "estimated_total":500,"lines":[{"product_id":"c","name":"Lay's","category":"snacks","suggested_qty":5}],"reasons":[]}],
+        "coverage":{"7":7,"30":30,"90":90},"stock_at":"2026-12-13T10:00:00+00:00",
+        "horizon_days":7,"method":"synthetic","suppliers":{"aqualand":{"name":"Акваленд","minimum_rub":10000,"contact":"private"}},
+        "off_ledger_items":{},"notice":"Только прогноз.","order_submission":False}
+    from types import SimpleNamespace
+    with patch.object(e.tools,"domain",return_value=SimpleNamespace(iiko=SimpleNamespace(enabled=True))):
+        with patch("ops_agent.control_supply.read_stock_snapshot",return_value={"stock_at":"2026-12-13T10:00:00+00:00"}) as stock:
+            with patch("ops_agent.control_supply.build_supply_forecast",return_value=payload) as forecast:
+                with patch.object(e.tools,"tournaments",return_value={"state":"done","data":{"items":[]}}):
+                    all_data=e.tools.supply_plan({},{"actor":e.s.owner_user_id})
+                    metro=e.tools.supply_plan({"query":"metro"},{"actor":e.s.owner_user_id})
+                    pringles=e.tools.supply_plan({"query":"pringles"},{"actor":e.s.owner_user_id})
+                    aqualand=e.tools.supply_plan({"query":"Акваленд"},{"actor":e.s.owner_user_id})
+    assert stock.call_count==4 and forecast.call_count==4
+    assert all_data["data"]["order_submission"] is False
+    assert all_data["data"]["items_total"]==3
+    assert all_data["data"]["items"][0]["planning_status"]=="recommended"
+    assert all_data["data"]["supplier_policy_configured"] is True
+    assert all_data["data"]["supplier_routing_configured"] is True
+    assert "contact" not in all_data["data"]["suppliers"]["aqualand"]
+    assert len(metro["data"]["baskets"])==1 and metro["data"]["baskets"][0]["supplier"]=="metro"
+    assert [x["name"] for x in pringles["data"]["items"]]==["Pringles"]
+    assert [x["name"] for x in aqualand["data"]["items"]]==["Lay's"]
+    assert aqualand["data"]["baskets"][0]["supplier"]=="aqualand"
+    assert e.model.calls==[]
