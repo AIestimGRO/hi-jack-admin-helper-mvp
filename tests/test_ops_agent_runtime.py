@@ -2150,4 +2150,4 @@ def test_plain_language_followup_without_reply_inherits_latest_delivered_context
     assert ctx[0]["previous_mission"]==242
     assert "Задачи проверены" in ctx[0]["previous_answer"]
     assert ctx[0]["owner_followup"]=="Сравни это с прошлой неделей и объясни, что изменилось"
-    assert not e.st.conn.execute("SELECT 1 FROM agent_approvals WHERE mission_id=243").fetchone()
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals a JOIN agent_steps s ON s.id=a.step_id WHERE s.mission_id=243").fetchone()
