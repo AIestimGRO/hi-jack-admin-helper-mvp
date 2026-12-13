@@ -130,7 +130,7 @@ def _start_unlinked(desk,update,message,chat,sender,text):
             desk.queue(f"resolution-unlinked-source-error:{update}",chat,
                        "Не удалось проверить актуальный Excel. Рейтинг не изменён. Ответь на последнее сообщение с отчётом и повтори уточнение.")
         return True
-    tid=re.search(r"(?:турнир\\s*)?(?:№|#)\\s*(\\d{1,8})\\b",text,re.I)
+    tid=re.search(r"(?:турнир\s*)?(?:№|#)\s*(\d{1,8})\b",text,re.I)
     if tid:
         reports=[item for item in reports if str(item[2].get("tid"))==tid.group(1)]
     if not reports:
