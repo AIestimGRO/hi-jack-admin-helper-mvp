@@ -264,3 +264,15 @@ Production deploy не выполнялся.
 3. Рационализировать budget scope для многошаговых уточнений по одному отчёту и продолжения миссий, сохраняя fast/local paths без платных вызовов.
 4. Продолжить tool coverage: безопасный supplier order draft, inventory observation flow и remaining owner workflows. Реальная supplier submission/payment требует отдельного connector, credentials and explicit approval.
 5. Турнир #132 остаётся без фактического изменения; сохраняются production/deployment gates из A8. Не объявлять Production readiness до серверной проверки.
+
+
+### JACK API cost and contextual continuation — next block in development
+- Follow-up clarification calls for the same blocked rating report now share one API mission budget key bound to job ID + revision and shared across authorized actors, rather than a fresh per-message/per-actor cap. Daily/monthly and role-specific budget limits remain active. Actual returned model and token usage are recorded alongside the interpreted fact/action.
+- General Agent Core contextual continuations (replies to a delivered report/final) start at one FAST planning call rather than spending a separate FAST route call that cannot recognize a local workflow when context is present. The planner can escalate to STANDARD/REASONING/DEEP according to the existing policy. Exact local workflows remain free; new context-free goals retain route-stage recognition. This is a cost optimization, not a change to write permissions.
+- CI pending; no Production, API budget ceiling, model settings or live data changed.
+
+- Added regression coverage that a direct report reply and an unrelated owner goal routed from the report use a single FAST planner call rather than a redundant route call. The test verifies report context stays attached and no approval permissions are carried over.
+
+- CI #49127712006 exposed one stale acceptance assertion in the legacy terminal-report test: it still expected the old `route` state. The implementation correctly enters `plan/fast`; updated the expected state and retained checks for context and no inherited write approval. Full CI rerun pending.
+
+- CI #49127963917: полный Pytest — 1395 passed, 1 failed. Единственная ошибка — неверный ожидаемый tournament_id в новом synthetic test (fixture фактически #132); исправлено на 132. Combined regression уже SUCCESS; полный CI rerun pending.

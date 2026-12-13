@@ -542,10 +542,33 @@ def test_followup_to_finished_mission_starts_new_context_without_approvals(env):
     mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE event_key='agent:240:final'").fetchone()[0]
     msg(e.a,241,"А теперь сравни с состоянием служб",reply_to_message={"message_id":mid})
     m=e.a.missions.row(241)
-    assert m["status"]=="route" and m["active_step"] is None
+    assert m["status"]=="plan" and m["tier"]=="fast" and m["active_step"] is None
     ctx=json.loads(m["context"])
     assert ctx[0]["previous_mission"]==240
     assert "Задачи проверены" in ctx[0]["previous_answer"]
+    calls_before=len(e.model.calls)
+    step(e,action("tasks"))
+    assert len(e.model.calls)-calls_before==1
+    step(e)
+    step(e,action(kind="finish",message="Сравнение готово",evidence=[last_step(e,241)["id"]]))
+    assert status(e,241)=="answered"
+
+
+def test_contextual_report_reply_starts_fast_plan_without_route(env,monkeypatch):
+    from unittest.mock import patch
+    e=env
+    message={"chat":{"type":"private","id":e.s.owner_user_id},
+             "from":{"id":e.s.owner_user_id,"is_bot":False},
+             "reply_to_message":{"message_id":8800}}
+    with patch("ops_agent.owner_report_context.mission_context",
+               return_value=[{"tournament_id":132,"report_revision":4,"report_message_id":8800}]):
+        assert e.a.missions.create(8801,"Продолжи разбор отчёта",message)
+    mission=e.a.missions.row(8801)
+    assert mission["status"]=="plan" and mission["tier"]=="fast"
+    assert json.loads(mission["context"])[0]["report_message_id"]==8800
+    assert not e.model.calls
+    step(e,action("health"))
+    assert len(e.model.calls)==1
 
 
 def test_file_ingestion_cross_tool_document_delivery(env,monkeypatch):
@@ -698,7 +721,7 @@ def test_unanchored_referential_after_delivered_report(env):
     drain(e)
     msg(e.a,951,"А какие из этих проблем самые критичные?")
     m=e.a.missions.row(951)
-    assert m["status"]=="route" and m["active_step"] is None
+    assert m["status"]=="plan" and m["tier"]=="fast" and m["active_step"] is None
     assert json.loads(m["context"])[0]["previous_mission"]==950
 
 def test_invalid_model_decision_corrected_once_same_budget(env):
@@ -1002,7 +1025,7 @@ def test_jack611_existing_terminal_report_continues_without_write_approval(env):
     drain(e)
     msg(e.a,2111,"да, подтверждаю закрытие!")
     m=e.a.missions.row(2111)
-    assert m["status"]=="route" and m["active_step"] is None
+    assert m["status"]=="plan" and m["tier"]=="fast" and m["active_step"] is None
     ctx=json.loads(m["context"])[0]
     assert ctx["previous_mission"]==2110
     assert "обе задачи" in ctx["previous_answer"]
@@ -2058,7 +2081,7 @@ def test_jack8_terminal_context_retains_facts_not_permissions(env,terminal_state
     drain(e)
     msg(e.a,23002,"Давай тогда посчитаем итоговое количество")
     m=e.a.missions.row(23002)
-    assert m is not None and m["status"]=="route" and m["active_step"] is None
+    assert m is not None and m["status"]=="plan" and m["tier"]=="fast" and m["active_step"] is None
     ctx=json.loads(m["context"])[0]
     assert ctx["previous_mission"]==23001
     assert ctx["prior_clarifications"]==[{"prompt":"Это повторная закупка или дубль?","owner_answer":"Это повторная закупка","source_mission":23001}]
