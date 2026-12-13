@@ -111,3 +111,30 @@ def test_unlinked_resolution_rejects_issue_numbers_outside_identity_blockers():
         assert dialogue.handle(desk,11,message,OWNER,OWNER,"вопрос 3")
         assert "только вопросы об отсутствующей карте или профиле" in desk.queue.call_args.args[2]
         desk.accept_report_resolution.assert_not_called()
+
+def test_unlinked_resolution_reports_stale_archive_without_crashing_or_mutating_rating():
+    db=sqlite3.connect(":memory:")
+    db.row_factory=sqlite3.Row
+    p={"tid":132,"revision":3,"artifact":"artifact-132","file_hash":"hash-132"}
+    report={"id":9,"state":"blocked"}
+    doc={"artifact":"artifact-132","file_hash":"hash-132"}
+    desk=SimpleNamespace(
+        cfg=True,
+        s=SimpleNamespace(owner_user_id=OWNER,sending_enabled=True),
+        artem=201,
+        db=db,
+        store=SimpleNamespace(record_update=Mock(return_value=True)),
+        queue=Mock(),
+        get=Mock(return_value=("rating","blocked",p)),
+        archive=Mock(),
+        accept_report_resolution=Mock(),
+    )
+    resolved=(None,report,p,doc,3)
+    message={"chat":{"id":OWNER,"type":"private"},"from":{"id":OWNER,"is_bot":False}}
+    with patch.object(dialogue.legacy,"authorized",return_value=True), \\
+         patch.object(dialogue.legacy,"candidate_reports",return_value=([resolved],False)), \\
+         patch.object(dialogue,"receipt",return_value=None), \\
+         patch.object(dialogue,"archived",side_effect=ValueError("stale archive")):
+        assert dialogue.handle(desk,20,message,OWNER,OWNER,"номер одного нет в базе")
+    assert "Рейтинг не изменён" in desk.queue.call_args.args[2]
+    desk.accept_report_resolution.assert_not_called()
