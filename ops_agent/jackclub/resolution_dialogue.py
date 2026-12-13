@@ -126,7 +126,7 @@ def _unlinked_text(desk,p,candidates,numbers,selections):
             "публикация в Mini App и создание профиля не выполняются.")
 
 def _start_unlinked(desk,update,message,chat,sender,text):
-    reports,explicit=legacy.candidate_reports(desk,sender,message)
+    reports,_=legacy.candidate_reports(desk,sender,message)
     tid=re.search(r"(?:турнир\s*)?(?:№|#)\s*(\d{1,8})\b",text,re.I)
     if tid:
         reports=[item for item in reports if str(item[2].get("tid"))==tid.group(1)]
