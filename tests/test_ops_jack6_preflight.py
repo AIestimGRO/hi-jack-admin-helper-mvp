@@ -129,7 +129,10 @@ def test_telegram_getme_probe_is_optional_read_only_and_redacts_token():
     build.assert_called_once()
     with patch.object(m,"build_opener") as build:
         missing=m.telegram_identity({"HJOPS_TELEGRAM_BOT_TOKEN":token})
+        invalid=m.telegram_identity({"HJOPS_TELEGRAM_BOT_TOKEN":"not-a-token",
+                                     "HJOPS_EXPECTED_BOT_USERNAME":"HJackAI_bot"})
     assert missing["status"]=="expected_username_not_configured"
+    assert invalid["status"]=="invalid_credential_format" and invalid["request_sent"] is False
     build.assert_not_called()
 
 

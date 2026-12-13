@@ -179,7 +179,7 @@ def telegram_identity(env):
     token=env.get("HJOPS_TELEGRAM_BOT_TOKEN","")
     expected=env.get("HJOPS_EXPECTED_BOT_USERNAME","").lstrip("@").strip()
     if not token:return {"status":"credential_not_configured"}
-    if not re.fullmatch(r"\\d{5,}:[A-Za-z0-9_-]{20,}",token):
+    if not re.fullmatch(r"\d{5,}:[A-Za-z0-9_-]{20,}",token):
         return {"status":"invalid_credential_format","request_sent":False}
     if not re.fullmatch(r"[A-Za-z0-9_]{5,32}",expected):
         return {"status":"expected_username_not_configured","request_sent":False}
