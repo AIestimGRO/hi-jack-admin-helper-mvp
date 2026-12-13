@@ -298,3 +298,5 @@ Production deploy не выполнялся.
 - Старые approvals/write permissions не наследуются. Новая миссия стартует в FAST plan (после PR #91), с обычной проверкой данных, инструментов и новой карточки подтверждения для write. Явные replies к другим subsystem cards остаются у их handlers.
 - Добавлен тест на естественный follow-up «Сравни это с прошлой неделей…» без заранее заданной фразы и без reply. Проверяется, что на входе не тратится отдельный route-вызов.
 - CI pending; Production и Telegram не менялись.
+
+- CI #49129872632 выявил синтаксическую ошибку после удаления phrase-marker guard: при первой правке осталась часть старого boolean expression. Исправлена вся строка на точное условие reply is None and not rows; полный CI rerun pending.
