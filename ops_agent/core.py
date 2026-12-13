@@ -783,9 +783,15 @@ class OperationsAgent:
             # Only explicit work language or an anchored reply to an existing task
             # can create/amend work. Direct requests to JACK are handled by the
             # separate dialogue path below and must not be analysed twice.
-            from .task_admission import explicit_action
+            from .task_admission import explicit_action,incident_signal
+            direct_jack=self.dialogue._direct(staff_text,message)
+            dialogue_here=(self.settings.dialogue_enabled and chat_id in self.settings.dialogue_chat_ids)
             should_classify = bool(contextual or (
-                role in {"operations","staff","dealer"} and explicit_action(staff_text)
+                role in {"operations","staff","dealer"} and (
+                    explicit_action(staff_text)
+                    or (direct_jack and not dialogue_here)
+                    or (incident_signal(staff_text) and not (direct_jack and dialogue_here))
+                )
             ))
             if should_classify:
                 analyzer = self.strategy_analyzer if strategic else self.analyzer
