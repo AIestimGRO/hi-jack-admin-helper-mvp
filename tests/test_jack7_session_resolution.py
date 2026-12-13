@@ -93,7 +93,7 @@ def archived_session(tmp_path):
     from ops_agent.jackclub.archive import Archive
     from ops_agent.jackclub.engine import digest
     rows=sample()
-    result=calculate(rows,Rules("1","Synthetic","Synthetic","v2","test",2,123,"bounty"),START,END,[CARD])
+    result=calculate(rows,Rules("1","Synthetic","Synthetic","v2","test",2,123,"bounty"),START,END,[CARD],include_missing_card=True)
     archive=Archive(tmp_path/"private")
     artifact,fh=archive.save(result,{},rows,[CARD])
     p={"tid":1,"revision":2,"artifact":artifact,"file_hash":fh,"start":START.isoformat(),"end":END.isoformat(),
