@@ -237,3 +237,5 @@ Production deploy не выполнялся.
 - CI for this branch pending. No API budget, model config, iiko, supplier, Production or Mini App changes.
 
 - Supply tool output hardened: separately ranks actionable recommendations and blocked lines, exposes catalog/stock timestamps and coverage, and returns only a whitelist of non-sensitive supplier policy fields. The raw supplier policy is not added to the control API response. The model cannot mistake a truncated blocker list or an unverified stock snapshot for a complete order list.
+
+- Supplier search supports both internal supplier key and the approved display name; category/product queries also include the matching supplier basket. Agent output whitelists supplier fields and does not expose arbitrary contact fields from the policy object.

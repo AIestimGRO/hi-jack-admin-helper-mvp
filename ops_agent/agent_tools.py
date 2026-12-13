@@ -271,13 +271,21 @@ class DomainTools:
         query=(a.get("query") or "").strip().casefold()
         forecast=data.get("forecast",[])
         baskets=data.get("baskets",[])
+        supplier_directory=data.get("suppliers",{})
+        def supplier_match(code):
+            details=supplier_directory.get(code,{}) if isinstance(supplier_directory,dict) else {}
+            return query in str(code or "").casefold() or query in str(details.get("name","")).casefold()
         if query:
             forecast=[x for x in forecast if query in str(x.get("name","")).casefold()
                       or query in str(x.get("category","")).casefold()
-                      or query in str(x.get("supplier","")).casefold()]
+                      or supplier_match(x.get("supplier"))]
+            matched_ids={x.get("product_id") for x in forecast}
             baskets=[b for b in baskets if query in str(b.get("name","")).casefold()
-                     or query in str(b.get("supplier","")).casefold()
-                     or any(query in str(x.get("name","")).casefold() for x in b.get("lines",[]))]
+                     or supplier_match(b.get("supplier"))
+                     or any(x.get("product_id") in matched_ids
+                            or query in str(x.get("name","")).casefold()
+                            or query in str(x.get("category","")).casefold()
+                            for x in b.get("lines",[]))]
         if query:
             recommended=[x for x in forecast if x.get("suggested_qty")]
             blocked=[x for x in forecast if not x.get("suggested_qty") and x.get("reasons")]
