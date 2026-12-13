@@ -301,8 +301,7 @@ class DomainTools:
             row["lines"]=[{k:x.get(k) for k in fields if k in x} for x in b.get("lines",[])[:20]]
             row["lines_truncated"]=len(b.get("lines",[]))>20
             basket_rows.append(row)
-        policy=data.get("supply_policy",{})
-        supplier_policy=policy.get("suppliers",{}) if isinstance(policy,dict) else {}
+        supplier_policy=data.get("suppliers",{})
         safe_suppliers={key:{k:v[k] for k in ("name","expected_delivery_days","minimum_rub",
             "indicative_minimum_range_rub","minimum_total_units","line_multiple",
             "approximate_freezer_capacity_units") if k in v}
@@ -313,6 +312,7 @@ class DomainTools:
             "method":data.get("method"),"items":items,"items_total":len(forecast),
             "items_truncated":len(recommended)>20 or len(blocked)>20,"baskets":basket_rows,
             "suppliers":safe_suppliers,"supplier_policy_configured":bool(safe_suppliers),
+            "supplier_routing_configured":any(x.get("supplier") for x in forecast),
             "off_ledger_items":data.get("off_ledger_items",{}),
             "mode":"planning_only","order_submission":False,"notice":data.get("notice"),
             "coverage_warning":"Смотри coverage и reasons; отсутствие строки не означает нулевой остаток."})

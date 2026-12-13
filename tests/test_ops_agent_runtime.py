@@ -2092,6 +2092,7 @@ def test_jack_unified_supply_plan_is_read_only_and_queryable(local_env):
     assert all_data["data"]["items_total"]==2
     assert all_data["data"]["items"][0]["planning_status"]=="recommended"
     assert all_data["data"]["supplier_policy_configured"] is False
+    assert all_data["data"]["supplier_routing_configured"] is True
     assert len(metro["data"]["baskets"])==1 and metro["data"]["baskets"][0]["supplier"]=="metro"
     assert [x["name"] for x in pringles["data"]["items"]]==["Pringles"]
     assert e.model.calls==[]
