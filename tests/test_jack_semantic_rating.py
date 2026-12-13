@@ -93,3 +93,110 @@ def test_private_caption_displays_comment_and_exact_question(case):
     assert "заказ b" in text and "Игровые строки (3)" in text
     assert "Ответь своими словами" in text
     assert "Открыт: не передано" in text
+
+
+@pytest.fixture
+def fact_env(case,monkeypatch):
+    import json
+    import sqlite3
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from ops_agent.jackclub import report_facts as facts
+    from ops_agent.jackclub.desk import ClubDesk
+    from ops_agent.jackclub.rating_worker import ensure_schema
+    archive,p,rows,old,selection=case
+    p.update(raw_events_hash=p["source_events_hash"],tables=2,title="Synthetic")
+    db=sqlite3.connect(":memory:")
+    db.row_factory=sqlite3.Row
+    db.executescript("""
+        CREATE TABLE jc_jobs(id INTEGER PRIMARY KEY,kind TEXT,state TEXT,payload TEXT);
+        CREATE TABLE jc_documents(outgoing_id INTEGER PRIMARY KEY,target INTEGER,artifact TEXT,file_hash TEXT);
+        CREATE TABLE jc_audit(job_id INTEGER,actor INTEGER,action TEXT);
+        CREATE TABLE outgoing(id INTEGER PRIMARY KEY,target_chat_id INTEGER,sent_message_id INTEGER,
+                              sent_at TEXT,event_key TEXT,text TEXT);
+    """)
+    ensure_schema(db)
+    desk=ClubDesk.__new__(ClubDesk)
+    desk.db=db
+    desk.cfg=True
+    desk.s=SimpleNamespace(owner_user_id=101,sending_enabled=True,ai_enabled=True)
+    desk.artem=102
+    desk.staff=-100
+    desk.reviewers={101,102,123}
+    desk.store=SimpleNamespace(conn=db,record_update=Mock(return_value=True))
+    desk.archive=Mock(return_value=archive)
+    desk.queue=Mock()
+    db.execute("INSERT INTO jc_jobs VALUES(1,'rating','blocked',?)",(json.dumps(p),))
+    for actor in (101,102):
+        db.execute("INSERT INTO outgoing VALUES(?,?,77,CURRENT_TIMESTAMP,?,'test report')",
+                   (actor,actor,f"jc:doc:1:3:{actor}"))
+        db.execute("INSERT INTO jc_documents VALUES(?,?,?,?)",(actor,actor,p["artifact"],p["file_hash"]))
+    db.commit()
+    monkeypatch.setattr(facts.models,"enabled",lambda:True)
+    monkeypatch.setattr(facts.models,"write_allowed",lambda name:True)
+    monkeypatch.setattr(facts.models,"catalog",lambda:{"standard":SimpleNamespace(model="mock")})
+    monkeypatch.setattr(facts.models,"kwargs",lambda profile,**kwargs:kwargs)
+    monkeypatch.setattr(facts.models,"limit",lambda:100000)
+    monkeypatch.setenv("HJOPS_RATING_WORKER_ENABLED","true")
+    read=Mock()
+    read.pages.return_value=[{"phone":CARD,"nickname":"Synthetic A","is_active":True},
+                             {"phone":OTHER,"nickname":"Synthetic B","is_active":True}]
+    monkeypatch.setattr("ops_agent.jackclub.desk.clients",lambda:(Mock(**{"pages.return_value":[]}),None))
+    tools=SimpleNamespace(domain=lambda:SimpleNamespace(jackclub=desk),read_client=lambda:read)
+    client=Mock()
+    client.with_options.return_value=client
+    yield facts,desk,tools,client,selection
+    db.close()
+
+@pytest.mark.parametrize("actor",[101,102])
+def test_report_reply_uses_one_model_call_and_queues_local_recalc(fact_env,actor):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    facts,desk,tools,client,selection=fact_env
+    text="Это был Synthetic A, второй вход пробили ошибочно."
+    msg={"chat":{"type":"private","id":actor},"from":{"id":actor,"is_bot":False},
+         "reply_to_message":{"message_id":77}}
+    client.responses.create.return_value=SimpleNamespace(output_text=json.dumps({"action":"resolve","question":"",
+        "facts":[{"kind":"link","issues":selection["issues"],"name":"Synthetic A","place":0,
+                  "entry_treatment":"duplicate_entry","quote":text}]}))
+    assert facts.capture(desk,20,msg,actor,actor,text)
+    assert facts.run_one(desk.store,tools,Mock(),client)
+    client.responses.create.assert_called_once()
+    work=desk.db.execute("SELECT kind,actor,status FROM jc_rating_work").fetchall()
+    assert [tuple(r) for r in work]==[("prepare",actor,"pending")]
+    assert desk.get(1)[1]=="calculating"
+    record=desk.db.execute("SELECT status,decision FROM jc_report_facts").fetchone()
+    assert record["status"]=="applied"
+    assert json.loads(record["decision"])["selections"][0]["entry_treatment"]=="duplicate_entry"
+    assert not facts.run_one(desk.store,tools,Mock(),client)
+
+def test_report_reply_permissions_and_stale_binding(fact_env):
+    from unittest.mock import Mock
+    facts,desk,tools,client,selection=fact_env
+    msg={"chat":{"type":"group","id":102},"from":{"id":102},"reply_to_message":{"message_id":77}}
+    assert not facts.capture(desk,21,msg,102,102,"Это Synthetic A")
+    msg["chat"]["type"]="private"
+    assert facts.capture(desk,22,msg,102,102,"Это Synthetic A")
+    desk.db.execute("UPDATE jc_jobs SET state='owner' WHERE id=1")
+    desk.db.commit()
+    assert facts.run_one(desk.store,tools,Mock(),client)
+    client.responses.create.assert_not_called()
+    assert desk.db.execute("SELECT COUNT(*) FROM jc_rating_work").fetchone()[0]==0
+
+def test_registered_missing_participant_is_not_a_session_merge(case,tmp_path):
+    from ops_agent.jackclub.report_facts import resolve_identity
+    archive,p,rows,old,selection=case
+    third="9000000003"
+    roster=[CARD,OTHER,third]
+    new=calculate(rows,old.rules,START,END,roster)
+    archive2=Archive(tmp_path/"second")
+    artifact,fh=archive2.save(new,{},rows,roster)
+    p.update(artifact=artifact,file_hash=fh)
+    _,snapshot=archive2.load(artifact)
+    ref=resolve_identity(new,snapshot,[{"phone":third,"nickname":"Synthetic C","is_active":True}],"Synthetic C")
+    assert ref=={"player_ref":"R3","place":None}
+    preview,patches=resolution(archive2,p,[{**selection,"player_ref":ref["player_ref"]}],101)
+    assert patches[0]["kind"]=="identify_missing_order"
+    assert preview["players"]==3 and preview["publication_ready"]
+    assert preview["importable_players"]==3

@@ -57,7 +57,9 @@ def schema(db):
         revision INTEGER NOT NULL, artifact TEXT NOT NULL, file_hash TEXT NOT NULL,
         report_message_id INTEGER NOT NULL, utterance TEXT NOT NULL, history TEXT NOT NULL,
         turn INTEGER NOT NULL, status TEXT NOT NULL, created REAL NOT NULL,
-        updated REAL NOT NULL, resolution_hash TEXT, question TEXT)""")
+        updated REAL NOT NULL, resolution_hash TEXT, question TEXT, decision TEXT)""")
+    if "decision" not in {r[1] for r in db.execute("PRAGMA table_info(jc_report_facts)")}:
+        db.execute("ALTER TABLE jc_report_facts ADD COLUMN decision TEXT")
 
 def current(desk,row):
     kind,state,p=desk.get(row["job_id"])
@@ -89,10 +91,10 @@ def capture(desk,update,message,chat,sender,text):
     explicit=message.get("reply_to_message") is not None
     # Unquoted owner goals continue through the general mission planner.
     # Artem's latest delivered private report may be used without a command.
-    if not explicit and sender==desk.s.owner_user_id:
-        return False
     anchor=receipt(desk.db,sender,message,implicit=not explicit)
     if not anchor:
+        return False
+    if not explicit and sender==desk.s.owner_user_id and not anchor["event_key"].startswith("jc:fact-question:"):
         return False
     schema(desk.db)
     previous=None
@@ -179,6 +181,7 @@ def selections(data,row,old,snapshot,users):
     if not isinstance(facts,list) or not 1<=len(facts)<=10:
         raise ValueError("invalid facts")
     out=[]
+    human_context=" ".join([row["utterance"],*[h["statement"] for h in json.loads(row["history"])]])
     for f in facts:
         if not isinstance(f,dict) or set(f)!={"kind","issues","name","place","entry_treatment","quote"}:
             raise ValueError("invalid fact")
@@ -195,7 +198,7 @@ def selections(data,row,old,snapshot,users):
             if f["name"] and f["place"]:
                 raise ValueError("ambiguous selector")
             if f["name"]:
-                if not isinstance(f["name"],str) or norm(f["name"]) not in norm(row["utterance"]):
+                if not isinstance(f["name"],str) or norm(f["name"]) not in norm(human_context):
                     raise ValueError("name not supplied by human")
                 ref=resolve_identity(old,snapshot,users,f["name"])["player_ref"]
             else:
@@ -319,8 +322,9 @@ def run_one(store,tools,mission_desk,client):
             return True
         with db:
             current(desk,row)
-            db.execute("UPDATE jc_report_facts SET status='validated',resolution_hash=?,updated=? WHERE id=?",
-                       (preview["resolution_hash"],time.time(),row["id"]))
+            db.execute("UPDATE jc_report_facts SET status='validated',resolution_hash=?,decision=?,updated=? WHERE id=?",
+                       (preview["resolution_hash"],json.dumps({"model":profile.model,"facts":decision["facts"],
+                           "selections":selected},ensure_ascii=False),time.time(),row["id"]))
             state=desk.accept_report_resolution(row["job_id"],row["revision"],selected,preview["resolution_hash"],
                                                 row["actor"],fact_id=row["id"])
             db.execute("UPDATE jc_report_facts SET status='applied',updated=? WHERE id=?",(time.time(),row["id"]))
