@@ -388,7 +388,7 @@ def verify_previous_receipt(archive,p):
 
 
 def verify_preview_result(preview,result,users):
-    wanted={x.card:x for x in result.players if card(x.card)}
+    wanted={x.card:x for x in result.importable_players}
     identity={}
     for user in users:
         key=card(user.get("phone"))
@@ -402,8 +402,10 @@ def verify_preview_result(preview,result,users):
         raise FinishOrderError("Состав предварительного импорта не совпадает с расчётом.")
     for key,player in wanted.items():
         row=rows[identity[key]]
-        if Decimal(str(row["points"]))!=player.rating or Decimal(str(row["knockouts"]))!=player.kills:
-            raise FinishOrderError("Очки предварительного импорта не совпадают с расчётом.")
+        if (Decimal(str(row["points"]))!=player.rating
+                or Decimal(str(row["knockouts"]))!=player.kills
+                or row.get("place")!=player.place):
+            raise FinishOrderError("Место, очки или килы предварительного импорта не совпадают с расчётом.")
 
 
 def verify_publication(read,tid,expected):
