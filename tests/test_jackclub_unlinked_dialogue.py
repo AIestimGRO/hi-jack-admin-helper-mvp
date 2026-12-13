@@ -26,9 +26,9 @@ def test_multiple_missing_identity_issues_can_be_selected_and_recalculated_local
     ])
     preview={
         "players":8,"importable_players":6,"bank":7500,
-        "remaining_issues":[{"code":"entry_count","blocking":True}],
-        "publication_ready":False,
-        "publication_blockers":[{"code":"entry_count","subject":"79990002233"}],
+        "remaining_issues":[{"code":"unknown_player","blocking":True}],
+        "publication_ready":True,
+        "publication_blockers":[],
         "resolution_hash":"resolution-hash",
     }
     desk=SimpleNamespace(
