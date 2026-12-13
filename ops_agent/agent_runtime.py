@@ -385,7 +385,7 @@ class MissionDesk:
                     self.notify(i,f"followup:{update}",f"Миссия #{i} ещё не завершена. Отвечу по фактическим результатам после её завершения. Новый вопрос не запущен; при необходимости ответь на итоговый отчёт.")
                     return True
             if len(pairs)!=1:
-                if reply is None and not rows:REFERENTIAL.match(text) or CONTEXTUAL_FOLLOWUP.match(text) or CONTINUATION.match(text) or confirmation(text) or (workflows.enabled() and intents.choice(text) and text.casefold().startswith("а "))):
+                if reply is None and not rows:
                     # Bind to the latest mission AND latest delivered private
                     # message. Never guess past an intervening card/notification.
                     prior=self.db.execute("SELECT * FROM agent_missions WHERE actor=? ORDER BY id DESC LIMIT 1",(self.s.owner_user_id,)).fetchone()
