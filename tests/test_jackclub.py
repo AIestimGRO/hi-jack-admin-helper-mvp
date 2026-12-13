@@ -54,6 +54,57 @@ class TestEngine(unittest.TestCase):
         self.assertRaises(ValueError,import_rows,x)
     def test_missing_finish(self): self.assertFalse(calc([ev('Энтри')]).ready)
     def test_unknown_player(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60)],known=()).ready)
+    def test_partial_publication_keeps_missing_card_in_bank_and_places_but_skips_import(self):
+        rows=[
+            ev('Энтри',1,c='',order='unlinked'),
+            ev('Финишгейм',90,c='',order='unlinked'),
+            ev('Энтри',2,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ]
+        x=calc(rows,known=(C2,))
+        self.assertFalse(x.ready)
+        self.assertTrue(x.publication_ready)
+        self.assertEqual(x.bank,5200)
+        self.assertEqual((x.players[0].card,x.players[0].place),('unlinked:unlinked',1))
+        self.assertEqual((x.players[1].card,x.players[1].place),(C2,2))
+        payload=import_rows(x)
+        self.assertEqual(len(payload),1)
+        self.assertEqual(payload[0]['Phone'],'7'+C2)
+        self.assertEqual(payload[0]['ИГР Рейт'],x.players[1].rating)
+
+    def test_partial_publication_skips_unregistered_card_but_imports_registered_players(self):
+        rows=[
+            ev('Энтри',1,c=C,order='unknown'),
+            ev('Финишгейм',90,c=C,order='unknown'),
+            ev('Энтри',2,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ]
+        x=calc(rows,known=(C2,))
+        self.assertFalse(x.ready)
+        self.assertTrue(x.publication_ready)
+        self.assertEqual(x.bank,5200)
+        self.assertEqual(x.players[0].place,1)
+        self.assertEqual(x.players[1].place,2)
+        self.assertEqual([row['Phone'] for row in import_rows(x)],['7'+C2])
+
+    def test_partial_publication_does_not_bypass_non_identity_blockers(self):
+        x=calc([
+            ev('Энтри',1,c=C,order='known'),
+            ev('Финишгейм',60,c=C,order='known'),
+            ev('ФриАдон',700,c=C,order='known'),
+        ],known=(C,))
+        self.assertFalse(x.ready)
+        self.assertFalse(x.publication_ready)
+        with self.assertRaises(ValueError):
+            import_rows(x)
+
+    def test_partial_publication_requires_at_least_one_registered_participant(self):
+        x=calc([ev('Энтри',c=C,order='unknown'),ev('Финишгейм',60,c=C,order='unknown')],known=())
+        self.assertFalse(x.ready)
+        self.assertFalse(x.publication_ready)
+        with self.assertRaises(ValueError):
+            import_rows(x)
+
     def test_unverified_roster(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60)],known=None).ready)
     def test_no_ko(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60)],rules(knockout_mode='ko')).ready)
     def test_wrong_approval(self):
