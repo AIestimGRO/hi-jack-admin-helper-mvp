@@ -209,42 +209,42 @@ def test_semantic_resolution_requires_human_grounding(case):
     def decision(statement,*,kind="link",name="Synthetic A",place=0,treatment="none",quote=None,issues=None):
         return {"action":"resolve","facts":[{"kind":kind,"issues":issues or [issue],"name":name,
                 "place":place,"entry_treatment":treatment,"quote":quote or statement}]}
-    row={"utterance":"Это был тот же человек, да, Synthetic A.","history":[]}
+    row={"utterance":"Это был тот же человек, да, Synthetic A.","history":"[]"}
     good=decision(row["utterance"])
     assert selections(good,row,old,archive.load(p["artifact"])[1],[]) [0]["player_ref"].startswith("P")
     invented_place=decision("это тот же игрок",name="",place=old.players[0].place,quote="это тот же игрок")
     with pytest.raises(ValueError):
-        selections(invented_place,{"utterance":"это тот же игрок","history":[]},old,archive.load(p["artifact"])[1],[])
+        selections(invented_place,{"utterance":"это тот же игрок","history":"[]"},old,archive.load(p["artifact"])[1],[])
     asked_name=decision("Это Synthetic A?",quote="Synthetic A")
     with pytest.raises(ValueError):
-        selections(asked_name,{"utterance":"Это Synthetic A?","history":[]},old,archive.load(p["artifact"])[1],[])
+        selections(asked_name,{"utterance":"Это Synthetic A?","history":"[]"},old,archive.load(p["artifact"])[1],[])
     asked_place=decision("Он на втором месте?",name="",place=2,quote="на втором месте")
     with pytest.raises(ValueError):
-        selections(asked_place,{"utterance":"Он на втором месте?","history":[]},old,archive.load(p["artifact"])[1],[])
+        selections(asked_place,{"utterance":"Он на втором месте?","history":"[]"},old,archive.load(p["artifact"])[1],[])
     asked_duplicate=decision("Это технический дубль?",treatment="duplicate_entry",quote="технический дубль")
     with pytest.raises(ValueError):
-        selections(asked_duplicate,{"utterance":"Это технический дубль?","history":[]},old,archive.load(p["artifact"])[1],[])
+        selections(asked_duplicate,{"utterance":"Это технический дубль?","history":"[]"},old,archive.load(p["artifact"])[1],[])
     uncertain=decision("Synthetic A",quote="да, это он")
     with pytest.raises(ValueError):
-        selections(uncertain,{"utterance":"Да, это он, но не уверен","history":[{"statement":"Synthetic A"}]},
+        selections(uncertain,{"utterance":"Да, это он, но не уверен","history":"[{\"statement\":\"Synthetic A\"}]"},
                    old,archive.load(p["artifact"])[1],[])
     with pytest.raises(ValueError):
         selections(decision(row["utterance"],treatment="duplicate_entry"),row,old,archive.load(p["artifact"])[1],[])
     grounded=decision("Synthetic A, Entry пробили ошибочно — это технический дубль.",
                       treatment="duplicate_entry",quote="Entry пробили ошибочно — это технический дубль.")
-    assert selections(grounded,{"utterance":"Synthetic A, "+grounded["facts"][0]["quote"],"history":[]},
+    assert selections(grounded,{"utterance":"Synthetic A, "+grounded["facts"][0]["quote"],"history":"[]"},
                       old,archive.load(p["artifact"])[1],[])[0]["entry_treatment"]=="duplicate_entry"
     separate=decision("это другой человек",kind="separate",name="",quote="это другой человек")
     with pytest.raises(ValueError):
-        selections(separate,{"utterance":"это другой человек","history":[]},old,archive.load(p["artifact"])[1],[])
+        selections(separate,{"utterance":"это другой человек","history":"[]"},old,archive.load(p["artifact"])[1],[])
     missing_card_only=decision("это отдельный игрок, у него нет карты",kind="separate",
                                 name="",quote="это отдельный игрок, у него нет карты")
     with pytest.raises(ValueError):
-        selections(missing_card_only,{"utterance":"это отдельный игрок, у него нет карты","history":[]},
+        selections(missing_card_only,{"utterance":"это отдельный игрок, у него нет карты","history":"[]"},
                    old,archive.load(p["artifact"])[1],[])
     separate=decision("это отдельный игрок, у него нет профиля в Mini App",kind="separate",
                       name="",quote="это отдельный игрок, у него нет профиля в Mini App")
-    assert selections(separate,{"utterance":separate["facts"][0]["quote"],"history":[]},
+    assert selections(separate,{"utterance":separate["facts"][0]["quote"],"history":"[]"},
                       old,archive.load(p["artifact"])[1],[])[0]["kind"]=="unlinked_participant"
 
 @pytest.mark.parametrize("text,place",[
