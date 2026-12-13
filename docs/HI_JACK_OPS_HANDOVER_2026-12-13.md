@@ -10,8 +10,8 @@
 - База изменений: 3c16b7a8e136fbdfe3402eca49132ad24995b61f — последняя подтверждённая LIVE-точка из handover 12.12.2026.
 - Рабочая ветка: fix/jack-usable-unlinked-rating-and-low-noise-20261213
 - PR: #87 — Fix unlinked rating resolution and reduce JACK chat noise.
-- Последний проверенный commit с изменениями кода: 94957d3169534deb84ca0848d4afbd21d4400471. После него обновляется только этот handover-файл.
-- PR открыт. CI для commit 94957d3169534deb84ca0848d4afbd21d4400471 прошёл полностью.
+- Последний функциональный code commit: 1768539f9c143463aa9765fa79081bda4c737429. Последний PR head (включая тесты): 8f028edf642e6a6e9e40808cc82361b60f78003b.
+- PR открыт. CI на head 8f028edf642e6a6e9e40808cc82361b60f78003b прошёл полностью.
 - **Production deploy не выполнялся.** Не считать описанные ниже изменения доступными в Telegram до guarded deploy и серверной проверки.
 
 ## 2. Причина работ
@@ -36,6 +36,8 @@
 - Выбранный участник учитывается в банке и местах, но не попадает в импорт Mini App. Создание профиля или пользователя не требуется.
 - Локальное применение возможно только после явного ответа «Пересчитай рейтинг».
 - Публикация в Mini App не выполняется этим диалогом и остаётся отдельной операцией с действующим owner approval.
+- Если исходный артефакт устарел, не читается или участника нельзя безопасно связать с одним игровым заказом, JACK сообщает, что рейтинг не изменён; патч не применяется и участник не исключается из банка.
+- Явный номер турнира в сообщении фильтрует несколько найденных отчётов.
 
 Изменён ops_agent/jackclub/desk.py.
 
@@ -72,17 +74,19 @@
 Добавлены/изменены:
 - tests/test_jackclub_unlinked_dialogue.py — несколько identity blockers, выбор обоих, preview, локальное применение, отказ от выбора постороннего issue.
 - tests/test_jackclub_desk.py — owner report объясняет путь разрешения отсутствующей карты/профиля.
+- tests/test_jackclub_corrections.py — участник без карты/профиля остаётся в банке и местах, но исключается из импорта; остальные профили продолжают импортироваться.
+- tests/test_jackclub_unlinked_dialogue.py — несколько identity blockers, выбор обоих, preview, локальное применение, отказ от выбора постороннего issue, безопасный отказ при устаревшем архиве и фильтр по номеру турнира.
 - tests/test_ops_multichat.py — обычная переписка без AI, direct JACK без двойной классификации, Express continuation, комментарии без лишнего AI-вызова.
 
-Проверки на code SHA 94957d3169534deb84ca0848d4afbd21d4400471:
-- Hi Jack Ops combined regression: SUCCESS — 725 тестов Full R1/R2.1 и 145 тестов JACK CLUB regression.
-- Backend CI: SUCCESS — 1 359 тестов passed, 1 warning.
+Проверки на PR head SHA 8f028edf642e6a6e9e40808cc82361b60f78003b:
+- Hi Jack Ops combined regression: SUCCESS — 725 тестов Full R1/R2.1 и 149 тестов JACK CLUB regression.
+- Backend CI: SUCCESS — 1 363 теста passed, 1 предупреждение Starlette/httpx deprecation.
 - Ruff: SUCCESS.
 - Compile: SUCCESS.
 - pip-audit: SUCCESS — known vulnerabilities не обнаружены.
 - Playwright E2E: SUCCESS.
 
-CI полностью зелёный для указанного code SHA. Если обновление этого handover создаст новый head SHA, CI на новый head должен завершиться повторно; исходный проверенный code SHA не менялся.
+CI полностью зелёный на PR head SHA 8f028edf642e6a6e9e40808cc82361b60f78003b. Production deploy не выполнялся.
 
 ## 5. Утверждённые ограничения, не изменены
 
@@ -97,9 +101,9 @@ CI полностью зелёный для указанного code SHA. Ес�
 
 ### Подтверждено
 - Последняя подтверждённая LIVE-точка в предыдущем handover: 3c16b7a8e136fbdfe3402eca49132ad24995b61f от 12.12.2026.
-- Последний code SHA PR #87 прошёл CI: 94957d3169534deb84ca0848d4afbd21d4400471.
+- Последний PR head SHA 8f028edf642e6a6e9e40808cc82361b60f78003b прошёл CI.
 - Ветка PR #87 создана от этой точки.
-- Текущий PR не развёрнут.
+- Текущий PR не развёрнут. Никаких записей рейтинга, импорта в Mini App или создания профиля в рамках работ не выполнялось.
 
 ### Не подтверждено
 - Фактическое состояние служб и HEAD VPS на 13.12.2026.
