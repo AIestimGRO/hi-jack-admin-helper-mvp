@@ -245,3 +245,9 @@ Production deploy не выполнялся.
 - The supply tool now reports whether a complete tournament calendar was actually available; if not, the planner must label its result as a baseline without tournament-day adjustment. Added helper-level regression for cached sales coverage, supplier directory, tournament-day split and the no-calendar baseline.
 
 - CI #49126290181: Ruff caught two E701 formatting issues in the new helper regression test; corrected. Combined regression #49126290233 SUCCESS; E2E SUCCESS on the previous code head, full backend rerun pending.
+
+
+### Естественные продолжения миссий — дополнительная доработка
+- В приватном owner Agent Core убран жёсткий regex-фильтр для продолжения последней завершённой миссии. Если нет активной карточки/ожидающего поручения и владелец не отвечает на конкретную карточку, любое обычное текстовое сообщение в течение 30 минут после последнего доставленного итогового сообщения может получить предыдущий результат как справочный контекст. Сохраняются обязательные условия: последний outgoing должен быть именно финалом этой миссии, не должно быть более позднего сообщения/уведомления, а активные миссии и ответы на чужие подсистемные карточки остаются у своих обработчиков.
+- Новая цель по-прежнему определяется по текущему тексту; предыдущий отчёт — только контекст. Старые согласования, полномочия и разрешения не переносятся. Это позволяет писать обычными фразами без специальных слов-маркеров, не превращая любую переписку в команду.
+- Изменение требует CI и проверки поведения на staging; Production не обновлялся.
