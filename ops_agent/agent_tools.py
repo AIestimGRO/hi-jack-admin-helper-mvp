@@ -263,11 +263,24 @@ class DomainTools:
         return result({"text":self.domain().iiko.inventory.status(a.get("query","")),"purchase_authorized":False})
     def supply_plan(self,a,s):
         """Reuse the already-tested JACK CONTROL forecast; no supplier write path."""
-        from datetime import datetime
-        from .control_app import Control
+        from datetime import datetime,timedelta
+        from .control_supply import read_stock_snapshot,build_supply_forecast
         from .iiko import MSK
+        d=self.domain().iiko
+        if not d.enabled: raise ToolBlocked("iiko отключена")
         today=datetime.now(MSK).date()
-        data=Control(self.s,self.store).supply(today)
+        stock=read_stock_snapshot(d)
+        if stock is None: raise ToolBlocked("Нет снимка iiko")
+        calendar=None
+        try:
+            response=self.tournaments({"start":str(today-timedelta(days=30)),
+                                       "end":str(today+timedelta(days=15))},s)
+            calendar=response.get("data") if isinstance(response,dict) and response.get("state")=="done" else None
+        except Exception:
+            # Tournament calendar is optional; the forecast remains an explicit
+            # non-calendar baseline when the Mini App read is unavailable.
+            calendar=None
+        data=build_supply_forecast(d,stock,calendar,today)
         query=(a.get("query") or "").strip().casefold()
         forecast=data.get("forecast",[])
         baskets=data.get("baskets",[])

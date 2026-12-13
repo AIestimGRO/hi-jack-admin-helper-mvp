@@ -2084,11 +2084,16 @@ def test_jack_unified_supply_plan_is_read_only_and_queryable(local_env):
         "coverage":{"7":7,"30":30,"90":90},"stock_at":"2026-12-13T10:00:00+00:00",
         "horizon_days":7,"method":"synthetic","suppliers":{"aqualand":{"name":"Акваленд","minimum_rub":10000,"contact":"private"}},
         "off_ledger_items":{},"notice":"Только прогноз.","order_submission":False}
-    with patch("ops_agent.control_app.Control.supply",return_value=payload) as supply:
-        all_data=e.tools.supply_plan({},{"actor":e.s.owner_user_id})
-        metro=e.tools.supply_plan({"query":"metro"},{"actor":e.s.owner_user_id})
-        pringles=e.tools.supply_plan({"query":"pringles"},{"actor":e.s.owner_user_id})
-    assert supply.call_count==4
+    from types import SimpleNamespace
+    with patch.object(e.tools,"domain",return_value=SimpleNamespace(iiko=SimpleNamespace(enabled=True))):
+        with patch("ops_agent.control_supply.read_stock_snapshot",return_value={"stock_at":"2026-12-13T10:00:00+00:00"}) as stock:
+            with patch("ops_agent.control_supply.build_supply_forecast",return_value=payload) as forecast:
+                with patch.object(e.tools,"tournaments",return_value={"state":"done","data":{"items":[]}}):
+                    all_data=e.tools.supply_plan({},{"actor":e.s.owner_user_id})
+                    metro=e.tools.supply_plan({"query":"metro"},{"actor":e.s.owner_user_id})
+                    pringles=e.tools.supply_plan({"query":"pringles"},{"actor":e.s.owner_user_id})
+                    aqualand=e.tools.supply_plan({"query":"Акваленд"},{"actor":e.s.owner_user_id})
+    assert stock.call_count==4 and forecast.call_count==4
     assert all_data["data"]["order_submission"] is False
     assert all_data["data"]["items_total"]==3
     assert all_data["data"]["items"][0]["planning_status"]=="recommended"
@@ -2097,7 +2102,6 @@ def test_jack_unified_supply_plan_is_read_only_and_queryable(local_env):
     assert "contact" not in all_data["data"]["suppliers"]["aqualand"]
     assert len(metro["data"]["baskets"])==1 and metro["data"]["baskets"][0]["supplier"]=="metro"
     assert [x["name"] for x in pringles["data"]["items"]]==["Pringles"]
-    aqualand=e.tools.supply_plan({"query":"Акваленд"},{"actor":e.s.owner_user_id})
     assert [x["name"] for x in aqualand["data"]["items"]]==["Lay's"]
     assert aqualand["data"]["baskets"][0]["supplier"]=="aqualand"
     assert e.model.calls==[]

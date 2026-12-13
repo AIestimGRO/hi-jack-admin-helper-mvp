@@ -239,3 +239,5 @@ Production deploy не выполнялся.
 - Supply tool output hardened: separately ranks actionable recommendations and blocked lines, exposes catalog/stock timestamps and coverage, and returns only a whitelist of non-sensitive supplier policy fields. The raw supplier policy is not added to the control API response. The model cannot mistake a truncated blocker list or an unverified stock snapshot for a complete order list.
 
 - Supplier search supports both internal supplier key and the approved display name; category/product queries also include the matching supplier basket. Agent output whitelists supplier fields and does not expose arbitrary contact fields from the policy object.
+
+- Refactor before merge: the Agent Core supply tool no longer instantiates the HTTP Control adapter (whose constructor initializes/commits its own runtime). Stock reading and supply forecast are extracted as shared deterministic functions and reused by both Control and Agent Core, avoiding adapter duplication and preserving the same cache, supplier policy, and calculation. Tournament calendar remains optional; if unavailable, the forecast is explicitly a baseline without calendar split.
