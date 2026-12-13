@@ -23,7 +23,7 @@ def enabled():
 def writes_enabled():
     return enabled() and os.getenv("HJOPS_AGENT_WRITE_ENABLED")=="true"
 
-LOCAL_WRITES=frozenset({"task_resolve","task_resolve_group","knowledge_save","rating_abandon_local","rating_resolution_apply"})
+LOCAL_WRITES=frozenset({"task_resolve","task_resolve_group","knowledge_save","rating_abandon_local","rating_resolution_apply","inventory_approve","inventory_cancel"})
 
 def staff_send_targets(settings):
     # The owner's explicit delegation covers internal production STAFF only.

@@ -7,6 +7,7 @@ conditional accounting-based estimate; no purchase authority is granted here.
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
@@ -28,6 +29,12 @@ MAX_ROWS=24
 
 def pack(v):
     return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+
+def report_fingerprint(row):
+    """Bind an approval to the complete immutable source and current report state."""
+    keys=("id","organization_id","item_id","actor","source_chat","raw_text","observed_at",
+          "catalog_at","stock_at","rows_json","status","reason")
+    return hashlib.sha256(pack({key:row[key] for key in keys}).encode()).hexdigest()
 
 def looks_like_count(text):
     return bool(re.search(r"фактическ\w*\s+(?:количество|остаток)",text,re.I) and re.search(r"\d",text) or ("|" in text and all(FORMAT.fullmatch(line.strip()) for line in text.splitlines() if line.strip())))
@@ -295,6 +302,37 @@ class InventoryLedger:
             # Existing authenticated STAFF outbox handles employee private chats.
             self.store.queue(f"r14:prompt:inventory:{update}",chat,"Пересчёт принят и сохранён. "+("Передан руководителю на сверку." if status=="pending" else "Нужны уточнения по идентификации/формату. "+escape(reason)))
         return status
+
+    def pending_reports(self,report_id=None,limit=5):
+        """Structured, privacy-minimized view of owner-reviewable physical counts."""
+        limit=max(1,min(10,int(limit or 5)))
+        query="SELECT * FROM physical_inventory_reports WHERE organization_id=? AND status IN ('pending','unresolved')"
+        params=[self.iiko.org]
+        if report_id is not None:
+            query+=" AND id=?"
+            params.append(report_id)
+            limit=1
+        query+=" ORDER BY id DESC LIMIT ?"
+        params.append(limit+1)
+        rows=self.db.execute(query,params).fetchall()
+        truncated=len(rows)>limit
+        items=[]
+        for row in rows[:limit]:
+            try:
+                positions=json.loads(row["rows_json"])
+                if not isinstance(positions,list):positions=[]
+                safe_keys={"name","catalog_name","store_name","actual","system","sold","difference",
+                           "alias_names","candidate_alias_ids","product_id","unit_id","identity","binding_error"}
+                safe_positions=[{k:v for k,v in position.items() if k in safe_keys}
+                                for position in positions if isinstance(position,dict)]
+                rendered=render_rows(safe_positions)[:3000]
+            except (ValueError,TypeError,KeyError):
+                positions=[];rendered="Исходные строки не удалось прочитать; подтверждение запрещено."
+            items.append({"report_id":row["id"],"task_id":row["item_id"],"status":row["status"],
+                "observed_at":row["observed_at"],"catalog_at":row["catalog_at"],"stock_at":row["stock_at"],
+                "positions_count":len(positions),"positions":rendered,"reason":row["reason"],
+                "fingerprint":report_fingerprint(row),"iiko_changed":False})
+        return {"items":items,"truncated":truncated,"iiko_changed":False}
 
     def owner_command(self,text,actor):
         cmd,_,tail=text.strip().partition(" ")
