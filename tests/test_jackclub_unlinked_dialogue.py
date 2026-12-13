@@ -26,7 +26,9 @@ def test_multiple_missing_identity_issues_can_be_selected_and_recalculated_local
     ])
     preview={
         "players":8,"importable_players":6,"bank":7500,
-        "remaining_issues":[{"code":"entry_count","blocking":True}],
+        "remaining_issues":[{"code":"unknown_player","blocking":True}],
+        "publication_ready":True,
+        "publication_blockers":[],
         "resolution_hash":"resolution-hash",
     }
     desk=SimpleNamespace(
@@ -74,7 +76,8 @@ def test_multiple_missing_identity_issues_can_be_selected_and_recalculated_local
         preview_text=desk.queue.call_args.args[2]
         assert "вопросы №1, №2" in preview_text
         assert "импортируемых: 6" in preview_text
-        assert "публикация в Mini App" in preview_text
+        assert "частичную загрузку" in preview_text
+        assert "Публикация потребует отдельного подтверждения владельца" in preview_text
 
         # A second explicit confirmation applies only the local resolution.
         assert dialogue.handle(desk,12,message,OWNER,OWNER,"Пересчитай рейтинг")

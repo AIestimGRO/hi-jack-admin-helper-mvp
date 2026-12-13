@@ -111,16 +111,25 @@ def _unlinked_text(desk,p,candidates,numbers,selections):
                  "но его строка не будет загружена в Mini App. Профиль создавать не нужно. Рейтинг пока не изменён.")
     preview,_=resolution(desk.archive(),p,selections,desk.s.owner_user_id)
     remaining=Counter(x.get("code","unknown") for x in preview["remaining_issues"])
+    hard=Counter(x.get("code","unknown") for x in preview["publication_blockers"])
     left=", ".join(f"{LABELS.get(code,code)} — {count}" for code,count in sorted(remaining.items())) or "нет"
+    hard_left=", ".join(f"{LABELS.get(code,code)} — {count}" for code,count in sorted(hard.items())) or "нет"
     chosen=", ".join(f"№{n}" for n in sorted(numbers))
+    if preview["publication_ready"]:
+        status=f"Остались замечания, не блокирующие частичную загрузку: {len(preview['remaining_issues'])} ({left})."
+        next_step=("После локального пересчёта можно будет утвердить частичную загрузку: участники с активными профилями получат рейтинг, "
+                   "остальные останутся в банке и местах. Публикация потребует отдельного подтверждения владельца.")
+    else:
+        status=f"Осталось блокирующих вопросов: {len(preview['publication_blockers'])} ({hard_left})."
+        next_step="После устранения блокирующих вопросов потребуется новый локальный пересчёт; публикация потребует отдельного подтверждения владельца."
     return (f"Турнир #{p['tid']}, версия {p['revision']}. Предварительный вариант:\n"
             f"Без профиля учтены вопросы {chosen}. Эти участники останутся в банке и местах, "
             "но не попадут в импорт Mini App.\n"
             f"Всего участников: {preview['players']}; импортируемых: {preview['importable_players']}; "
             f"банк: {preview['bank']}.\n"
-            f"Осталось блокирующих вопросов: {len(preview['remaining_issues'])} ({left}).\n"
-            "Если всё верно, ответь «Пересчитай рейтинг». Это запустит только локальный пересчёт; "
-            "публикация в Mini App и создание профиля не выполняются.")
+            f"{status}\n"
+            "Если всё верно, ответь «Пересчитай рейтинг». Это запустит только локальный пересчёт. "
+            f"{next_step} Создание профилей не выполняется.")
 
 def _start_unlinked(desk,update,message,chat,sender,text):
     try:

@@ -53,9 +53,9 @@ def test_full_calculation_and_import(case):
     result=calculate(adjusted,rules,START,END,[CARD,OTHER],source_issues=notes)
     imported=import_rows(result)
     assert len(imported)==2
-    assert all(set(r)=={"Phone","ИГР Рейт","ИГР Кил"} for r in imported)
-    assert imported[0]=={"Phone":"7"+OTHER,"ИГР Рейт":3210,"ИГР Кил":0}
-    assert imported[1]=={"Phone":"7"+CARD,"ИГР Рейт":1680,"ИГР Кил":3}
+    assert all(set(r)=={"Phone","ИГР Рейт","ИГР Кил","Место"} for r in imported)
+    assert imported[0]=={"Phone":"7"+OTHER,"ИГР Рейт":3210,"ИГР Кил":0,"Место":1}
+    assert imported[1]=={"Phone":"7"+CARD,"ИГР Рейт":1680,"ИГР Кил":3,"Место":3}
     assert result.players[1].place==2 and result.players[2].place==3
     assert result.players[0].share==D(30)
     assert result.players[2].share==D(15)
@@ -78,7 +78,7 @@ def test_owner_only_approval(case,tmp_path):
         review.owner_payload(result,fh)
     review.decide_owner("126",result.fingerprint(),fh,OWNER,True)
     assert review.owner_payload(result,fh)["rows"]==import_rows(result)
-    assert all(set(r)=={"Phone","ИГР Рейт","ИГР Кил"} for r in import_rows(result))
+    assert all(set(r)=={"Phone","ИГР Рейт","ИГР Кил","Место"} for r in import_rows(result))
 
 def test_owner_conversation_preserves_classification_and_unlinked_fact(case):
     archive,p,choices,_,_=case
@@ -134,5 +134,5 @@ def test_unlinked_winner_gets_no_import_and_registered_players_keep_earned_point
     assert result.ready and result.bank==10700
     assert result.players[0].card=="unlinked:c"
     assert result.players[0].place==1
-    assert import_rows(result)==({"Phone":"7"+OTHER,"ИГР Рейт":2140,"ИГР Кил":0},
-                                {"Phone":"7"+CARD,"ИГР Рейт":1680,"ИГР Кил":3})
+    assert import_rows(result)==({"Phone":"7"+OTHER,"ИГР Рейт":2140,"ИГР Кил":0,"Место":2},
+                                {"Phone":"7"+CARD,"ИГР Рейт":1680,"ИГР Кил":3,"Место":3})

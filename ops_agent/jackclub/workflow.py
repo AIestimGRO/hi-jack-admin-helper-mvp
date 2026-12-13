@@ -22,7 +22,7 @@ class ReviewStore:
     def connect(self): return sqlite3.connect(self.path,timeout=10,isolation_level=None)
     def log(self,db,tournament,h,actor,action): db.execute('INSERT INTO audit(tournament,digest,actor,action,at) VALUES(?,?,?,?,?)',(tournament,h,actor,action,datetime.now(timezone.utc).isoformat()))
     def submit(self,result,file_hash):
-        if not result.ready: raise ValueError('blocking issues')
+        if not result.publication_ready: raise ValueError('publication blockers or no registered participants')
         if result.rules.tables_confirmed_by not in self.preliminary_reviewers: raise ValueError('unauthorized table confirmation')
         if len(file_hash)!=64 or any(c not in '0123456789abcdef' for c in file_hash): raise ValueError('invalid file hash')
         t=result.rules.tournament_id;h=result.fingerprint()
@@ -67,7 +67,7 @@ class ReviewStore:
 
     def submit_owner(self,result,file_hash):
         """New owner-only policy; never fabricate employee audit entries."""
-        if not result.ready or result.rules.tables_confirmed_by not in self.preliminary_reviewers:
+        if not result.publication_ready or result.rules.tables_confirmed_by not in self.preliminary_reviewers:
             raise ValueError("unverified calculation")
         if len(file_hash)!=64 or any(c not in "0123456789abcdef" for c in file_hash):
             raise ValueError("invalid file hash")

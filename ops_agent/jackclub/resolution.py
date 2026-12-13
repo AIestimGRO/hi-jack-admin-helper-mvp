@@ -90,5 +90,8 @@ def resolution(archive,p,selections,actor):
             "bank":result.bank,"bank_base":old.rules.bank_base,"prize_places":old.rules.prize_places,
             "legacy_rule_grid":old.rules.prize_places is None,"affected_players":players,
             "remaining_issues":[{"code":i.code,"blocking":i.blocking} for i in result.issues if i.blocking],
-            "ready":result.ready,"publication_performed":False}
+            "ready":result.ready,"publication_ready":result.publication_ready,
+            "publication_blockers":[{"code":i.code,"subject":i.subject} for i in result.publication_blockers],
+            "importable_players":len(result.importable_players),"omitted_players":len(result.omitted_players),
+            "publication_performed":False}
     return public,patches

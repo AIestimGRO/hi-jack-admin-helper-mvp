@@ -78,7 +78,7 @@ def test_resend_exact_artifact_does_not_change_revision():
     desk.doc=Mock()
     desk.audit=Mock()
     desk.reviews=Mock()
-    desk.archive.return_value.load.return_value=(SimpleNamespace(ready=True),{})
+    desk.archive.return_value.load.return_value=(SimpleNamespace(ready=True,publication_ready=True,importable_players=(),omitted_players=(),players=()),{})
     desk.resend_excel(125,456,500)
     args,kwargs=desk.doc.call_args
     assert args[0]==1 and args[2]==456 and args[4][0][1]=="jc:owner:1" and args[5]==1

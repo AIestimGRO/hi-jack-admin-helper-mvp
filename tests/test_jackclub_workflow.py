@@ -6,7 +6,8 @@ from zipfile import ZipFile
 from ops_agent.jackclub.workflow import ReviewStore
 from ops_agent.jackclub.excel import export_review,read_sheet
 from ops_agent.jackclub.client import MiniAppClient
-from test_jackclub import calc,ev,rules
+from test_jackclub import calc,ev,rules,C,C2
+from ops_agent.jackclub.engine import Issue
 
 class ReviewTests(unittest.TestCase):
     def test_workbook_and_review(self):
@@ -26,6 +27,48 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(db.payload(r,h)['rows'][0]['Phone'],'79990000001')
             with self.assertRaises(ValueError):
                 db.payload(r,'0'*64)
+    def test_partial_workbook_lists_only_registered_players_and_explains_omissions(self):
+        r=calc([
+            ev('Энтри',1,c='',order='unlinked'),
+            ev('Финишгейм',90,c='',order='unlinked'),
+            ev('Энтри',2,c=C,order='unknown'),
+            ev('Финишгейм',80,c=C,order='unknown'),
+            ev('Энтри',3,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ],known=(C2,),source_issues=(Issue('unlinked_participant','unlinked','Owner confirmed',False),))
+        self.assertTrue(r.publication_ready)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'partial.xlsx'
+            export_review(r,p)
+            imported=list(read_sheet(p,'Импорт'))
+            self.assertEqual(len(imported),2)
+            self.assertEqual(imported[1][1]['C'],'7'+C2)
+            self.assertEqual(imported[1][1]['D'],'3')
+            check=str(list(read_sheet(p,'Проверка')))
+            self.assertIn('ЧАСТИЧНЫЙ ИМПОРТ ДОСТУПЕН',check)
+            self.assertIn('Частичная загрузка',check)
+            self.assertIn('останутся в расчёте',check)
+
+
+    def test_owner_approval_can_publish_only_registered_rows(self):
+        r=calc([
+            ev('Энтри',1,c=C,order='unknown'),
+            ev('Финишгейм',90,c=C,order='unknown'),
+            ev('Энтри',2,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ],known=(C2,))
+        self.assertFalse(r.ready)
+        self.assertTrue(r.publication_ready)
+        with tempfile.TemporaryDirectory() as d:
+            db=ReviewStore(Path(d)/'review.sqlite',123,456)
+            h='a'*64
+            self.assertEqual(db.submit_owner(r,h),'awaiting_owner_direct')
+            self.assertEqual(db.decide_owner('1',r.fingerprint(),h,456,True),'approved_owner')
+            payload=db.owner_payload(r,h)
+            self.assertEqual([x['Phone'] for x in payload['rows']],['7'+C2])
+            self.assertEqual([x['Место'] for x in payload['rows']],[2])
+            self.assertEqual(payload['tournament_id'],'1')
+
     def test_blocked_export(self):
         r=calc([ev('Энтри')])
         with tempfile.TemporaryDirectory() as d:

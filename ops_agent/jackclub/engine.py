@@ -110,11 +110,37 @@ class Result:
             value["rules"].pop("prize_places")
         return digest(value)
     @property
-    def ready(self): return any(card(p.card) for p in self.players) and not any(i.blocking for i in self.issues)
+    def ready(self):
+        """True only when every blocking source/identity issue has been resolved."""
+        return any(card(p.card) for p in self.players) and not any(i.blocking for i in self.issues)
+
+    @property
+    def importable_players(self):
+        """Registered participants only; unknown profiles remain in the calculation, never in the write."""
+        absent={i.subject for i in self.issues if i.blocking and i.code=="unknown_player"}
+        return tuple(p for p in self.players if card(p.card) and p.card not in absent)
+
+    @property
+    def publication_blockers(self):
+        # Identity gaps are safe to omit from the API payload because their
+        # events still participate in the bank and places. All other blocking
+        # issues remain a hard stop, even after the owner asks to publish.
+        tolerated={"unknown_player"}
+        return tuple(i for i in self.issues if i.blocking and i.code not in tolerated)
+
+    @property
+    def publication_ready(self):
+        """Allow an explicitly owner-approved partial upload for identity-only gaps."""
+        return bool(self.importable_players) and not self.publication_blockers
+
+    @property
+    def omitted_players(self):
+        imported={p.card for p in self.importable_players}
+        return tuple(p for p in self.players if p.card not in imported)
 
 
 def calculate(events, rules, start, end, registered_cards=None, *, source_issues=()):
-    """Produce a provisional calculation; unresolved identities/events block approval.
+    """Produce a provisional calculation; unknown Mini App profiles may be omitted from an owner-approved partial upload.
     registered_cards: authoritative normalized Mini App card list; None blocks publish.
     All event rows must already be scoped to the correct club and tournament.
     """
@@ -225,11 +251,17 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
 
 
 def import_rows(result):
-    if not result.ready: raise ValueError('unresolved blocking issues')
-    # Points and kills are calculated against ALL participants, including unlinked ones.
-    # The existing Mini App import contract contains only phone, points and kills.
-    return tuple({'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card}
-                 for p in result.players if card(p.card))
+    if not result.publication_ready: raise ValueError('publication blockers or no registered participants')
+    # Points and kills are calculated against ALL participants, including those
+    # without a Mini App profile. Only registered participants are written.
+    partial=bool(result.omitted_players)
+    rows=[]
+    for p in result.importable_players:
+        row={'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card}
+        if partial:
+            row['Место']=p.place
+        rows.append(row)
+    return tuple(rows)
 
 @dataclass(frozen=True)
 class Approval:

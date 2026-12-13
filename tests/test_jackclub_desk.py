@@ -106,7 +106,7 @@ class DeskTests(unittest.TestCase):
         desk.doc=Mock()
         p={"file_hash":"hash","artifact":"test-artifact","preview_mode":"live","preview":{"ok":True},
            "open_rows":0,"title":"Synthetic","tid":125,"revision":3}
-        result=SimpleNamespace(issues=[],players=[],bank=5000,ready=True)
+        result=SimpleNamespace(issues=[],players=[],bank=5000,ready=True,publication_ready=True,importable_players=(),omitted_players=())
         desk.finish_rating(1,p,456,result)
         desk.reviews.return_value.submit_owner.assert_called_once_with(result,"hash")
         desk.save.assert_called_once_with(1,"owner",p,456)
@@ -119,6 +119,64 @@ class DeskTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             desk.finish_rating(1,p,456,result)
 
+
+    def test_finish_rating_offers_partial_upload_when_only_identity_is_missing(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        from ops_agent.jackclub.desk import ClubDesk
+        from test_jackclub import calc,ev,C,C2
+        from ops_agent.jackclub.engine import Issue
+
+        result=calc([
+            ev('Энтри',1,c='',order='unlinked'),
+            ev('Финишгейм',90,c='',order='unlinked'),
+            ev('Энтри',2,c=C,order='unknown'),
+            ev('Финишгейм',80,c=C,order='unknown'),
+            ev('Энтри',3,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ],known=(C2,),source_issues=(Issue('unlinked_participant','unlinked','Owner confirmed',False),))
+        self.assertTrue(result.publication_ready)
+        desk=ClubDesk.__new__(ClubDesk)
+        desk.s=SimpleNamespace(owner_user_id=456)
+        desk.artem=123
+        desk.approvers={456}
+        desk.archive=Mock()
+        desk.archive.return_value.file_hash.return_value="hash"
+        desk.reviews=Mock()
+        desk.save=Mock()
+        desk.doc=Mock()
+        desk.queue=Mock()
+        p={"file_hash":"hash","artifact":"test-artifact","preview_mode":"live","preview":{"ok":True},
+           "open_rows":0,"title":"Synthetic","tid":125,"revision":3}
+        desk.finish_rating(1,p,456,result)
+        owner_call=desk.doc.call_args_list[0]
+        self.assertEqual(owner_call.args[2],456)
+        self.assertEqual(owner_call.args[4][0][0],"Утвердить частичную загрузку")
+        self.assertIn("1 игроков получат рейтинг",owner_call.args[3])
+        self.assertIn("останутся в общем расчёте, банке и местах",owner_call.args[3])
+        desk.reviews.return_value.submit_owner.assert_called_once_with(result,"hash")
+        desk.save.assert_called_once_with(1,"owner",p,456)
+
+    def test_partial_preview_validation_preserves_original_place_and_omits_unknown_player(self):
+        from test_jackclub import calc,ev,C,C2
+        from ops_agent.jackclub.engine import Issue
+        from ops_agent.jackclub.finish_order import verify_preview_result,FinishOrderError
+
+        result=calc([
+            ev('Энтри',1,c='',order='unlinked'),
+            ev('Финишгейм',90,c='',order='unlinked'),
+            ev('Энтри',2,c=C,order='unknown'),
+            ev('Финишгейм',80,c=C,order='unknown'),
+            ev('Энтри',3,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ],known=(C2,),source_issues=(Issue('unlinked_participant','unlinked','Owner confirmed',False),))
+        player=result.importable_players[0]
+        users=[{"id":42,"phone":"7"+C2,"is_active":True}]
+        preview={"rows":[{"user_id":42,"points":player.rating,"knockouts":player.kills,"place":player.place}]}
+        verify_preview_result(preview,result,users)
+        wrong={"rows":[{"user_id":42,"points":player.rating,"knockouts":player.kills,"place":1}]}
+        with self.assertRaises(FinishOrderError):
+            verify_preview_result(wrong,result,users)
 
     def test_auto_rating_uses_previous_moscow_calendar_day_only(self):
         import sqlite3
@@ -170,14 +228,15 @@ class DeskTests(unittest.TestCase):
         result=SimpleNamespace(
             issues=[SimpleNamespace(blocking=True,code="missing_card"),
                     SimpleNamespace(blocking=True,code="unknown_player")],
-            players=[],bank=5000,ready=False,
+            players=[],bank=5000,ready=False,publication_ready=False,
+            publication_blockers=(SimpleNamespace(code="finish_count"),),importable_players=(),
         )
 
         desk.finish_rating(9,p,456,result)
         texts={call.args[2]:call.args[3] for call in desk.doc.call_args_list}
-        self.assertIn("номер одного нет в базе",texts[456])
-        self.assertIn("«оба»",texts[456])
-        self.assertIn("профиль создавать не нужно",texts[456])
-        self.assertNotIn("номер одного нет в базе",texts[789])
-        self.assertNotIn("номер одного нет в базе",texts[123])
-        self.assertIn("Импорт заблокирован",texts[456])
+        self.assertIn("частичной загрузке",texts[456])
+        self.assertIn("Сначала нужно устранить остальные блокирующие ошибки",texts[456])
+        self.assertIn("Создавать профиль не требуется",texts[456])
+        self.assertNotIn("частичной загрузке",texts[789])
+        self.assertNotIn("частичной загрузке",texts[123])
+        self.assertIn("Импорт пока не готов",texts[456])

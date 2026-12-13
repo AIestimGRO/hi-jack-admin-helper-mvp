@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime,date,timedelta
 from decimal import Decimal as D
-from ops_agent.jackclub.engine import MSK, Event, Rules, calculate, import_rows, Approval, authorized_payload, digest
+from ops_agent.jackclub.engine import MSK, Event, Rules, Issue, calculate, import_rows, Approval, authorized_payload, digest
 from ops_agent.jackclub.schedule import COPY_FIELDS, ScheduleItem, prepare, publication_payload
 
 T=datetime(2026,11,28,19,tzinfo=MSK)
@@ -11,8 +11,8 @@ def ev(dish,minutes=1,qty=1,c=C,order='a',comment='',sid=''):
     return Event(order,dish,T+timedelta(minutes=minutes),D(qty),c,'Player',comment,sid)
 def rules(**kw):
     return Rules(**dict(dict(tournament_id='1',title='Classic',description='approved description',version='v1',evidence='message:1',tables=2,tables_confirmed_by=123,knockout_mode='bounty'),**kw))
-def calc(rows,r=None,known=(C,C2)):
-    return calculate(rows,r or rules(),T,T+timedelta(hours=10),known)
+def calc(rows,r=None,known=(C,C2),**kwargs):
+    return calculate(rows,r or rules(),T,T+timedelta(hours=10),known,**kwargs)
 class TestEngine(unittest.TestCase):
     def test_bank_and_midnight(self):
         x=calc([ev('Энтри'),ev('ФриАдон'),ev('Финишгейм',450),ev('Энтри',c=C2,order='b'),ev('Финишгейм',430,c=C2,order='b')])
@@ -54,6 +54,75 @@ class TestEngine(unittest.TestCase):
         self.assertRaises(ValueError,import_rows,x)
     def test_missing_finish(self): self.assertFalse(calc([ev('Энтри')]).ready)
     def test_unknown_player(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60)],known=()).ready)
+    def test_partial_publication_keeps_owner_confirmed_unlinked_player_in_bank_and_places(self):
+        rows=[
+            ev('Энтри',1,c='',order='unlinked'),
+            ev('Финишгейм',90,c='',order='unlinked'),
+            ev('Энтри',2,c=C,order='unknown'),
+            ev('Финишгейм',80,c=C,order='unknown'),
+            ev('Энтри',3,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ]
+        confirmed=Issue('unlinked_participant','unlinked','Owner confirmed this is a separate participant',False)
+        x=calc(rows,known=(C2,),source_issues=(confirmed,))
+        self.assertFalse(x.ready)
+        self.assertTrue(x.publication_ready)
+        self.assertEqual(x.bank,5300)
+        self.assertEqual((x.players[0].card,x.players[0].place),('unlinked:unlinked',1))
+        self.assertEqual((x.players[1].card,x.players[1].place),(C,2))
+        self.assertEqual((x.players[2].card,x.players[2].place),(C2,3))
+        payload=import_rows(x)
+        self.assertEqual(len(payload),1)
+        self.assertEqual(payload[0]['Phone'],'7'+C2)
+        self.assertEqual(payload[0]['ИГР Рейт'],x.players[2].rating)
+        self.assertEqual(payload[0]['Место'],3)
+
+    def test_unresolved_missing_card_remains_a_hard_blocker(self):
+        x=calc([
+            ev('Энтри',1,c='',order='unlinked'),
+            ev('Энтри',2,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ],known=(C2,))
+        self.assertFalse(x.publication_ready)
+        self.assertIn('missing_card',{i.code for i in x.issues})
+        with self.assertRaises(ValueError):
+            import_rows(x)
+
+    def test_partial_publication_skips_unregistered_card_but_imports_registered_players(self):
+        rows=[
+            ev('Энтри',1,c=C,order='unknown'),
+            ev('Финишгейм',90,c=C,order='unknown'),
+            ev('Энтри',2,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ]
+        x=calc(rows,known=(C2,))
+        self.assertFalse(x.ready)
+        self.assertTrue(x.publication_ready)
+        self.assertEqual(x.bank,5200)
+        self.assertEqual(x.players[0].place,1)
+        self.assertEqual(x.players[1].place,2)
+        payload=import_rows(x)
+        self.assertEqual([row['Phone'] for row in payload],['7'+C2])
+        self.assertEqual(payload[0]['Место'],2)
+
+    def test_partial_publication_does_not_bypass_non_identity_blockers(self):
+        x=calc([
+            ev('Энтри',1,c=C,order='known'),
+            ev('Финишгейм',60,c=C,order='known'),
+            ev('ФриАдон',700,c=C,order='known'),
+        ],known=(C,))
+        self.assertFalse(x.ready)
+        self.assertFalse(x.publication_ready)
+        with self.assertRaises(ValueError):
+            import_rows(x)
+
+    def test_partial_publication_requires_at_least_one_registered_participant(self):
+        x=calc([ev('Энтри',c=C,order='unknown'),ev('Финишгейм',60,c=C,order='unknown')],known=())
+        self.assertFalse(x.ready)
+        self.assertFalse(x.publication_ready)
+        with self.assertRaises(ValueError):
+            import_rows(x)
+
     def test_unverified_roster(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60)],known=None).ready)
     def test_no_ko(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60)],rules(knockout_mode='ko')).ready)
     def test_wrong_approval(self):
