@@ -32,7 +32,7 @@ class ReviewTests(unittest.TestCase):
             ev('Финишгейм',90,c='',order='unlinked'),
             ev('Энтри',2,c=C2,order='known'),
             ev('Финишгейм',60,c=C2,order='known'),
-        ],known=(C2,))
+        ],known=(C2,),include_missing_card=True)
         self.assertTrue(r.publication_ready)
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'partial.xlsx'
