@@ -567,12 +567,19 @@ class ClubDesk:
             from ..owner_report_context import caption_summary
             summary=caption_summary(result)
             if summary: text+="\n"+summary+"\n"
+            hard_blockers=result.publication_blockers
             if live and result.publication_ready and not p["preview"]: text+=" Mini App не подтвердил предварительный импорт. "+p.get("preview_error","")
-            self.doc(i,p,self.artem,text+" Исправь данные в iiko или уточни у руководителя. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
+            if hard_blockers:
+                blocked_reason="Есть другие блокирующие вопросы к исходным данным. Импорт пока не готов."
+            elif not result.importable_players:
+                blocked_reason="В Mini App нет ни одного активного профиля для загрузки. Участники без профиля остаются в расчёте, банке и местах, но отправлять пока нечего."
+            else:
+                blocked_reason="Предварительный импорт не подтверждён. Нужна повторная проверка."
+            self.doc(i,p,self.artem,text+" "+blocked_reason+" Проверь исходные данные.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             unlinked_count=sum(1 for issue in result.issues if issue.blocking and issue.code in ("missing_card","unknown_player"))
             for reviewer in sorted(self.approvers-{self.artem}):
-                owner_text=text+" Есть другие блокирующие вопросы к исходным данным. Импорт пока не готов."
-                if reviewer==self.s.owner_user_id and unlinked_count:
+                owner_text=text+" "+blocked_reason
+                if reviewer==self.s.owner_user_id and unlinked_count and hard_blockers:
                     owner_text+="\nУчастники без активного профиля/номера могут быть пропущены при частичной загрузке: они останутся в расчёте, банке и местах, а остальные получат рейтинг. Сначала нужно устранить остальные блокирующие ошибки. Создавать профиль не требуется."
                 self.doc(i,p,reviewer,owner_text,[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             self.queue(f"rating-blocked:{i}:{p['revision']}",self.staff,f"Артём, расчёт #{p['tid']} требует проверки. Excel поставлен в очередь личной доставки.")
