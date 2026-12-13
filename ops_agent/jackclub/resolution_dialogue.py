@@ -8,7 +8,7 @@ import re
 from collections import Counter
 from . import session_dialogue as legacy
 from .resolution import resolution
-from ..owner_report_context import receipt,clean,LABELS
+from ..owner_report_context import receipt,clean,LABELS,archived
 from .engine import card
 
 ANCHOR=re.compile(r"jc:resolution:([1-9]\d*):([1-9]\d*)")
@@ -23,8 +23,8 @@ UNLINKED=re.compile(
     r"игрок\w*\s+(?:отсутств\w*|нет\s+в)\s+(?:mini app|миниапп|базе))",re.I)
 ISSUE_LIST=re.compile(r"\b(?:вопрос(?:ы|а)?|ошибк\w*)\s*(?:№|#)?\s*(\d+(?:\s*(?:и|,|;|&)\s*(?:№|#)?\s*\d+)*)",re.I)
 ONLY_NUMBERS=re.compile(r"\s*(?:(?:вопрос(?:ы)?|ошибк\w*)\s*)?(?:№|#)?\s*(\d+(?:\s*(?:и|,|;|&)\s*(?:№|#)?\s*\d+)*)\s*[.! ]*",re.I)
-ALL_UNLINKED=re.compile(r"^(?:оба|обоих|обе|все|всех|оба\s+варианта)(?:\s+без\s+профиля)?[.! ]*$",re.I)
-ORDINAL=re.compile(r"^(перв(?:ый|ого|ую)|втор(?:ой|ого|ую))$",re.I)
+ALL_UNLINKED=re.compile(r"^(?:(?:учти|оставь|считай|зачти|это)\s+)?(?:оба|обоих|обе|все|всех)(?:\s+варианта)?(?:\s+без\s+профиля)?[.! ]*$",re.I)
+ORDINAL=re.compile(r"^(?:(?:учти|оставь|это)\s+)?(перв(?:ый|ого|ую)|втор(?:ой|ого|ую))$",re.I)
 COUNT=re.compile(r"\bсколько\b",re.I)
 APPLY=re.compile(r"(?:да[, ]+)?(?:пересчитай\s+рейтинг|применяй\s+разъяснения|применить\s+разъяснения)[.! ]*",re.I)
 HYPOTHETICAL=re.compile(r"\b(?:если|возможно|наверное|кажется|предположим|допустим)\b",re.I)
@@ -195,6 +195,10 @@ def handle(desk,update,message,chat,sender,text):
     row=desk.db.execute("SELECT * FROM jc_resolution_dialogue WHERE id=? AND actor=?",(int(match[1]),sender)).fetchone() if match else None
     if row and not begin:
         # Even an explicitly quoted old reply cannot accept a newer draft.
+        if row["name"]!=UNLINKED_DRAFT and numbers_request and not any((repeat,duplicate,ignore,apply,count,cancel)):
+            return False
+        if row["name"]!=UNLINKED_DRAFT and unlinked_request and not ignore:
+            return False
         if not (repeat or duplicate or ignore or unlinked_request or apply or count or cancel or numbers_request):
             return False
         if not desk.store.record_update(update):return True
