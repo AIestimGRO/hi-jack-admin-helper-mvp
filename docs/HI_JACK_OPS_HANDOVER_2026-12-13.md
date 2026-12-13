@@ -317,3 +317,16 @@ Production deploy не выполнялся.
 - Bind only to the latest delivered final receipt within 30 minutes and only when there are no other non-terminal owner missions. Previous report/clarifications are context, not write authority; new mission starts at FAST plan with normal evidence/tool checks and fresh write approval.
 - Add regression tests for no-reply continuation and refusal to inherit context when another mission is active.
 - Staging Telegram smoke test, effective Agent Core configuration and live API budget verification remain after this block. Production remains out of scope.
+
+
+## 13.12.2026 — natural-language continuation merged
+- Integration branch: feature/jack62-deterministic-schedule; HEAD e7bea4b8b70e28929dcf88dde874d8c4685a415d.
+- PR #98 merged (squash SHA e7bea4b8b70e28929dcf88dde874d8c4685a415d). CI #49131040281 SUCCESS: Ruff, Compile, full Pytest, pip-audit and Playwright E2E. Combined regression #49131040395 SUCCESS.
+- Owner can continue the latest delivered mission result in ordinary language without reply_to_message or regex phrase markers. Binding is limited to 30 minutes, exact latest delivered final receipt, and zero other non-terminal owner missions. Previous report/clarifications are reference context only; no approval/write permission is inherited. New mission starts at FAST plan; every write still requires a fresh exact approval.
+- Regression tests cover no-reply natural language, FAST plan/no extra route call, no inherited active step, and refusal to bind when another mission is active. No Production or Telegram changes.
+
+## Next block — read-only staging preflight and effective Agent Core configuration
+- The existing jack6-preflight script reads only the main bot process environment; JACK 6 Agent Core actually runs in the separate hjops-agent-worker.service with its own EnvironmentFile. Extend preflight to report the worker's effective flags, model tiers, effort/output limits, explicit API rates and mission/daily/monthly caps without exposing credentials.
+- Read the separate HJOPS_FOUNDATION_DB API ledger read-only: daily/monthly settled cost, unsettled reservations, counts and model/endpoint aggregates. Never expose mission keys or prompt content and never create/migrate the database from preflight.
+- Add unit tests for worker-vs-bot environment selection, configuration validation, budget aggregation and no-write/no-secret behavior.
+- Live VPS preflight and Telegram smoke test still require root access to the isolated staging VPS. No Production deploy or service restart is authorized by this code-only task.
