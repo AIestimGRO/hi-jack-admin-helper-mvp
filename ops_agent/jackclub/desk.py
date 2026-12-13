@@ -487,7 +487,7 @@ class ClubDesk:
         open_rows=[x for x in report["items"] if x.get("source_id") in current_ids and not x.get("close_time")]
         for x in open_rows:
             source_issues.append(Issue("open_order",x["order"],"Нет времени закрытия игрового счета"))
-        result=calculate(events,rules,start,end,cards,source_issues=source_issues,include_missing_card=True)
+        result=calculate(events,rules,start,end,cards,source_issues=source_issues)
         if finish_request:
             from .finish_order import assert_same_outcome,summarize
             assert_same_outcome(old,result,list(reversed([x.card for x in planned.players])))
@@ -620,7 +620,7 @@ class ClubDesk:
         integrity_issues=source_integrity_issues(events,result.start,result.end,ops_db=self.db)
         events,source_issues=apply_corrections(events,p.get("corrections",[]),result.start,result.end)
         source_issues.extend(integrity_issues)
-        current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues,include_missing_card=True)
+        current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues)
         if not current.publication_ready or raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
             if p.get("write_wire"): raise ValueError("Source changed after possible write; verify receipt")
             self.reviews().invalidate(p["tid"],actor)
