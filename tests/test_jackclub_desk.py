@@ -106,7 +106,7 @@ class DeskTests(unittest.TestCase):
         desk.doc=Mock()
         p={"file_hash":"hash","artifact":"test-artifact","preview_mode":"live","preview":{"ok":True},
            "open_rows":0,"title":"Synthetic","tid":125,"revision":3}
-        result=SimpleNamespace(issues=[],players=[],bank=5000,ready=True)
+        result=SimpleNamespace(issues=[],players=[],bank=5000,ready=True,publication_ready=True,importable_players=(),omitted_players=())
         desk.finish_rating(1,p,456,result)
         desk.reviews.return_value.submit_owner.assert_called_once_with(result,"hash")
         desk.save.assert_called_once_with(1,"owner",p,456)
@@ -119,6 +119,40 @@ class DeskTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             desk.finish_rating(1,p,456,result)
 
+
+    def test_finish_rating_offers_partial_upload_when_only_identity_is_missing(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        from ops_agent.jackclub.desk import ClubDesk
+        from test_jackclub import calc,ev,C2
+
+        result=calc([
+            ev('Энтри',1,c='',order='unlinked'),
+            ev('Финишгейм',90,c='',order='unlinked'),
+            ev('Энтри',2,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ],known=(C2,))
+        self.assertTrue(result.publication_ready)
+        desk=ClubDesk.__new__(ClubDesk)
+        desk.s=SimpleNamespace(owner_user_id=456)
+        desk.artem=123
+        desk.approvers={456}
+        desk.archive=Mock()
+        desk.archive.return_value.file_hash.return_value="hash"
+        desk.reviews=Mock()
+        desk.save=Mock()
+        desk.doc=Mock()
+        desk.queue=Mock()
+        p={"file_hash":"hash","artifact":"test-artifact","preview_mode":"live","preview":{"ok":True},
+           "open_rows":0,"title":"Synthetic","tid":125,"revision":3}
+        desk.finish_rating(1,p,456,result)
+        owner_call=desk.doc.call_args_list[0]
+        self.assertEqual(owner_call.args[2],456)
+        self.assertEqual(owner_call.args[4][0][0],"Утвердить частичную загрузку")
+        self.assertIn("1 игроков получат рейтинг",owner_call.args[3])
+        self.assertIn("останутся в общем расчёте, банке и местах",owner_call.args[3])
+        desk.reviews.return_value.submit_owner.assert_called_once_with(result,"hash")
+        desk.save.assert_called_once_with(1,"owner",p,456)
 
     def test_auto_rating_uses_previous_moscow_calendar_day_only(self):
         import sqlite3
@@ -170,7 +204,7 @@ class DeskTests(unittest.TestCase):
         result=SimpleNamespace(
             issues=[SimpleNamespace(blocking=True,code="missing_card"),
                     SimpleNamespace(blocking=True,code="unknown_player")],
-            players=[],bank=5000,ready=False,
+            players=[],bank=5000,ready=False,publication_ready=False,
         )
 
         desk.finish_rating(9,p,456,result)
