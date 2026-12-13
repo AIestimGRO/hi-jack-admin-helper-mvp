@@ -288,9 +288,9 @@ Production deploy не выполнялся.
 - Не менялись API budget ceilings, model settings, write permissions, approval gates, Production, Mini App, iiko или турнир #132. Реальный Telegram smoke test и live budget ledger ещё не проверены.
 - Предыдущая запись в блоке «JACK API cost and contextual continuation — next block» о pending CI историческая и заменена этой контрольной точкой.
 
-### Следующий доступный функциональный блок
-- Естественно-языковое управление физическими пересчётами: read-only список pending/unresolved, owner-only approve/cancel через существующий InventoryLedger, привязка действий к fingerprint и повторная проверка SKU/store/unit/срока. Подтверждение пишет только внутренний ledger наблюдений; iiko не изменяет. Требуется отдельный PR и тесты.
-- После него — staging Telegram smoke test, сверка Agent Core effective config, и проверка live API budget. Production deploy остаётся закрытым до серверного подтверждения и отдельного разрешения.
+### Следующий доступный функциональный блок (историческая запись; реализован в PR #94)
+- Естественно-языковое управление физическими пересчётами реализовано и объединено ниже по этому handover.
+- Следующая контрольная точка: staging Telegram smoke test, сверка Agent Core effective config и live API budget. Production deploy остаётся закрытым до серверного подтверждения и отдельного разрешения.
 
 
 ### JACK natural-language inventory review (development)
@@ -312,14 +312,23 @@ Production deploy не выполнялся.
 - The PR initially hit F841 and schema optional-argument issues; both were fixed before the merged head and the final full CI passed. Historical failures are not current blockers.
 - No Production deploy, live inventory approval, iiko write, API budget or model setting change.
 
-## Next implementation block — natural-language follow-ups
-- Continue a delivered mission result in ordinary language without reply_to_message or regex phrase markers.
-- Bind only to the latest delivered final receipt within 30 minutes and only when there are no other non-terminal owner missions. Previous report/clarifications are context, not write authority; new mission starts at FAST plan with normal evidence/tool checks and fresh write approval.
-- Add regression tests for no-reply continuation and refusal to inherit context when another mission is active.
-- Staging Telegram smoke test, effective Agent Core configuration and live API budget verification remain after this block. Production remains out of scope.
+## Completed implementation block — natural-language follow-ups
+- PR #98 merged at e7bea4b8b70e28929dcf88dde874d8c4685a415d; CI #49131040281 and combined regression #49131040395 SUCCESS.
+- PR #101 merged at b7c328122dba110d353e7f50b820e26f053087d0; CI #49132088327 and combined regression #49132088358 SUCCESS.
+- Ordinary-language follow-ups require neither reply_to_message nor a regex phrase marker. Context is attached only to the exact latest delivered final within 30 minutes and when no other non-terminal mission exists. create() independently strips implicit report context while another mission is active; explicit reply anchors remain intact. No prior approvals/write authority are inherited; new missions start at FAST plan with fresh approval for writes.
 
 
 ### Дополнительная защита контекста при активной миссии
 - Проверка active mission применяется в двух местах: followup() не прикрепляет последний финал к новому no-reply сообщению; create() дополнительно удаляет любой неявный report context, который мог вернуть mission_context(). Явный reply_to_message сохраняет свой точный anchor.
 - Активные миссии вычисляются одним запросом в followup() и используются как общий барьер для referential/no-reply маршрутизации.
 - Регрессионный тест создаёт завершённый отчёт, затем другую активную plan-миссию, подменяет implicit report context и проверяет, что новое сообщение становится отдельной целью без контекста предыдущего отчёта. Никакие старые approvals не переносятся.
+
+
+## 13.12.2026 — effective Agent Core preflight (rebased)
+- Current integration HEAD before this block: b7c328122dba110d353e7f50b820e26f053087d0.
+- Extended deploy/jack6-preflight.py to inspect the separate hjops-agent-worker.service process environment, rather than assuming JACK6 configuration is inherited from the Telegram bot process.
+- The read-only report validates effective model tiers, effort, max output, explicit per-model rates, and mission/daily/monthly limits. It shows worker flags and credential presence only as booleans; never prints API keys or bot tokens.
+- Added read-only HJOPS_FOUNDATION_DB aggregation for daily/monthly settled costs, unsettled reservations, call counts and model/endpoint totals. Mission keys and prompts are never queried or exposed. The existing operational DB summary remains read-only.
+- Tests cover worker-vs-bot environment selection, config validation, budget aggregation, secret redaction and no database writes. Previous PR #100 head b42c565a4debb77c7bed964527c5b0b55287369a passed CI #49131865178 and combined regression #49131865180; this rebased PR reruns them on the current integration head.
+- Live VPS preflight and Telegram smoke test have NOT been run in this chat: the preflight is intentionally root-only and read-only, and no VPS shell access is available here. No staging service restart, Telegram send, inference, iiko action or Production deploy was performed.
+- Next: run the preflight on the isolated staging VPS, inspect the sanitized output, then perform a controlled Telegram smoke test in the dedicated test chat. Production remains closed.
