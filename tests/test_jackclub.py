@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime,date,timedelta
 from decimal import Decimal as D
-from ops_agent.jackclub.engine import MSK, Event, Rules, calculate, import_rows, Approval, authorized_payload, digest
+from ops_agent.jackclub.engine import MSK, Event, Rules, Issue, calculate, import_rows, Approval, authorized_payload, digest
 from ops_agent.jackclub.schedule import COPY_FIELDS, ScheduleItem, prepare, publication_payload
 
 T=datetime(2026,11,28,19,tzinfo=MSK)
@@ -54,33 +54,38 @@ class TestEngine(unittest.TestCase):
         self.assertRaises(ValueError,import_rows,x)
     def test_missing_finish(self): self.assertFalse(calc([ev('Энтри')]).ready)
     def test_unknown_player(self): self.assertFalse(calc([ev('Энтри'),ev('Финишгейм',60)],known=()).ready)
-    def test_partial_publication_keeps_missing_card_in_bank_and_places_but_skips_import(self):
+    def test_partial_publication_keeps_owner_confirmed_unlinked_player_in_bank_and_places(self):
         rows=[
             ev('Энтри',1,c='',order='unlinked'),
             ev('Финишгейм',90,c='',order='unlinked'),
-            ev('Энтри',2,c=C2,order='known'),
+            ev('Энтри',2,c=C,order='unknown'),
+            ev('Финишгейм',80,c=C,order='unknown'),
+            ev('Энтри',3,c=C2,order='known'),
             ev('Финишгейм',60,c=C2,order='known'),
         ]
-        x=calc(rows,known=(C2,),include_missing_card=True)
+        confirmed=Issue('unlinked_participant','unlinked','Owner confirmed this is a separate participant',False)
+        x=calc(rows,known=(C2,),source_issues=(confirmed,))
         self.assertFalse(x.ready)
         self.assertTrue(x.publication_ready)
-        self.assertEqual(x.bank,5200)
+        self.assertEqual(x.bank,5300)
         self.assertEqual((x.players[0].card,x.players[0].place),('unlinked:unlinked',1))
-        self.assertEqual((x.players[1].card,x.players[1].place),(C2,2))
+        self.assertEqual((x.players[1].card,x.players[1].place),(C,2))
+        self.assertEqual((x.players[2].card,x.players[2].place),(C2,3))
         payload=import_rows(x)
         self.assertEqual(len(payload),1)
         self.assertEqual(payload[0]['Phone'],'7'+C2)
-        self.assertEqual(payload[0]['ИГР Рейт'],x.players[1].rating)
+        self.assertEqual(payload[0]['ИГР Рейт'],x.players[2].rating)
 
-    def test_incomplete_unidentified_order_remains_a_hard_blocker(self):
+    def test_unresolved_missing_card_remains_a_hard_blocker(self):
         x=calc([
             ev('Энтри',1,c='',order='unlinked'),
             ev('Энтри',2,c=C2,order='known'),
             ev('Финишгейм',60,c=C2,order='known'),
-        ],known=(C2,),include_missing_card=True)
+        ],known=(C2,))
         self.assertFalse(x.publication_ready)
-        self.assertIn('missing_card_session_incomplete',{i.code for i in x.issues})
-        self.assertEqual([p.card for p in x.players],[C2])
+        self.assertIn('missing_card',{i.code for i in x.issues})
+        with self.assertRaises(ValueError):
+            import_rows(x)
 
     def test_partial_publication_skips_unregistered_card_but_imports_registered_players(self):
         rows=[
