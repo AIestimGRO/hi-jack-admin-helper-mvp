@@ -268,12 +268,18 @@ class ClubDesk:
         self.audit(i,actor,"session_clarification_accepted")
         return i
 
-    def accept_report_resolution(self,i,revision,selections,resolution_hash,actor):
-        """Apply an exact owner-authorized local resolution, never publish."""
+    def accept_report_resolution(self,i,revision,selections,resolution_hash,actor,*,fact_id=None):
+        """Apply a verified local resolution; publication is always owner-only."""
         from .resolution import resolution
         from .rating_worker import enabled,enqueue,pending
-        if actor!=self.s.owner_user_id or not enabled():
-            raise ValueError("owner resolution worker unavailable")
+        if not enabled():
+            raise ValueError("resolution worker unavailable")
+        if fact_id is not None:
+            from .report_facts import authorized_apply
+            if not authorized_apply(self,fact_id,i,revision,resolution_hash,actor):
+                raise ValueError("report fact authorization unavailable")
+        elif actor!=self.s.owner_user_id:
+            raise ValueError("owner resolution required")
         kind,state,p=self.get(i)
         if kind!="rating" or state!="blocked" or p.get("revision")!=revision or pending(self.db,i):
             raise ValueError("stale or unavailable rating resolution")
@@ -301,7 +307,7 @@ class ClubDesk:
                             "raw_hash":p["raw_events_hash"],"tables_actor":self.archive().load(p["artifact"])[0].rules.tables_confirmed_by}
         if not enqueue(self,i,p,actor,"prepare",tables=p["tables"]):
             raise ValueError("calculation already pending")
-        self.audit(i,actor,"owner_resolution_accepted")
+        self.audit(i,actor,"report_fact_resolution_accepted" if fact_id is not None else "owner_resolution_accepted")
         return "calculating"
 
     def handle_finish_order(self,update,message,chat,sender,text):

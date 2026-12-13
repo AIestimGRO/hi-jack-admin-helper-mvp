@@ -609,7 +609,9 @@ class OperationsAgent:
         # A narrow report-bound confirmation must precede general AI intent routing.
         if event_type=="message":
             with self.store.conn:
-                from .jackclub import resolution_dialogue
+                from .jackclub import resolution_dialogue,report_facts
+                if report_facts.capture(self.jackclub,update_id,message,chat_id,sender_id,text):
+                    return
                 # The goal-driven mission planner owns new natural-language
                 # owner clarifications when enabled. The old recognizer may
                 # finish a previously issued legacy draft, never intercept a

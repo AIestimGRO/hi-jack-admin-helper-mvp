@@ -58,30 +58,46 @@ def resolution(archive,p,selections,actor):
             if len(issues)!=1 or issues[0].code!="missing_card":
                 raise ValueError("one missing-card issue required")
             ref=selection["player_ref"]
-            match=re.fullmatch(r"P([1-9]\d{0,3})",ref) if isinstance(ref,str) else None
-            if not match or int(match[1])>len(old.players):
+            match=re.fullmatch(r"([PR])([1-9]\d{0,5})",ref) if isinstance(ref,str) else None
+            if not match:
                 raise ValueError("verified report player reference required")
-            player=old.players[int(match[1])-1]
-            if not card(player.card):
+            index=int(match[2])-1
+            if match[1]=="P" and index<len(old.players):
+                player=old.players[index]
+                identity=card(player.card)
+                name=player.name
+                patch_kind="link_missing_order"
+            elif match[1]=="R":
+                roster=sorted({card(c) for c in snapshot["roster"] if card(c)})
+                if index>=len(roster):
+                    raise ValueError("verified roster player reference required")
+                identity=roster[index]
+                if identity in {p.card for p in old.players}:
+                    raise ValueError("use the existing report player reference")
+                name=""
+                patch_kind="identify_missing_order"
+            else:
+                raise ValueError("verified player reference required")
+            if not identity:
                 raise ValueError("target player has no verified identity")
             order=issues[0].subject
             rows=[e for e in events if e.order==order and old.start<=e.time<old.end and classify(e.dish)[0]]
-            patch={"kind":"link_missing_order","target":order,
-                   "fields":{"source_ids":[e.source_id for e in rows],"card":player.card,"name":player.name},
+            patch={"kind":patch_kind,"target":order,
+                   "fields":{"source_ids":[e.source_id for e in rows],"card":identity,"name":name},
                    "actor":actor,"reason":"Подтверждена принадлежность заказа существующему игроку"}
             linked,_=apply_corrections(events,[patch],old.start,old.end)
-            patches.append(patch);affected.add(player.card)
+            patches.append(patch);affected.add(identity)
             treatment=selection.get("entry_treatment")
             if treatment is not None:
                 if treatment not in ("duplicate_entry","repeat_entry"):
                     raise ValueError("explicit entry classification required")
-                session=propose_resumed_session(linked,player.card,old.start,old.end,actor,
+                session=propose_resumed_session(linked,identity,old.start,old.end,actor,
                                                "Подтверждена классификация повторного Entry")
                 later=[sid for sid in session["fields"]["primary_ids"] if sid!=session["fields"]["keep_primary"]]
                 if len(later)!=1:
                     raise ValueError("exactly one later entry required for this classification")
                 if treatment=="repeat_entry":
-                    session=propose_resumed_session(linked,player.card,old.start,old.end,actor,
+                    session=propose_resumed_session(linked,identity,old.start,old.end,actor,
                                                    "Подтверждён реальный повторный вход",reentry_ids=later)
                 patches.append(session)
         elif kind=="unlinked_participant":
@@ -109,6 +125,8 @@ def resolution(archive,p,selections,actor):
     key=digest({"tournament_id":p["tid"],"revision":p["revision"],"artifact":artifact,"file_hash":p["file_hash"],
                 "selections":selections,"actor":actor,"result":result.fingerprint()})
     refs={v.card:f"P{n}" for n,v in enumerate(old.players,1)}
+    for n,identity in enumerate(sorted({card(c) for c in snapshot["roster"] if card(c)}),1):
+        refs.setdefault(identity,f"R{n}")
     players=[]
     for x in result.players:
         if x.card not in affected:
@@ -124,7 +142,7 @@ def resolution(archive,p,selections,actor):
             "legacy_rule_grid":old.rules.prize_places is None,"affected_players":players,
             "remaining_issues":[{"code":i.code,"blocking":i.blocking} for i in result.issues if i.blocking],
             "ready":result.ready,"publication_ready":result.publication_ready,
-            "publication_blockers":[{"code":i.code,"subject":i.subject} for i in result.publication_blockers],
+            "publication_blockers":[{"code":i.code,"subject":refs.get(i.subject,"[локальная ссылка]" if card(i.subject) else i.subject)} for i in result.publication_blockers],
             "importable_players":len(result.importable_players),"omitted_players":len(result.omitted_players),
             "publication_performed":False}
     return public,patches

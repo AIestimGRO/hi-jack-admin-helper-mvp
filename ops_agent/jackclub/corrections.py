@@ -121,7 +121,7 @@ def apply_corrections(events,corrections,start,end):
             events=_resolve_session(events,target,fields,start,end)
             issues.append(Issue("manual_correction",target,f"Подтверждённое объединение игровой сессии {actor}: {reason}",False))
             continue
-        if kind=="link_missing_order":
+        if kind in ("link_missing_order","identify_missing_order"):
             # A local overlay may identify an exact previously unidentified
             # order, but must never override an existing identity or silently
             # discard a second Entry/Finishgame.
@@ -143,8 +143,11 @@ def apply_corrections(events,corrections,start,end):
                 raise ValueError("order already has identity evidence")
             if any(e.order==target for e in _session_events(events,identity,start,end)):
                 raise ValueError("order already linked")
-            if not any(classify(e.dish)[0] for e in _session_events(events,identity,start,end)):
+            existing=any(classify(e.dish)[0] for e in _session_events(events,identity,start,end))
+            if kind=="link_missing_order" and not existing:
                 raise ValueError("target player not verified in tournament")
+            if kind=="identify_missing_order" and existing:
+                raise ValueError("new participant already has a session")
             if any(e.order==target and classify(e.dish)[0] and not start<=stamp(e.time)<end for e in events):
                 raise ValueError("order spans tournament intervals")
             events=[replace(e,card=identity,name=name) if e.order==target and start<=stamp(e.time)<end else e for e in events]

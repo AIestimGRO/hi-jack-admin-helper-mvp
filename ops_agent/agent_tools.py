@@ -82,7 +82,7 @@ TOOLS=(
  Tool("rating_period","Топ рейтинга Mini App за период; явно выбери учётный месяц или фактическую дату","read",{"start":D,"end":D,"basis":E("actual_date","rating_month")},"rating_period"),
  Tool("rating_jobs","Локальные операции расчёта рейтинга, не статус публикации Mini App; без личных данных игроков","read",{},"rating_jobs"),
  Tool("rating_issues","Проверенный архив рейтинга: вопросы, полный подсчёт игровых позиций проблемного игрока в affected_player_evidence (Entry, Re-entry, Add-on, баунти, Finishgame), и условные варианты при повторном Entry. Сначала используй эти факты, не спрашивай владельца о количестве уже доступных позиций. Условные варианты не являются принятыми исправлениями. player_ref привязан к версии отчёта; при продолжении используй report_message_id; [[P1]] раскрывается локально только владельцу. Без записи","read",{"tournament_id":I(),"report_message_id":I(2**53-1,True)},"rating_issues"),
- Tool("rating_identity_lookup","Поиск точного имени или ника, явно названного владельцем, среди игроков конкретной версии отчёта. Возвращает только локальный player_ref и место; при неоднозначности не угадывает. Без записи.", "read",{"tournament_id":I(),"revision":I(),"name":T(100)},"rating_identity_lookup"),
+ Tool("rating_identity_lookup","Поиск точного имени или ника, явно названного владельцем, среди игроков конкретной версии отчёта и активных профилей сохранённого roster. Возвращает только локальный player_ref Pn (уже учтённый) или Rn (отдельный зарегистрированный), место при наличии; при неоднозначности не угадывает. Без записи.", "read",{"tournament_id":I(),"revision":I(),"name":T(100)},"rating_identity_lookup"),
  Tool("rating_resolution_preview","Локальный проверяемый пересчёт по точным разъяснениям владельца, без записи. selections: JSON массива объектов {kind,issues:[номера]} из rating_issues; kind repeat_entry (реальный повторный вход), duplicate_entry (технический дубль), unlinked_participant (явно подтверждённый отдельный игрок учитывается в банке и местах, не импортируется), link_missing_order (один missing_card issue, дополнительное поле player_ref из rating_identity_lookup либо явно выбранное место из rating_issues). Для link_missing_order поле entry_treatment необязательно: repeat_entry или duplicate_entry только если владелец явно классифицировал второй Entry. Не считать отсутствие карты отсутствием профиля, не угадывай решения владельца. Возвращает точный хеш и остаточные вопросы.","read",{"tournament_id":I(),"revision":I(),"selections":T(2200)},"rating_resolution_preview"),
  Tool("rating_resolution_apply","Применить только точный предварительный расчёт rating_resolution_preview этой миссии к локальной операции. После единственного подтверждения владельца запускает локальный пересчёт или выбор независимых правил; ничего не публикует и не создаёт пользователей.","write",{"preview_step":I(2**53-1)},"rating_resolution_apply"),
  Tool("schedule_preview","Подготовить параметры будущего турнира по проверенному аналогу. Не создаёт турнир. Опциональные изменения задаются только явно согласованными параметрами; время по умолчанию 19:10 в будни, 19:00 в выходные","read",{"day":D,"title":T(64),"clock":T(5,True),"max_participants":I(500,True),"max_waitlist":Field("nonnegative",500,optional=True),"buy_in":Field("nonnegative",10000000,optional=True),"registerable":Field("bool",optional=True),"location":T(128,True),"rating_month":Field("date",optional=True)},"schedule_preview"),
@@ -334,15 +334,15 @@ class DomainTools:
                     raise ValueError("report receipt is for another revision")
         return j,p
     def rating_identity_lookup(self,a,s):
-        from .jackclub.finish_order import resolve_player
-        from .owner_report_context import archived
+        from .jackclub.report_facts import resolve_identity
         try:
             _,p=self._current_rating_report(a,s)
-            old,_=archived(self.domain().jackclub.archive(),p["artifact"],p["file_hash"],p["tid"])
-            identity=resolve_player(old,list(self.read_client().pages("/users/")),a["name"])
+            archive=self.domain().jackclub.archive()
+            if archive.file_hash(p["artifact"])!=p["file_hash"]:
+                raise ValueError("changed report")
+            old,snapshot=archive.load(p["artifact"])
             return result({"tournament_id":p["tid"],"revision":p["revision"],
-                           "player_ref":next(f"P{n}" for n,x in enumerate(old.players,1) if x.card==identity),
-                           "place":next(x.place for x in old.players if x.card==identity)})
+                           **resolve_identity(old,snapshot,list(self.read_client().pages("/users/")),a["name"])})
         except (ValueError,TypeError,KeyError,OSError) as exc:
             raise ToolBlocked("Игрок не определён однозначно в актуальной версии. Уточни точный ник или место: "+type(exc).__name__) from None
     def rating_resolution_preview(self,a,s):
