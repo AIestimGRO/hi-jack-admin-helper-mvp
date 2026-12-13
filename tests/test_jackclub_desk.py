@@ -147,3 +147,37 @@ class DeskTests(unittest.TestCase):
             desk.next_tick=0
             desk.tick()
             desk.begin_rating.assert_called_once_with(128,datetime(2026,12,6,16,tzinfo=MSK),datetime(2026,12,7,4,tzinfo=MSK),0)
+
+
+    def test_blocked_identity_report_explains_owner_unlinked_resolution(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        from ops_agent.jackclub.desk import ClubDesk
+
+        desk=ClubDesk.__new__(ClubDesk)
+        desk.s=SimpleNamespace(owner_user_id=456)
+        desk.artem=123
+        desk.approvers={456,789}
+        desk.staff=-100
+        desk.archive=Mock()
+        desk.archive.return_value.file_hash.return_value="hash"
+        desk.reviews=Mock()
+        desk.save=Mock()
+        desk.doc=Mock()
+        desk.queue=Mock()
+        p={"file_hash":"hash","artifact":"test-artifact","preview_mode":"live",
+           "open_rows":0,"title":"Synthetic","tid":132,"revision":3}
+        result=SimpleNamespace(
+            issues=[SimpleNamespace(blocking=True,code="missing_card"),
+                    SimpleNamespace(blocking=True,code="unknown_player")],
+            players=[],bank=5000,ready=False,
+        )
+
+        desk.finish_rating(9,p,456,result)
+        texts={call.args[2]:call.args[3] for call in desk.doc.call_args_list}
+        self.assertIn("номер одного нет в базе",texts[456])
+        self.assertIn("«оба»",texts[456])
+        self.assertIn("профиль создавать не нужно",texts[456])
+        self.assertNotIn("номер одного нет в базе",texts[789])
+        self.assertNotIn("номер одного нет в базе",texts[123])
+        self.assertIn("Импорт заблокирован",texts[456])

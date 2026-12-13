@@ -246,7 +246,8 @@ class MissionDesk:
                     if mode!="ask":local={**local,"mode":mode,"allow_prepare":False,"preference_used":True}
                 self.db.execute("INSERT INTO agent_workflows VALUES(?,?,?,?)",(update,pack(local),hash_value(local),now))
                 self.set(update,"plan",tier="local")
-                self.notify(update,"accepted",f"Принял, миссия #{update}. Запускаю готовый сценарий без обращения к модели.")
+                # A deterministic read should produce one useful final message,
+                # not an acknowledgement followed by the actual result.
             else:self.notify(update,"accepted",f"Принял цель, миссия #{update}. Определю необходимые инструменты и уровень рассуждения.")
             return True
     def intent_preference(self,mode=None):
@@ -674,7 +675,6 @@ class MissionDesk:
                     if mode!="ask":local={**local,"mode":mode,"preference_used":True}
                 self.db.execute("INSERT INTO agent_workflows VALUES(?,?,?,?)",(m["id"],pack(local),hash_value(local),time.time()))
                 self.set(m["id"],"plan",tier="local")
-                self.notify(m["id"],"intent-route","Намерение распознано. Дальше готовый сценарий без вызовов модели.")
             return
         if (tier in ("fast","standard") or (models.auto_reasoning() and tier in ("reasoning","deep"))) and tier in profiles:
             with self.db: self.set(m["id"],"plan",tier=tier,recommended=tier)

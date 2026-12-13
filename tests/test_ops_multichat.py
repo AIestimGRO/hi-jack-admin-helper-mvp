@@ -80,7 +80,8 @@ class MultichatTest(unittest.TestCase):
 
     def make(self, *, enabled=True, sending=True, analyzer=None, strategy_analyzer=None,
              channel_ids=frozenset({-1005}), channel_profile_path=None,
-             leadership_profile_path=None):
+             leadership_profile_path=None, dialogue_enabled=False,
+             dialogue_chat_ids=frozenset(), dialogue_analyzer=None):
         settings = Settings(
             owner_user_id=101,
             operations_chat_ids=frozenset({-1001}),
@@ -93,10 +94,12 @@ class MultichatTest(unittest.TestCase):
             database_path=self.path, sending_enabled=sending, management_enabled=True,
             writing_enabled=True, channel_profile_path=channel_profile_path,
             leadership_profile_path=leadership_profile_path,
+            dialogue_enabled=dialogue_enabled, dialogue_chat_ids=dialogue_chat_ids,
         )
         store = Store(self.path)
         agent = OperationsAgent(settings, store, analyzer=analyzer or Analyzer(),
-                                strategy_analyzer=strategy_analyzer)
+                                strategy_analyzer=strategy_analyzer,
+                                dialogue_analyzer=dialogue_analyzer)
         return settings, store, agent
 
     def test_six_roles_require_opt_in_and_disjoint_ids(self):
@@ -616,3 +619,89 @@ class MultichatTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_group_ai_runs_only_for_explicit_work_or_direct_dialogue(self):
+        class CountingAnalyzer(Analyzer):
+            def __init__(self):
+                self.analysis_calls = []
+                self.dialogue_calls = []
+
+            def analyze(self, text: str, *, strategic: bool = False) -> Finding:
+                self.analysis_calls.append((text, strategic))
+                return Finding(False, "")
+
+            def dialogue_turn(self, **kwargs):
+                self.dialogue_calls.append(kwargs)
+                return {"same_topic": True, "topic": "вода", "should_reply": False, "reply": ""}
+
+        analyzer = CountingAnalyzer()
+        _, store, agent = self.make(
+            analyzer=analyzer, dialogue_analyzer=analyzer,
+            dialogue_enabled=True, dialogue_chat_ids=frozenset({-1001}),
+        )
+        agent.process(group(1, -1001, 202, "Обычная реплика в рабочем чате"))
+        self.assertEqual(analyzer.analysis_calls, [])
+        self.assertEqual(analyzer.dialogue_calls, [])
+
+        # A direct request is handled once by the dialogue model, not first
+        # classified as a staff task and then sent to the dialogue model again.
+        agent.process(group(2, -1001, 202, "Джек, проверь воду перед турниром"))
+        self.assertEqual(analyzer.analysis_calls, [])
+        self.assertEqual(len(analyzer.dialogue_calls), 1)
+
+        # A genuine staff directive still enters the task-classification path.
+        agent.process(group(3, -1001, 202, "Артём, нужно проверить воду перед турниром"))
+        self.assertEqual(len(analyzer.analysis_calls), 1)
+        self.assertEqual(len(analyzer.dialogue_calls), 1)
+
+        # A mention after the staff name is still a direct JACK request and
+        # must not be sent through task classification first.
+        agent.process(group(4, -1001, 202, "Артём, Джек, проверь воду перед турниром"))
+        self.assertEqual(len(analyzer.analysis_calls), 1)
+        self.assertEqual(len(analyzer.dialogue_calls), 2)
+
+    def test_express_continuation_requires_a_question_or_new_argument(self):
+        class CountingAnalyzer(Analyzer):
+            def __init__(self):
+                self.analysis_calls = 0
+                self.dialogue_calls = []
+
+            def analyze(self, text: str, *, strategic: bool = False) -> Finding:
+                self.analysis_calls += 1
+                return Finding(False, "")
+
+            def dialogue_turn(self, **kwargs):
+                self.dialogue_calls.append(kwargs)
+                return {"same_topic": True, "topic": "формат турнира", "should_reply": False, "reply": ""}
+
+        analyzer = CountingAnalyzer()
+        _, store, agent = self.make(
+            analyzer=analyzer, dialogue_analyzer=analyzer,
+            dialogue_enabled=True, dialogue_chat_ids=frozenset({-1002}),
+        )
+        store.conn.execute(
+            "INSERT INTO dialogue_sessions(chat_id,topic) VALUES(?,?)",
+            (-1002, "формат турнира"),
+        )
+        agent.process(group(1, -1002, 202, "Продолжаю ту же мысль"))
+        self.assertEqual(analyzer.dialogue_calls, [])
+        agent.process(group(2, -1002, 202, "А что если сделать отдельный формат?"))
+        self.assertEqual(len(analyzer.dialogue_calls), 1)
+        self.assertEqual(analyzer.analysis_calls, 0)
+
+    def test_ordinary_audience_chatter_does_not_call_the_model(self):
+        class CountingAudience(Analyzer):
+            def __init__(self):
+                self.calls = 0
+
+            def analyze_audience(self, text: str) -> dict:
+                self.calls += 1
+                return super().analyze_audience(text)
+
+        analyzer = CountingAudience()
+        _, store, agent = self.make(analyzer=analyzer)
+        agent.process(group(1, -1006, 202, "Привет всем"))
+        self.assertEqual(analyzer.calls, 0)
+        agent.process(group(2, -1006, 202, "Почему не начислили рейтинг?"))
+        self.assertEqual(analyzer.calls, 1)

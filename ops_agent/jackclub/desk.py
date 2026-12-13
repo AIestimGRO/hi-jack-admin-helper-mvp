@@ -562,8 +562,12 @@ class ClubDesk:
             if summary: text+="\n"+summary+"\n"
             if live and result.ready and not p["preview"]: text+=" Mini App не подтвердил предварительный импорт. "+p.get("preview_error","")
             self.doc(i,p,self.artem,text+" Исправь данные в iiko или уточни у руководителя. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
+            unlinked_count=sum(1 for issue in result.issues if issue.blocking and issue.code in ("missing_card","unknown_player"))
             for reviewer in sorted(self.approvers-{self.artem}):
-                self.doc(i,p,reviewer,text+" Есть вопросы к исходным данным. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
+                owner_text=text+" Есть вопросы к исходным данным. Импорт заблокирован."
+                if reviewer==self.s.owner_user_id and unlinked_count:
+                    owner_text+="\nЕсли проблема в номере или профиле игрока, ответь на этот Excel: «номер одного нет в базе». Если таких вопросов несколько, укажи номер из Excel или напиши «оба». Участник останется в банке и местах, но не попадёт в импорт Mini App; профиль создавать не нужно. Сначала покажу предварительный вариант, публикация потребует отдельного подтверждения."
+                self.doc(i,p,reviewer,owner_text,[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             self.queue(f"rating-blocked:{i}:{p['revision']}",self.staff,f"Артём, расчёт #{p['tid']} требует проверки. Excel поставлен в очередь личной доставки.")
     def publish_rating(self,i,p,actor):
         a=self.archive();result,snapshot=a.load(p["artifact"]);fh=a.file_hash(p["artifact"])

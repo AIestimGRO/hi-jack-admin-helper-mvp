@@ -29,6 +29,11 @@ _DIRECTIVE = re.compile(
     r"ответственный|отвечаешь)\b|\bна\s+тебе\b", re.IGNORECASE,
 )
 _STOP = re.compile(r"^\s*(?:джек[,! ]*)?(?:стоп|замолчи|хватит|отбой)\s*[.!]*$", re.IGNORECASE)
+_STRATEGY_CONTINUATION = re.compile(
+    r"\?|\b(?:другой\s+вопрос|другая\s+тема|новая\s+тема|сменим\s+тему|переключимся|а\s+если|что\s+если|почему|согласен|не\s+согласен|возраж\w*|"
+    r"предлагаю|давай|может|вариант|альтернатив\w*|плюс\w*|минус\w*|"
+    r"риск\w*|как\s+думаете|что\s+думаете|сравни|обоснуй)\b", re.IGNORECASE,
+)
 _MAX_REPLIES_PER_HOUR = 24
 _MAX_MODEL_CHECKS_PER_HOUR = 60
 _MAX_SUGGESTIONS_PER_DAY = 15
@@ -92,8 +97,12 @@ class DialogueDesk:
             "SELECT topic FROM dialogue_sessions WHERE chat_id=? "
             "AND updated_at >= datetime('now','-30 minutes')", (chat_id,),
         ).fetchone()
-        if not direct and session is None:
-            return
+        if not direct:
+            # Work chats are opt-in, not an invitation to comment on every
+            # follow-up. Only Express keeps a conversational thread, and even
+            # there only a question, objection or proposal warrants a model call.
+            if session is None or role != "strategy" or not _STRATEGY_CONTINUATION.search(text):
+                return
         model = getattr(analyzer, "dialogue_turn", None)
         if not callable(model):
             return  # Offline/rule analyzer has no generative capability.

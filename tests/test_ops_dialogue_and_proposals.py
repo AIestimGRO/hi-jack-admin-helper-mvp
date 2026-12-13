@@ -336,7 +336,7 @@ class DialogueAndProposalsTest(unittest.TestCase):
                                ("water", "Остатки воды проверяет Артём", 101))
         model = CapturePolicy()
         agent = OperationsAgent(settings, store, analyzer=model)
-        agent.process(group(1, -1001, 202, "Проверяем ситуацию"))
+        agent.process(group(1, -1001, 202, "Нужно проверить ситуацию"))
         self.assertIn("Остатки воды проверяет Артём", model.during_analysis)
 
     def test_proposals_never_in_strategy_or_all_staff_and_not_on_banter(self):

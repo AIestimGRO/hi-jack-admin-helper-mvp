@@ -44,11 +44,11 @@ def observation_text(text: str) -> str:
 
 def _fallback_signal(text: str) -> dict[str, str]:
     low = text.casefold()
-    if any(v in low for v in ("не начисли", "не получил", "потерял", "жалоб", "ошибк", "обман", "проблем")):
+    if any(v in low for v in ("не начисли", "не получил", "потерял", "жалоб", "ошибк", "обман", "проблем", "не работает", "не пришло", "не засчит", "не вижу", "не открывается", "сбой", "ужас", "плохо", "дорого", "не понрав", "исчез", "опоздал")):
         return {"kind": "complaint", "summary": text[:250], "priority": "high"}
     if any(v in low for v in ("предлагаю", "хотелось бы", "сделайте", "лучше бы")):
         return {"kind": "suggestion", "summary": text[:250], "priority": "normal"}
-    if "?" in text or any(v in low for v in ("почему", "подскажите", "как попасть", "во сколько")):
+    if "?" in text or any(v in low for v in ("почему", "подскажите", "как попасть", "во сколько", "когда будет", "можно ли", "где найти", "сколько стоит")):
         return {"kind": "question", "summary": text[:250], "priority": "normal"}
     return {"kind": "other", "summary": "", "priority": "normal"}
 
@@ -171,6 +171,12 @@ class MultichatDesk:
         if observation_id is None:
             return
         result = _fallback_signal(text)
+        # Ordinary chat is already safely classified locally as "other".
+        # Do not call the model merely to rediscover that it is not feedback.
+        if result.get("kind") == "other":
+            self.store.conn.execute("DELETE FROM audience_signals WHERE observation_id=?",
+                                    (observation_id,))
+            return
         classify = getattr(analyzer, "analyze_audience", None)
         if callable(classify):
             try:

@@ -779,22 +779,35 @@ class OperationsAgent:
         source_type = role or "operations"
         finding = None
         if not private_owner:
-            analyzer = self.strategy_analyzer if strategic else self.analyzer
-            try:
-                set_role = getattr(analyzer, "set_source_role", None)
-                if callable(set_role):
-                    set_role(role)
-                if self.settings.management_enabled:
-                    set_context = getattr(analyzer, "set_context", None)
-                    if callable(set_context):
-                        set_context(self.manager.knowledge_context())
-                classify=getattr(analyzer,"analyze_with_tasks",None)
-                contextual=bool(related_tasks and callable(classify))
-                finding=classify(staff_text,related_tasks,strategic=strategic) if contextual else analyzer.analyze(staff_text,strategic=strategic)
-            except Exception as exc:
-                # Never turn AI failures into permissions to act.
-                log.warning("Classification failed: %s", type(exc).__name__)
-                finding = Finding(False,"",relation="ambiguous") if contextual else RuleAnalyzer().analyze(staff_text, strategic=strategic)
+            # Do not spend a model call classifying every ordinary group message.
+            # Only explicit work language, a high-signal incident, or an
+            # anchored task reply needs classification. Direct JACK mentions
+            # use the dialogue path when that chat is enabled; otherwise retain
+            # the existing classifier path without inventing a second dialogue.
+            from .task_admission import explicit_action,incident_signal
+            direct_jack=self.dialogue._direct(staff_text,message)
+            dialogue_here=(self.settings.dialogue_enabled and chat_id in self.settings.dialogue_chat_ids)
+            work_signal=explicit_action(staff_text) or (incident_signal(staff_text) and not direct_jack)
+            should_classify = bool(contextual or (direct_jack and not dialogue_here) or (
+                role in {"operations","staff","dealer"} and work_signal
+            ))
+            if should_classify:
+                analyzer = self.strategy_analyzer if strategic else self.analyzer
+                try:
+                    set_role = getattr(analyzer, "set_source_role", None)
+                    if callable(set_role):
+                        set_role(role)
+                    if self.settings.management_enabled:
+                        set_context = getattr(analyzer, "set_context", None)
+                        if callable(set_context):
+                            set_context(self.manager.knowledge_context())
+                    classify=getattr(analyzer,"analyze_with_tasks",None)
+                    contextual=bool(related_tasks and callable(classify))
+                    finding=classify(staff_text,related_tasks,strategic=strategic) if contextual else analyzer.analyze(staff_text,strategic=strategic)
+                except Exception as exc:
+                    # Never turn AI failures into permissions to act.
+                    log.warning("Classification failed: %s", type(exc).__name__)
+                    finding = Finding(False,"",relation="ambiguous") if contextual else RuleAnalyzer().analyze(staff_text, strategic=strategic)
         with self.store.conn:
             if (private_owner or not self.settings.multichat_enabled) and not self.store.record_update(update_id):
                 return
