@@ -2167,7 +2167,6 @@ def test_agent_inventory_approve_requires_fresh_fingerprint_and_owner_write_gate
     d=SimpleNamespace(enabled=True,org="club",path="unused",audit_config=lambda:{})
     ledger=InventoryLedger(e.s,e.st,d)
     d.inventory=ledger
-    now="2026-12-13T10:00:00+00:00"
     with e.st.conn:
         e.st.conn.execute("""INSERT INTO physical_inventory_reports
             (id,organization_id,item_id,actor,source_chat,raw_text,observed_at,catalog_at,stock_at,rows_json,status,reason)
