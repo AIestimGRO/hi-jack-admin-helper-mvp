@@ -344,8 +344,10 @@ def test_shared_supply_forecast_preserves_cache_coverage_and_calendar(monkeypatc
     d=SimpleNamespace(path="readonly.sqlite",org="club",audit_config=lambda:{"supply_policy":policy})
     monkeypatch.setattr("ops_agent.iiko_analytics.open_readonly",lambda path:DB())
     def latest(db,org,job):
-        if job=="catalog":return ({"products":[]}, "catalog-stamp","slot")
-        if job=="directory":return ({"suppliers":[{"id":"s","name":"METRO"}]}, "directory-stamp","slot")
+        if job=="catalog":
+            return ({"products":[]}, "catalog-stamp","slot")
+        if job=="directory":
+            return ({"suppliers":[{"id":"s","name":"METRO"}]}, "directory-stamp","slot")
         raise AssertionError(job)
     calls=[]
     def day_rows(db,org,job,start,end):
