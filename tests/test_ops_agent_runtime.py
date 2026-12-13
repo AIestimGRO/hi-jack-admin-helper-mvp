@@ -2128,3 +2128,93 @@ def test_jack_unified_supply_plan_is_read_only_and_queryable(local_env):
     assert [x["name"] for x in aqualand["data"]["items"]]==["Lay's"]
     assert aqualand["data"]["baskets"][0]["supplier"]=="aqualand"
     assert e.model.calls==[]
+
+
+def test_agent_inventory_review_hides_staff_identity_and_fingerprints_source(local_env):
+    from types import SimpleNamespace
+    from ops_agent.inventory_ledger import InventoryLedger,pack
+    from ops_agent.agent_tools import REGISTRY
+    e=local_env
+    d=SimpleNamespace(enabled=True,org="club",path="unused",audit_config=lambda:{})
+    ledger=InventoryLedger(e.s,e.st,d)
+    d.inventory=ledger
+    with e.st.conn:
+        e.st.conn.execute("""INSERT INTO physical_inventory_reports
+            (id,organization_id,item_id,actor,source_chat,raw_text,observed_at,catalog_at,stock_at,rows_json,status,reason)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (7001,"club",44,999,-100,"employee private raw message","2026-12-13T10:00:00+00:00",
+             "catalog","stock",pack([{"name":"Корона","actual":"12","system":"10","sold":"2","product_id":"p1","store_id":"s1","unit_id":"u1"}]),
+             "pending",""))
+    e.tools.domain=lambda:SimpleNamespace(iiko=d)
+    result=e.tools.invoke("inventory_review",{"limit":5},{"actor":e.s.owner_user_id})
+    item=result["data"]["items"][0]
+    assert item["report_id"]==7001 and item["status"]=="pending"
+    assert item["positions_count"]==1 and "Корона" in item["positions"]
+    assert len(item["fingerprint"])==64 and item["iiko_changed"] is False
+    assert "raw_text" not in item and "actor" not in item and "source_chat" not in item
+    assert REGISTRY["inventory_review"].effect=="read"
+    assert REGISTRY["inventory_approve"].effect=="write"
+    assert REGISTRY["inventory_cancel"].effect=="write"
+
+def test_agent_inventory_approve_requires_fresh_fingerprint_and_owner_write_gate(local_env):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from ops_agent.inventory_ledger import InventoryLedger,pack
+    from ops_agent.inventory_ledger import report_fingerprint
+    from ops_agent.agent_tools import ToolBlocked
+    e=local_env
+    d=SimpleNamespace(enabled=True,org="club",path="unused",audit_config=lambda:{})
+    ledger=InventoryLedger(e.s,e.st,d)
+    d.inventory=ledger
+    now="2026-12-13T10:00:00+00:00"
+    with e.st.conn:
+        e.st.conn.execute("""INSERT INTO physical_inventory_reports
+            (id,organization_id,item_id,actor,source_chat,raw_text,observed_at,catalog_at,stock_at,rows_json,status,reason)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (7002,"club",45,999,-100,"raw count","2026-12-13T10:00:00+00:00",
+             "catalog","stock",pack([{"name":"Корона","actual":"12","system":"10","sold":"2","product_id":"p1","store_id":"s1","unit_id":"u1"}]),
+             "pending",""))
+    e.tools.domain=lambda:SimpleNamespace(iiko=d)
+    row=e.st.conn.execute("SELECT * FROM physical_inventory_reports WHERE id=7002").fetchone()
+    fingerprint=report_fingerprint(row)
+    ledger.owner_command=Mock(side_effect=lambda command,actor: (
+        e.st.conn.execute("UPDATE physical_inventory_reports SET status='approved' WHERE id=7002"),
+        "Пересчёт принят; iiko не изменена.")[1])
+    with e.st.conn:
+        e.st.conn.execute("UPDATE physical_inventory_reports SET reason='изменено' WHERE id=7002")
+    with pytest.raises(ToolBlocked):
+        e.tools.invoke("inventory_approve",{"report_id":7002,"fingerprint":fingerprint},{"actor":e.s.owner_user_id})
+    ledger.owner_command.assert_not_called()
+    row=e.st.conn.execute("SELECT * FROM physical_inventory_reports WHERE id=7002").fetchone()
+    fingerprint=report_fingerprint(row)
+    result=e.tools.invoke("inventory_approve",{"report_id":7002,"fingerprint":fingerprint},{"actor":e.s.owner_user_id})
+    assert result["data"]["status"]=="approved" and result["data"]["iiko_changed"] is False
+    ledger.owner_command.assert_called_once_with("/inventory_confirm 7002",e.s.owner_user_id)
+
+def test_agent_inventory_cancel_preserves_source_and_checks_owner(local_env):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from ops_agent.inventory_ledger import InventoryLedger,pack,report_fingerprint
+    from ops_agent.agent_tools import ToolBlocked
+    e=local_env
+    d=SimpleNamespace(enabled=True,org="club",path="unused",audit_config=lambda:{})
+    ledger=InventoryLedger(e.s,e.st,d)
+    d.inventory=ledger
+    with e.st.conn:
+        e.st.conn.execute("""INSERT INTO physical_inventory_reports
+            (id,organization_id,item_id,actor,source_chat,raw_text,observed_at,catalog_at,stock_at,rows_json,status,reason)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (7003,"club",46,999,-100,"raw count","2026-12-13T10:00:00+00:00",
+             "catalog","stock",pack([{"name":"Вода","actual":"3","system":"2","sold":"1","product_id":"p2","store_id":"s1","unit_id":"u1"}]),
+             "unresolved","Нужно уточнить SKU"))
+    e.tools.domain=lambda:SimpleNamespace(iiko=d)
+    row=e.st.conn.execute("SELECT * FROM physical_inventory_reports WHERE id=7003").fetchone()
+    fingerprint=report_fingerprint(row)
+    ledger.owner_command=Mock(side_effect=lambda command,actor: (
+        e.st.conn.execute("UPDATE physical_inventory_reports SET status='cancelled' WHERE id=7003"),
+        "Пересчёт отклонён. Исходный отчёт сохранён.")[1])
+    with pytest.raises(ToolBlocked):
+        e.tools.invoke("inventory_cancel",{"report_id":7003,"fingerprint":fingerprint},{"actor":12345})
+    result=e.tools.invoke("inventory_cancel",{"report_id":7003,"fingerprint":fingerprint},{"actor":e.s.owner_user_id})
+    assert result["data"]["status"]=="cancelled" and result["data"]["source_preserved"] is True
+    assert ledger.owner_command.call_args.args==("/inventory_cancel 7003",e.s.owner_user_id)

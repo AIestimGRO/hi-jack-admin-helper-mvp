@@ -75,6 +75,9 @@ TOOLS=(
  Tool("chat_history","Последние сохранённые сообщения конкретного разрешённого чата, не полный Telegram архив","read",{"chat":T(24),"limit":I(20,True)},"chat_history"),
  Tool("iiko_summary","Сводка iiko с отметками полноты и свежести, склад, закупочные цены или проводки; не чистая прибыль","read",{"kind":E("daily","stock","stock_raw","prices","finance"),"query":T(150,True)},"iiko_summary"),
  Tool("inventory_observations","Последние утверждённые физические пересчёты и условный ориентир по снимкам iiko; не текущий фактический остаток и не основание для автоматической закупки","read",{"query":T(150,True)},"inventory_observations"),
+ Tool("inventory_review","Показывает последние pending/unresolved физические пересчёты: отчёт, задача, время, позиции, причина и fingerprint. Не утверждает и не отклоняет. Можно указать report_id или limit 1–10.","read",{"report_id":I(2**53-1,False),"limit":I(10,False)},"inventory_review"),
+ Tool("inventory_approve","Принять конкретный pending физический пересчёт во внутренний ledger наблюдений. Требует свежий fingerprint из inventory_review; перед записью повторно проверяются возраст, SKU, склад, единица и исходный снимок. Только после отдельного подтверждения владельца. iiko не изменяет.","write",{"report_id":I(2**53-1),"fingerprint":T(64)},"inventory_approve"),
+ Tool("inventory_cancel","Отклонить конкретный pending/unresolved физический пересчёт, сохранив исходный отчёт. Требует свежий fingerprint из inventory_review и отдельное подтверждение владельца. iiko не изменяет.","write",{"report_id":I(2**53-1),"fingerprint":T(64)},"inventory_cancel"),
  Tool("supply_plan","Детерминированный прогноз пополнения по проверенным снимкам iiko, покрытию продаж, подтверждённым поставщикам и календарю турниров. Используй для вопросов «что заказать/докупить». Показывает только обоснованные suggested_qty; неизвестный остаток, неполное покрытие, неподтверждённый поставщик, единицы или цена остаются причиной проверки. Только планирование: не создаёт заказ, не отправляет поставщику и не оплачивает.","read",{"query":T(150,True)},"supply_plan"),
  Tool("sales_period","Детерминированные агрегаты продаж iiko за период, конец исключён; при неполном покрытии только частичные данные","read",{"start":D,"end":D},"sales_period"),
  Tool("jackside_summary","Агрегаты покупок и погашений JC, не подтверждение фактической выдачи","read",{},"jackside_summary"),
@@ -261,6 +264,43 @@ class DomainTools:
         return result({"source":"iiko cache","report":text})
     def inventory_observations(self,a,s):
         return result({"text":self.domain().iiko.inventory.status(a.get("query","")),"purchase_authorized":False})
+    def inventory_review(self,a,s):
+        d=self.domain().iiko
+        if not d.enabled:raise ToolBlocked("iiko отключена")
+        return result(d.inventory.pending_reports(a.get("report_id"),a.get("limit",5)))
+    def inventory_approve(self,a,s):
+        d=self.domain().iiko
+        if not d.enabled or s["actor"]!=self.s.owner_user_id:raise ToolBlocked("Нет полномочий")
+        row=self.db.execute("SELECT * FROM physical_inventory_reports WHERE id=? AND organization_id=? AND status='pending'",
+                            (a["report_id"],d.org)).fetchone()
+        from .inventory_ledger import report_fingerprint
+        if not row or report_fingerprint(row)!=a["fingerprint"]:
+            raise ToolBlocked("Отчёт изменился, устарел или не ожидает подтверждения. Сначала заново проверь inventory_review.")
+        with self.db:
+            message=d.inventory.owner_command(f"/inventory_confirm {a['report_id']}",s["actor"])
+            updated=self.db.execute("SELECT status FROM physical_inventory_reports WHERE id=? AND organization_id=?",
+                                    (a["report_id"],d.org)).fetchone()
+        if not updated or updated["status"]!="approved":
+            raise ToolBlocked(message or "Пересчёт не принят; внутренний ledger не изменён.")
+        return result({"report_id":a["report_id"],"status":"approved",
+            "positions_count":len(json.loads(row["rows_json"])),"message":message,
+            "ledger_only":True,"iiko_changed":False})
+    def inventory_cancel(self,a,s):
+        d=self.domain().iiko
+        if not d.enabled or s["actor"]!=self.s.owner_user_id:raise ToolBlocked("Нет полномочий")
+        row=self.db.execute("SELECT * FROM physical_inventory_reports WHERE id=? AND organization_id=? AND status IN ('pending','unresolved')",
+                            (a["report_id"],d.org)).fetchone()
+        from .inventory_ledger import report_fingerprint
+        if not row or report_fingerprint(row)!=a["fingerprint"]:
+            raise ToolBlocked("Отчёт изменился или уже обработан. Сначала заново проверь inventory_review.")
+        with self.db:
+            message=d.inventory.owner_command(f"/inventory_cancel {a['report_id']}",s["actor"])
+            updated=self.db.execute("SELECT status FROM physical_inventory_reports WHERE id=? AND organization_id=?",
+                                    (a["report_id"],d.org)).fetchone()
+        if not updated or updated["status"]!="cancelled":
+            raise ToolBlocked(message or "Пересчёт не отклонён.")
+        return result({"report_id":a["report_id"],"status":"cancelled",
+            "message":message,"source_preserved":True,"ledger_only":True,"iiko_changed":False})
     def supply_plan(self,a,s):
         """Reuse the already-tested JACK CONTROL forecast; no supplier write path."""
         from datetime import datetime,timedelta

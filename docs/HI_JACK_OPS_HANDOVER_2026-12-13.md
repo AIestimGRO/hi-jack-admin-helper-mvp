@@ -291,3 +291,9 @@ Production deploy не выполнялся.
 ### Следующий доступный функциональный блок
 - Естественно-языковое управление физическими пересчётами: read-only список pending/unresolved, owner-only approve/cancel через существующий InventoryLedger, привязка действий к fingerprint и повторная проверка SKU/store/unit/срока. Подтверждение пишет только внутренний ledger наблюдений; iiko не изменяет. Требуется отдельный PR и тесты.
 - После него — staging Telegram smoke test, сверка Agent Core effective config, и проверка live API budget. Production deploy остаётся закрытым до серверного подтверждения и отдельного разрешения.
+
+
+### JACK natural-language inventory review (development)
+- Added read-only inventory_review for pending/unresolved physical count reports, exposing task/report IDs, status, timestamps, product positions, reason and source-bound fingerprint. It omits employee actor/source chat/raw message.
+- Added owner-only inventory_approve and inventory_cancel tools. Both require the current fingerprint from inventory_review and pass through the existing InventoryLedger owner_command. Approve only accepts pending, then the ledger rechecks age and SKU/store/unit binding; unresolved reports cannot be approved. Cancel preserves original source. Both modify only the internal physical observation ledger; never iiko. Both are write-effect tools and require the Agent Core approval gate; locally permitted only under existing local-write policy.
+- CI pending. No Production, iiko, model setting or API budget changes.
