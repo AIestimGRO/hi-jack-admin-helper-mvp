@@ -7,6 +7,7 @@ from ops_agent.jackclub.workflow import ReviewStore
 from ops_agent.jackclub.excel import export_review,read_sheet
 from ops_agent.jackclub.client import MiniAppClient
 from test_jackclub import calc,ev,rules,C,C2
+from ops_agent.jackclub.engine import Issue
 
 class ReviewTests(unittest.TestCase):
     def test_workbook_and_review(self):
@@ -30,9 +31,11 @@ class ReviewTests(unittest.TestCase):
         r=calc([
             ev('Энтри',1,c='',order='unlinked'),
             ev('Финишгейм',90,c='',order='unlinked'),
-            ev('Энтри',2,c=C2,order='known'),
+            ev('Энтри',2,c=C,order='unknown'),
+            ev('Финишгейм',80,c=C,order='unknown'),
+            ev('Энтри',3,c=C2,order='known'),
             ev('Финишгейм',60,c=C2,order='known'),
-        ],known=(C2,),include_missing_card=True)
+        ],known=(C2,),source_issues=(Issue('unlinked_participant','unlinked','Owner confirmed',False),))
         self.assertTrue(r.publication_ready)
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'partial.xlsx'
@@ -44,6 +47,7 @@ class ReviewTests(unittest.TestCase):
             self.assertIn('ЧАСТИЧНЫЙ ИМПОРТ ДОСТУПЕН',check)
             self.assertIn('Частичная загрузка',check)
             self.assertIn('останутся в расчёте',check)
+
 
     def test_owner_approval_can_publish_only_registered_rows(self):
         r=calc([
