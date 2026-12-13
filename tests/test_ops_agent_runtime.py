@@ -542,10 +542,16 @@ def test_followup_to_finished_mission_starts_new_context_without_approvals(env):
     mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE event_key='agent:240:final'").fetchone()[0]
     msg(e.a,241,"А теперь сравни с состоянием служб",reply_to_message={"message_id":mid})
     m=e.a.missions.row(241)
-    assert m["status"]=="route" and m["active_step"] is None
+    assert m["status"]=="plan" and m["tier"]=="fast" and m["active_step"] is None
     ctx=json.loads(m["context"])
     assert ctx[0]["previous_mission"]==240
     assert "Задачи проверены" in ctx[0]["previous_answer"]
+    calls_before=len(e.model.calls)
+    step(e,action("tasks"))
+    assert len(e.model.calls)-calls_before==1
+    step(e)
+    step(e,action(kind="finish",message="Сравнение готово",evidence=[last_step(e,241)["id"]]))
+    assert status(e,241)=="answered"
 
 
 def test_file_ingestion_cross_tool_document_delivery(env,monkeypatch):
@@ -698,7 +704,7 @@ def test_unanchored_referential_after_delivered_report(env):
     drain(e)
     msg(e.a,951,"А какие из этих проблем самые критичные?")
     m=e.a.missions.row(951)
-    assert m["status"]=="route" and m["active_step"] is None
+    assert m["status"]=="plan" and m["tier"]=="fast" and m["active_step"] is None
     assert json.loads(m["context"])[0]["previous_mission"]==950
 
 def test_invalid_model_decision_corrected_once_same_budget(env):
@@ -2058,7 +2064,7 @@ def test_jack8_terminal_context_retains_facts_not_permissions(env,terminal_state
     drain(e)
     msg(e.a,23002,"Давай тогда посчитаем итоговое количество")
     m=e.a.missions.row(23002)
-    assert m is not None and m["status"]=="route" and m["active_step"] is None
+    assert m is not None and m["status"]=="plan" and m["tier"]=="fast" and m["active_step"] is None
     ctx=json.loads(m["context"])[0]
     assert ctx["previous_mission"]==23001
     assert ctx["prior_clarifications"]==[{"prompt":"Это повторная закупка или дубль?","owner_answer":"Это повторная закупка","source_mission":23001}]

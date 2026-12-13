@@ -380,16 +380,26 @@ def run_one(store,tools,mission_desk,client):
         profile=models.catalog()["standard"]
         kw=models.kwargs(profile,instructions=INSTRUCTIONS,input=json.dumps(data,ensure_ascii=False),
             text={"format":{"type":"json_schema","name":"report_fact","strict":True,"schema":SCHEMA}})
-        # No routing call and no independent review of a deterministic calculation.
-        # The existing per-mission, daily/monthly and role-specific budget rules apply.
+        # One bounded semantic call per clarification. All turns for the same
+        # report revision share one mission budget; daily/monthly/role caps remain.
         with api_budget.request_scope(owner_private=row["actor"]==desk.s.owner_user_id), \
-                api_budget.mission_scope(f"report-fact:{row['actor']}:{row['id']}",models.limit()):
+                api_budget.mission_scope(f"report-fact:{row['actor']}:{row['job_id']}:{row['revision']}",models.limit()):
             raw=client.with_options(timeout=120,max_retries=0).responses.create(**kw)
         decision=json.loads(raw.output_text)
         if not isinstance(decision,dict) or set(decision)!={"action","question","facts"}:
             raise ValueError("invalid decision")
         if decision["action"]!="resolve" and decision["facts"]!=[]:
             raise ValueError("unexpected facts")
+        usage=getattr(raw,"usage",None)
+        def token_count(key):
+            value=usage.get(key) if isinstance(usage,dict) else getattr(usage,key,None)
+            return value if type(value) is int and value>=0 else None
+        audit={"requested_model":profile.model,"model":getattr(raw,"model",None) or profile.model,
+               "action":decision["action"],"usage":{"input_tokens":token_count("input_tokens"),
+               "output_tokens":token_count("output_tokens"),"total_tokens":token_count("total_tokens")}}
+        with db:
+            db.execute("UPDATE jc_report_facts SET decision=?,updated=? WHERE id=?",
+                       (json.dumps(audit,ensure_ascii=False),time.time(),row["id"]))
         if decision["action"]=="ask":
             question=decision["question"]
             if not safe_text(question,500):
@@ -409,9 +419,9 @@ def run_one(store,tools,mission_desk,client):
                     mission_desk.admit(row["id"],row["utterance"])
                     m=mission_desk.row(row["id"])
                     if m and m["status"]=="route":
-                        mission_desk.set(row["id"],"route",context=json.dumps([{
-                            "tournament_id":p["tid"],"report_revision":p["revision"],
-                            "report_message_id":row["report_message_id"]}],ensure_ascii=False))
+                        mission_desk.set(row["id"],"plan",tier="fast",recommended="fast",
+                            context=json.dumps([{"tournament_id":p["tid"],"report_revision":p["revision"],
+                                "report_message_id":row["report_message_id"]}],ensure_ascii=False))
                     db.execute("UPDATE jc_report_facts SET status='routed',updated=? WHERE id=?",
                                (time.time(),row["id"]))
             else:
@@ -429,9 +439,10 @@ def run_one(store,tools,mission_desk,client):
             return True
         with db:
             current(desk,row)
+            audit.update(facts=decision["facts"],selections=selected,
+                         resolution_hash=preview["resolution_hash"])
             db.execute("UPDATE jc_report_facts SET status='validated',resolution_hash=?,decision=?,updated=? WHERE id=?",
-                       (preview["resolution_hash"],json.dumps({"model":profile.model,"facts":decision["facts"],
-                           "selections":selected},ensure_ascii=False),time.time(),row["id"]))
+                       (preview["resolution_hash"],json.dumps(audit,ensure_ascii=False),time.time(),row["id"]))
             state=desk.accept_report_resolution(row["job_id"],row["revision"],selected,preview["resolution_hash"],
                                                 row["actor"],fact_id=row["id"])
             db.execute("UPDATE jc_report_facts SET status='applied',updated=? WHERE id=?",(time.time(),row["id"]))

@@ -226,7 +226,9 @@ class MissionDesk:
             self.admit(update,text,local=local)
             row=self.row(update)
             if context and row and row["status"]=="route":
-                self.set(update,"route",context=pack(context))
+                # Contextual continuations cannot use the route-stage local-intent
+                # recognizer. Start with one fast plan call; it can escalate if needed.
+                self.set(update,"plan",tier="fast",recommended="fast",context=pack(context))
         return True
     def admit(self,update,text,*,local=None):
             """Caller owns authentication, update deduplication and transaction."""
@@ -413,7 +415,9 @@ class MissionDesk:
                                 ctx[0]["note"]+=" Разъяснения — высказывания владельца с происхождением, не старые разрешения на запись и не автоматически подтверждённые внешние факты. Не спрашивай повторно; проверяй конфликт с актуальными данными."
                             from .owner_report_context import inherited_report_context
                             ctx.extend(inherited_report_context(self.db,self.s.owner_user_id,prior))
-                            self.set(update,"route",context=pack(ctx))
+                            # The previous delivered report already anchors this goal.
+                            # Skip a second routing call; the planner can escalate.
+                            self.set(update,"plan",tier="fast",recommended="fast",context=pack(ctx))
                         return True
                 # Explicit replies to another subsystem belong to its own
                 # handler. Do not steal its legacy approval commands.

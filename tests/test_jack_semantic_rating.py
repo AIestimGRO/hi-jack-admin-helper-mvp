@@ -149,26 +149,39 @@ def fact_env(case,monkeypatch):
     db.close()
 
 @pytest.mark.parametrize("actor",[101,102])
-def test_report_reply_uses_one_model_call_and_queues_local_recalc(fact_env,actor):
+def test_report_reply_uses_one_model_call_and_queues_local_recalc(fact_env,actor,monkeypatch):
     import json
     from types import SimpleNamespace
     from unittest.mock import Mock
+    from contextlib import contextmanager
     facts,desk,tools,client,selection=fact_env
+    scopes=[]
+    @contextmanager
+    def scope(key,limit):
+        scopes.append((key,limit))
+        yield
+    monkeypatch.setattr(facts.api_budget,"mission_scope",scope)
     text="Это был Synthetic A, второй вход пробили ошибочно."
     msg={"chat":{"type":"private","id":actor},"from":{"id":actor,"is_bot":False},
          "reply_to_message":{"message_id":77}}
-    client.responses.create.return_value=SimpleNamespace(output_text=json.dumps({"action":"resolve","question":"",
+    client.responses.create.return_value=SimpleNamespace(model="mock-returned",
+        usage=SimpleNamespace(input_tokens=42,output_tokens=17,total_tokens=59),
+        output_text=json.dumps({"action":"resolve","question":"",
         "facts":[{"kind":"link","issues":selection["issues"],"name":"Synthetic A","place":0,
                   "entry_treatment":"duplicate_entry","quote":text}]}))
     assert facts.capture(desk,20,msg,actor,actor,text)
     assert facts.run_one(desk.store,tools,Mock(),client)
     client.responses.create.assert_called_once()
+    assert scopes==[(f"report-fact:{actor}:1:3",100000)]
     work=desk.db.execute("SELECT kind,actor,status FROM jc_rating_work").fetchall()
     assert [tuple(r) for r in work]==[("prepare",actor,"pending")]
     assert desk.get(1)[1]=="calculating"
     record=desk.db.execute("SELECT status,decision FROM jc_report_facts").fetchone()
     assert record["status"]=="applied"
-    assert json.loads(record["decision"])["selections"][0]["entry_treatment"]=="duplicate_entry"
+    audit=json.loads(record["decision"])
+    assert audit["model"]=="mock-returned" and audit["requested_model"]=="mock"
+    assert audit["usage"]=={"input_tokens":42,"output_tokens":17,"total_tokens":59}
+    assert audit["selections"][0]["entry_treatment"]=="duplicate_entry"
     assert not facts.run_one(desk.store,tools,Mock(),client)
 
 def test_report_reply_permissions_and_stale_binding(fact_env):
