@@ -200,3 +200,38 @@ def test_registered_missing_participant_is_not_a_session_merge(case,tmp_path):
     assert patches[0]["kind"]=="identify_missing_order"
     assert preview["players"]==3 and preview["publication_ready"]
     assert preview["importable_players"]==3
+
+
+def test_semantic_resolution_requires_human_grounding(case):
+    from ops_agent.jackclub.report_facts import selections
+    archive,p,rows,old,selection=case
+    issue=selection["issues"][0]
+    def decision(statement,*,kind="link",name="Synthetic A",place=0,treatment="none",quote=None,issues=None):
+        return {"action":"resolve","facts":[{"kind":kind,"issues":issues or [issue],"name":name,
+                "place":place,"entry_treatment":treatment,"quote":quote or statement}]}
+    row={"utterance":"Это был тот же человек, да, Synthetic A.","history":[]}
+    good=decision(row["utterance"])
+    assert selections(good,row,old,archive.load(p["artifact"])[1],[]) [0]["player_ref"].startswith("P")
+    invented_place=decision("это тот же игрок",name="",place=old.players[0].place,quote="это тот же игрок")
+    with pytest.raises(ValueError):
+        selections(invented_place,{"utterance":"это тот же игрок","history":[]},old,archive.load(p["artifact"])[1],[])
+    with pytest.raises(ValueError):
+        selections(decision(row["utterance"],treatment="duplicate_entry"),row,old,archive.load(p["artifact"])[1],[])
+    grounded=decision("Synthetic A, Entry пробили ошибочно — это технический дубль.",
+                      treatment="duplicate_entry",quote="Entry пробили ошибочно — это технический дубль.")
+    assert selections(grounded,{"utterance":grounded["facts"][0]["quote"],"history":[]},
+                      old,archive.load(p["artifact"])[1],[])[0]["entry_treatment"]=="duplicate_entry"
+    separate=decision("это другой человек",kind="separate",name="",quote="это другой человек")
+    with pytest.raises(ValueError):
+        selections(separate,{"utterance":"это другой человек","history":[]},old,archive.load(p["artifact"])[1],[])
+    separate=decision("это отдельный игрок, у него нет профиля в Mini App",kind="separate",
+                      name="",quote="это отдельный игрок, у него нет профиля в Mini App")
+    assert selections(separate,{"utterance":separate["facts"][0]["quote"],"history":[]},
+                      old,archive.load(p["artifact"])[1],[])[0]["kind"]=="unlinked_participant"
+
+@pytest.mark.parametrize("text,place",[
+    ("Он на втором месте",2),("Место № 3",3),("Пятое место в рейтинге",5),("на 7-м месте",7)
+])
+def test_explicit_place_supports_natural_russian_ordinals(text,place):
+    from ops_agent.jackclub.report_facts import _explicit_place
+    assert _explicit_place(text,place)
