@@ -1,6 +1,6 @@
 from unittest import TestCase
 from datetime import timedelta
-from test_jackclub import ev, T, C, rules
+from test_jackclub import ev, T, C, C2, rules
 from ops_agent.jackclub.corrections import apply_corrections
 from ops_agent.jackclub.engine import calculate,Issue,import_rows
 class CorrectionsTests(TestCase):
@@ -54,15 +54,18 @@ class CorrectionsTests(TestCase):
         raw=[
             ev('Энтри',c=C,order='unknown-order',sid='x-entry'),
             ev('Финишгейм',60,c=C,order='unknown-order',sid='x-finish'),
+            ev('Энтри',c=C2,order='known-order',sid='k-entry'),
+            ev('Финишгейм',70,c=C2,order='known-order',sid='k-finish'),
         ]
-        baseline=calculate(raw,rules(),start,end,[C])
+        baseline=calculate(raw,rules(),start,end,[C,C2])
         patch={"kind":"unlinked_participant","target":"unknown-order",
                "fields":{"source_ids":["x-entry","x-finish"]},
                "reason":"Owner confirmed player is absent from Mini App","actor":456}
         corrected,issues=apply_corrections(raw,[patch],start,end)
-        result=calculate(corrected,rules(),start,end,[],source_issues=issues)
+        result=calculate(corrected,rules(),start,end,[C2],source_issues=issues)
         self.assertTrue(result.ready)
-        self.assertEqual(len(result.players),1)
-        self.assertEqual(result.players[0].card,"unlinked:unknown-order")
+        self.assertEqual(len(result.players),2)
+        self.assertIn("unlinked:unknown-order",{p.card for p in result.players})
         self.assertEqual(result.bank,baseline.bank)
-        self.assertEqual(import_rows(result),())
+        self.assertEqual(len(import_rows(result)),1)
+        self.assertEqual(import_rows(result)[0]["Phone"],"7"+C2)
