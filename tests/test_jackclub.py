@@ -11,8 +11,8 @@ def ev(dish,minutes=1,qty=1,c=C,order='a',comment='',sid=''):
     return Event(order,dish,T+timedelta(minutes=minutes),D(qty),c,'Player',comment,sid)
 def rules(**kw):
     return Rules(**dict(dict(tournament_id='1',title='Classic',description='approved description',version='v1',evidence='message:1',tables=2,tables_confirmed_by=123,knockout_mode='bounty'),**kw))
-def calc(rows,r=None,known=(C,C2)):
-    return calculate(rows,r or rules(),T,T+timedelta(hours=10),known)
+def calc(rows,r=None,known=(C,C2),**kwargs):
+    return calculate(rows,r or rules(),T,T+timedelta(hours=10),known,**kwargs)
 class TestEngine(unittest.TestCase):
     def test_bank_and_midnight(self):
         x=calc([ev('Энтри'),ev('ФриАдон'),ev('Финишгейм',450),ev('Энтри',c=C2,order='b'),ev('Финишгейм',430,c=C2,order='b')])
@@ -71,6 +71,16 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(len(payload),1)
         self.assertEqual(payload[0]['Phone'],'7'+C2)
         self.assertEqual(payload[0]['ИГР Рейт'],x.players[1].rating)
+
+    def test_incomplete_unidentified_order_remains_a_hard_blocker(self):
+        x=calc([
+            ev('Энтри',1,c='',order='unlinked'),
+            ev('Энтри',2,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ],known=(C2,),include_missing_card=True)
+        self.assertFalse(x.publication_ready)
+        self.assertIn('missing_card_session_incomplete',{i.code for i in x.issues})
+        self.assertEqual([p.card for p in x.players],[C2])
 
     def test_partial_publication_skips_unregistered_card_but_imports_registered_players(self):
         rows=[
