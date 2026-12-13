@@ -1,7 +1,7 @@
 # HI, JACK OPS — пакет передачи разработки
 Дата: 13.12.2026  
 Направление: JACK OPS AI / Telegram-агент / рейтинг турниров  
-Статус пакета: изменения подготовлены в PR, Production не обновлялся.
+Статус пакета: PR #87 объединён в интеграционную ветку; Production не обновлялся.
 
 ## 1. Контрольная точка
 
@@ -10,9 +10,11 @@
 - База изменений: 3c16b7a8e136fbdfe3402eca49132ad24995b61f — последняя подтверждённая LIVE-точка из handover 12.12.2026.
 - Рабочая ветка: fix/jack-usable-unlinked-rating-and-low-noise-20261213
 - PR: #87 — Fix unlinked rating resolution and reduce JACK chat noise.
-- Последний функциональный code commit: 1768539f9c143463aa9765fa79081bda4c737429. Последний PR head (включая тесты): 8f028edf642e6a6e9e40808cc82361b60f78003b.
-- PR открыт. CI на head 8f028edf642e6a6e9e40808cc82361b60f78003b прошёл полностью.
-- **Production deploy не выполнялся.** Не считать описанные ниже изменения доступными в Telegram до guarded deploy и серверной проверки.
+- PR #87 — Fix unlinked rating resolution and reduce JACK chat noise — merged 13.12.2026.
+- Merge commit интеграционной ветки: 5f19c2aaa673e8978c3bff7d89b1a2a5e45c9658.
+- Последний функциональный code commit: 1768539f9c143463aa9765fa79081bda4c737429. Полный PR CI прошёл на code head 8f028edf642e6a6e9e40808cc82361b60f78003b; перед merge был документационный head 4d149e58940145efe6cd94e6ecf45b036bba9af6.
+- Post-merge combined regression и JACK CONTROL acceptance на merge SHA завершились SUCCESS.
+- **Production deploy не выполнялся.** Изменения в GitHub integration ещё не означают, что они доступны в Telegram.
 
 ## 2. Причина работ
 
@@ -78,7 +80,7 @@
 - tests/test_jackclub_unlinked_dialogue.py — несколько identity blockers, выбор обоих, preview, локальное применение, отказ от выбора постороннего issue, безопасный отказ при устаревшем архиве и фильтр по номеру турнира.
 - tests/test_ops_multichat.py — обычная переписка без AI, direct JACK без двойной классификации, Express continuation, комментарии без лишнего AI-вызова.
 
-Проверки на PR head SHA 8f028edf642e6a6e9e40808cc82361b60f78003b:
+Проверки PR #87 на code head SHA 8f028edf642e6a6e9e40808cc82361b60f78003b и документационном head 4d149e58940145efe6cd94e6ecf45b036bba9af6:
 - Hi Jack Ops combined regression: SUCCESS — 725 тестов Full R1/R2.1 и 149 тестов JACK CLUB regression.
 - Backend CI: SUCCESS — 1 363 теста passed, 1 предупреждение Starlette/httpx deprecation.
 - Ruff: SUCCESS.
@@ -86,7 +88,11 @@
 - pip-audit: SUCCESS — known vulnerabilities не обнаружены.
 - Playwright E2E: SUCCESS.
 
-CI полностью зелёный на PR head SHA 8f028edf642e6a6e9e40808cc82361b60f78003b. Production deploy не выполнялся.
+Полный CI на code head 8f028edf642e6a6e9e40808cc82361b60f78003b и документационном head 4d149e58940145efe6cd94e6ecf45b036bba9af6: SUCCESS. Post-merge проверки на merge SHA 5f19c2aaa673e8978c3bff7d89b1a2a5e45c9658:
+- Hi Jack Ops combined regression, run 49103747224: 725 Full R1/R2.1 + 149 JACK CLUB tests passed.
+- JACK CONTROL acceptance, run 49103747231: 155 Full OPS + 725 Full R1/R2.1 + 149 JACK CLUB tests passed.
+
+Production deploy не выполнялся.
 
 ## 5. Утверждённые ограничения, не изменены
 
@@ -100,24 +106,24 @@ CI полностью зелёный на PR head SHA 8f028edf642e6a6e9e40808cc8
 ## 6. Production и открытые задачи
 
 ### Подтверждено
-- Последняя подтверждённая LIVE-точка в предыдущем handover: 3c16b7a8e136fbdfe3402eca49132ad24995b61f от 12.12.2026.
-- Последний PR head SHA 8f028edf642e6a6e9e40808cc82361b60f78003b прошёл CI.
-- Ветка PR #87 создана от этой точки.
-- Текущий PR не развёрнут. Никаких записей рейтинга, импорта в Mini App или создания профиля в рамках работ не выполнялось.
+- Последняя подтверждённая LIVE-точка: 3c16b7a8e136fbdfe3402eca49132ad24995b61f от 12.12.2026.
+- Integration branch после merge PR #87: 5f19c2aaa673e8978c3bff7d89b1a2a5e45c9658.
+- PR #87 merged; post-merge regression и JACK CONTROL acceptance — SUCCESS.
+- Merge не развёрнут. Никаких записей рейтинга, импорта в Mini App или создания профиля в рамках работ не выполнялось.
 
 ### Не подтверждено
 - Фактическое состояние служб и HEAD VPS на 13.12.2026.
-- Актуальное состояние rating job #132 в рабочей БД.
-- Полный состав трёх вопросов #132 и точная связь двух identity blockers с конкретными игровыми сессиями.
-- Публикация рейтинга #132.
+- Точный ID рейтинга, о котором идёт речь в текущей жалобе: в предыдущем контексте есть #131, последний OPS handover указывает #132. Не выбирать один из них без read-only сверки рабочей БД.
+- Актуальный состав блокировок и связь identity blockers с конкретными игровыми сессиями.
+- Публикация/импорт рейтинга: не выполнялись и не подтверждены.
 
 ### Следующие действия
-1. Дождаться CI на последнем SHA PR #87; при падении самостоятельно исправить и повторить.
-2. Проверить diff, PR base/head и точный зелёный SHA.
-3. После merge выполнить только guarded deploy через hj-vps-control, с backup, no-in-flight, status, серверными тестами и live evidence. Не использовать прямой ручной deploy.
-4. После deploy подтвердить работу новой owner dialogue read-only проверкой.
-5. Вернуться к #132: прочитать актуальные вопросы из рабочей БД, выбрать unlinked-участника только по явному решению владельца, подготовить новый Excel и отдельно провести approval/publish/read-back.
-6. Повторно проверить токены и число исходящих сообщений в STAFF, dealer, all staff и Express на реальных сообщениях.
+1. Получить явное разрешение владельца на Production deploy. Не считать merge PR разрешением на выкладку.
+2. Перед deploy повторно сверить integration HEAD и live VPS; создать отдельный одноразовый guarded workflow в hj-vps-control для точного SHA, backup, no-in-flight, status, server tests и live evidence. Не использовать прямой ручной deploy и не включать автодеплой из PR.
+3. После deploy подтвердить работу owner dialogue read-only проверкой; отдельно проверить graceful reload web worker, если он затронут.
+4. Read-only сверить актуальный rating job (#131/#132) и список blockers. Не угадывать личность отсутствующего игрока.
+5. После явного решения владельца подготовить новый Excel/локальный пересчёт; публикация — отдельная операция с approval и read-back.
+6. После deploy проверить число AI-вызовов и исходящих сообщений в STAFF, dealer, all staff и Express на реальных сообщениях.
 
 ## 7. История изменений требований
 
