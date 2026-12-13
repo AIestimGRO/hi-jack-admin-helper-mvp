@@ -317,3 +317,9 @@ Production deploy не выполнялся.
 - Bind only to the latest delivered final receipt within 30 minutes and only when there are no other non-terminal owner missions. Previous report/clarifications are context, not write authority; new mission starts at FAST plan with normal evidence/tool checks and fresh write approval.
 - Add regression tests for no-reply continuation and refusal to inherit context when another mission is active.
 - Staging Telegram smoke test, effective Agent Core configuration and live API budget verification remain after this block. Production remains out of scope.
+
+
+### Дополнительная защита контекста при активной миссии
+- Проверка active mission применяется в двух местах: followup() не прикрепляет последний финал к новому no-reply сообщению; create() дополнительно удаляет любой неявный report context, который мог вернуть mission_context(). Явный reply_to_message сохраняет свой точный anchor.
+- Активные миссии вычисляются одним запросом в followup() и используются как общий барьер для referential/no-reply маршрутизации.
+- Регрессионный тест создаёт завершённый отчёт, затем другую активную plan-миссию, подменяет implicit report context и проверяет, что новое сообщение становится отдельной целью без контекста предыдущего отчёта. Никакие старые approvals не переносятся.

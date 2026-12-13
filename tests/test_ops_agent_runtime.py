@@ -577,24 +577,28 @@ def test_plain_language_followup_without_reply_inherits_latest_delivered_context
     assert not e.st.conn.execute("SELECT 1 FROM agent_steps WHERE mission_id=243").fetchone()
 
 
-def test_plain_language_followup_not_bound_while_another_mission_is_active(env):
+def test_plain_language_followup_does_not_bind_or_inherit_context_while_another_mission_is_active(env):
+    from unittest.mock import patch
     e=env
-    msg(e.a,244,"Старое поручение")
-    assert status(e,244)=="route"
-    # Keep an older mission active while a newer one is completed.
-    e.st.conn.execute("UPDATE agent_missions SET updated=? WHERE id=?",(time.time()+60,244))
-    assert e.a.missions.admit(245,"Проверь задачи")
+    msg(e.a,244,"Проверь задачи")
     route(e)
     step(e,action("tasks"))
     step(e)
-    step(e,action(kind="finish",message="Новые задачи проверены",evidence=[last_step(e,245)["id"]]))
-    assert status(e,245)=="answered"
-    assert status(e,244)=="route"
-    message={"chat":{"type":"private","id":OWNER},"from":{"id":OWNER}}
-    handled=e.a.missions.followup(246,"Сравни это с прошлой неделей",message)
-    assert handled is False
-    assert e.a.missions.row(246) is None
-    assert status(e,244)=="route"
+    step(e,action(kind="finish",message="Задачи проверены",evidence=[last_step(e,244)["id"]]))
+    drain(e)
+    final=e.st.conn.execute("SELECT id,sent_message_id FROM outgoing WHERE event_key='agent:244:final'").fetchone()
+    assert final and final["sent_message_id"]
+    # A non-waiting plan mission must block implicit continuation.
+    assert e.a.missions.admit(245,"Другая активная миссия")
+    e.a.missions.set(245,"plan",tier="fast",recommended="fast")
+    message={"chat":{"type":"private","id":OWNER},"from":{"id":OWNER,"is_bot":False}}
+    with patch("ops_agent.owner_report_context.mission_context",
+               return_value=[{"context_candidate":True,"previous_mission":244}]):
+        assert e.a.missions.create(246,"Сравни это с прошлой неделей",message)
+    separate=e.a.missions.row(246)
+    assert separate is not None and separate["status"]=="route"
+    assert json.loads(separate["context"])==[]
+    assert e.a.missions.row(245)["status"]=="plan"
 
 
 def test_contextual_report_reply_starts_fast_plan_without_route(env,monkeypatch):
