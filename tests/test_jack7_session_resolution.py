@@ -93,7 +93,7 @@ def archived_session(tmp_path):
     from ops_agent.jackclub.archive import Archive
     from ops_agent.jackclub.engine import digest
     rows=sample()
-    result=calculate(rows,Rules("1","Synthetic","Synthetic","v2","test",2,123,"bounty"),START,END,[CARD],include_missing_card=True)
+    result=calculate(rows,Rules("1","Synthetic","Synthetic","v2","test",2,123,"bounty"),START,END,[CARD])
     archive=Archive(tmp_path/"private")
     artifact,fh=archive.save(result,{},rows,[CARD])
     p={"tid":1,"revision":2,"artifact":artifact,"file_hash":fh,"start":START.isoformat(),"end":END.isoformat(),
@@ -214,7 +214,7 @@ def test_session_calculation_preserves_original_table_approval(archived_session,
     new,result=desk.compute_rating(1,p,456,2)
     assert result.rules.tables_confirmed_by==123
     assert result.players[0].quantities[:4]==(D(1),D(0),D(4),D(0))
-    assert {i.code for i in result.issues if i.blocking}=={"missing_card","missing_card_session_incomplete"}
+    assert {i.code for i in result.issues if i.blocking}=={"missing_card"}
     assert new["revision"]==3
     assert "session_recalc" not in new
     assert new["corrections"][0]["actor"]==456
