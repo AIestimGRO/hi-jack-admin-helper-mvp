@@ -386,16 +386,21 @@ class MissionDesk:
                     return True
             if len(pairs)!=1:
                 if reply is None and not rows:
-                    # Bind to the latest mission AND latest delivered private
-                    # message. Never guess past an intervening card/notification.
-                    prior=self.db.execute("SELECT * FROM agent_missions WHERE actor=? ORDER BY id DESC LIMIT 1",(self.s.owner_user_id,)).fetchone()
-                    if prior and (prior["status"] in ("answered","verified") or
-                                  (prior["status"] in ("blocked","expired") and
-                                   not confirmation(text) and (REFERENTIAL.match(text) or CONTEXTUAL_FOLLOWUP.match(text)))) and prior["updated"]>=time.time()-1800:
-                        final=self.db.execute("SELECT id,sent_message_id FROM outgoing WHERE event_key=? AND target_chat_id=?",(f"agent:{prior['id']}:final",self.s.owner_user_id)).fetchone()
-                        latest=self.db.execute("SELECT MAX(id) FROM outgoing WHERE target_chat_id=? AND sent_message_id IS NOT NULL",(self.s.owner_user_id,)).fetchone()[0]
-                        if final and type(final["sent_message_id"]) is int and final["id"]==latest:
-                            reply=final["sent_message_id"]
+                    active_count=self.db.execute(
+                        "SELECT COUNT(*) FROM agent_missions WHERE actor=? AND status NOT IN (?,?,?,?,?,?)",
+                        (self.s.owner_user_id,*TERMINAL),
+                    ).fetchone()[0]
+                    if active_count == 0:
+                        # Bind to the latest mission AND latest delivered private
+                        # message. Never guess past an intervening card/notification.
+                        prior=self.db.execute("SELECT * FROM agent_missions WHERE actor=? ORDER BY id DESC LIMIT 1",(self.s.owner_user_id,)).fetchone()
+                        if prior and (prior["status"] in ("answered","verified") or
+                                      (prior["status"] in ("blocked","expired") and
+                                       not confirmation(text) and (REFERENTIAL.match(text) or CONTEXTUAL_FOLLOWUP.match(text)))) and prior["updated"]>=time.time()-1800:
+                            final=self.db.execute("SELECT id,sent_message_id FROM outgoing WHERE event_key=? AND target_chat_id=?",(f"agent:{prior['id']}:final",self.s.owner_user_id)).fetchone()
+                            latest=self.db.execute("SELECT MAX(id) FROM outgoing WHERE target_chat_id=? AND sent_message_id IS NOT NULL",(self.s.owner_user_id,)).fetchone()[0]
+                            if final and type(final["sent_message_id"]) is int and final["id"]==latest:
+                                reply=final["sent_message_id"]
                 if reply is not None and type(reply) is int and not NO.fullmatch(text):
                     prior=self.db.execute("""SELECT m.* FROM agent_missions m JOIN outgoing o ON o.event_key='agent:'||m.id||':final'
                         WHERE m.actor=? AND o.target_chat_id=? AND o.sent_message_id=? AND m.status IN ('answered','verified','blocked','uncertain','cancelled','expired')

@@ -571,6 +571,26 @@ def test_contextual_report_reply_starts_fast_plan_without_route(env,monkeypatch)
     assert len(e.model.calls)==1
 
 
+def test_plain_language_followup_not_bound_while_another_mission_is_active(env):
+    e=env
+    msg(e.a,244,"Старое поручение")
+    assert status(e,244)=="route"
+    # Keep an older mission active while a newer one is completed.
+    e.st.conn.execute("UPDATE agent_missions SET updated=? WHERE id=?",(time.time()+60,244))
+    assert e.a.missions.admit(245,"Проверь задачи")
+    route(e)
+    step(e,action("tasks"))
+    step(e)
+    step(e,action(kind="finish",message="Новые задачи проверены",evidence=[last_step(e,245)["id"]]))
+    assert status(e,245)=="answered"
+    assert status(e,244)=="route"
+    message={"chat":{"type":"private","id":OWNER},"from":{"id":OWNER}}
+    handled=e.a.missions.followup(246,"Сравни это с прошлой неделей",message)
+    assert handled is False
+    assert e.a.missions.row(246) is None
+    assert status(e,244)=="route"
+
+
 def test_file_ingestion_cross_tool_document_delivery(env,monkeypatch):
     e=env
     monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
@@ -2150,4 +2170,3 @@ def test_plain_language_followup_without_reply_inherits_latest_delivered_context
     assert ctx[0]["previous_mission"]==242
     assert "Задачи проверены" in ctx[0]["previous_answer"]
     assert ctx[0]["owner_followup"]=="Сравни это с прошлой неделей и объясни, что изменилось"
-    assert not e.st.conn.execute("SELECT 1 FROM agent_approvals WHERE mission_id=243").fetchone()

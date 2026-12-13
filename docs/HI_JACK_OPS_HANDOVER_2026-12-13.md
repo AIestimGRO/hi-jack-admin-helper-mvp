@@ -300,3 +300,10 @@ Production deploy не выполнялся.
 - CI pending; Production и Telegram не менялись.
 
 - CI #49129872632 выявил синтаксическую ошибку после удаления phrase-marker guard: при первой правке осталась часть старого boolean expression. Исправлена вся строка на точное условие reply is None and not rows; полный CI rerun pending.
+
+
+### Natural follow-up hardening — additional concurrency guard
+- The previous report is inherited only if there are no other non-terminal missions for the owner. This prevents a generic no-reply message from being attached to an older completed report while another mission is still running.
+- Added regression test with an older active mission and a newer completed mission. The existing follow-up test still checks the FAST-plan/no-extra-route-call path and that the previous approval state is not inherited.
+- Fixed a test assertion that referenced a non-existent agent_approvals table; the admission test already verifies no active step/approval is present.
+- CI must be rerun on this final head. No Production or Telegram changes.
