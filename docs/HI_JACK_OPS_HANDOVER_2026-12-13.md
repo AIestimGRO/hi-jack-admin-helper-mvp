@@ -301,3 +301,5 @@ Production deploy не выполнялся.
 - Privacy hardening: inventory_review now renders a strict whitelist of product/quantity/binding fields. It omits employee raw text, actor/source chat, and model-extraction source quotations; fingerprint still binds the private original record so stale changes are rejected.
 
 - CI #49129489763: Ruff обнаружил один F841 (неиспользуемая переменная в synthetic inventory test); удалена. Combined regression также отказал на lint. Полный rerun CI pending.
+
+- Combined regression #49130014190 выявил, что schema helper трактует второй аргумент I как optional flag: report_id/limit для inventory_review были ошибочно обязательными. Оба фильтра теперь optional; повторный CI pending.
