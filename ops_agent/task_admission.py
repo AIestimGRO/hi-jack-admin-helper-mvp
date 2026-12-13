@@ -18,7 +18,7 @@ INFINITIVE = re.compile(
     r"запланировать|доставить|починить|передать|купить|закупить|переслать)\b",re.I)
 REQUEST = re.compile(r"\b(?:нужно|надо|необходимо|пожалуйста|плиз|прошу|сможешь|можешь|можете|поручаю)\b",re.I)
 DISCUSSION = re.compile(r"\b(?:вспомнил|вспомнила|по-моему|по моему|не помнишь|не помните|наверное|как будто|сейчас прикинем|вроде)\b",re.I)
-DIRECT_BOT = re.compile(r"^\s*(?:джек\b|@hjackai_bot\b)",re.I)
+DIRECT_BOT = re.compile(r"^\s*джек\b|(?<!\w)@hjackai_bot\b|[,;:]\s*джек\b",re.I)
 
 def explicit_action(text):
     """Positive evidence in the source; never infer a task from 'решили' alone."""
