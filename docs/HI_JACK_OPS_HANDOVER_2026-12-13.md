@@ -299,3 +299,5 @@ Production deploy не выполнялся.
 - CI pending. No Production, iiko, model setting or API budget changes.
 
 - Privacy hardening: inventory_review now renders a strict whitelist of product/quantity/binding fields. It omits employee raw text, actor/source chat, and model-extraction source quotations; fingerprint still binds the private original record so stale changes are rejected.
+
+- CI #49129489763: Ruff обнаружил один F841 (неиспользуемая переменная в synthetic inventory test); удалена. Combined regression также отказал на lint. Полный rerun CI pending.
