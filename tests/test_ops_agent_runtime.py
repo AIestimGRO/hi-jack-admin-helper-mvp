@@ -554,6 +554,49 @@ def test_followup_to_finished_mission_starts_new_context_without_approvals(env):
     assert status(e,241)=="answered"
 
 
+def test_plain_language_followup_without_reply_inherits_latest_delivered_context(env):
+    e=env
+    msg(e.a,242,"Проверь задачи")
+    route(e)
+    step(e,action("tasks"))
+    step(e)
+    step(e,action(kind="finish",message="Задачи проверены",evidence=[last_step(e,242)["id"]]))
+    drain(e)
+    final=e.st.conn.execute("SELECT id,sent_message_id FROM outgoing WHERE event_key='agent:242:final'").fetchone()
+    assert final and final["sent_message_id"]
+    calls_before=len(e.model.calls)
+    # No reply_to_message and no hard-coded referential phrase.
+    msg(e.a,243,"Сравни это с прошлой неделей и объясни, что изменилось")
+    m=e.a.missions.row(243)
+    assert m["status"]=="plan" and m["tier"]=="fast" and m["active_step"] is None
+    assert len(e.model.calls)==calls_before
+    ctx=json.loads(m["context"])
+    assert ctx[0]["previous_mission"]==242
+    assert "Задачи проверены" in ctx[0]["previous_answer"]
+    assert ctx[0]["owner_followup"]=="Сравни это с прошлой неделей и объясни, что изменилось"
+    assert not e.st.conn.execute("SELECT 1 FROM agent_steps WHERE mission_id=243").fetchone()
+
+
+def test_plain_language_followup_not_bound_while_another_mission_is_active(env):
+    e=env
+    msg(e.a,244,"Старое поручение")
+    assert status(e,244)=="route"
+    # Keep an older mission active while a newer one is completed.
+    e.st.conn.execute("UPDATE agent_missions SET updated=? WHERE id=?",(time.time()+60,244))
+    assert e.a.missions.admit(245,"Проверь задачи")
+    route(e)
+    step(e,action("tasks"))
+    step(e)
+    step(e,action(kind="finish",message="Новые задачи проверены",evidence=[last_step(e,245)["id"]]))
+    assert status(e,245)=="answered"
+    assert status(e,244)=="route"
+    message={"chat":{"type":"private","id":OWNER},"from":{"id":OWNER}}
+    handled=e.a.missions.followup(246,"Сравни это с прошлой неделей",message)
+    assert handled is False
+    assert e.a.missions.row(246) is None
+    assert status(e,244)=="route"
+
+
 def test_contextual_report_reply_starts_fast_plan_without_route(env,monkeypatch):
     from unittest.mock import patch
     e=env
