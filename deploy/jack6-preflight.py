@@ -27,7 +27,8 @@ FLAG_KEYS=("HJOPS_AI_ENABLED","HJOPS_SENDING_ENABLED","HJOPS_OWNER_CONTROL_V2_EN
     "HJOPS_API_BUDGET_ENABLED","HJOPS_AGENT_ENABLED","HJOPS_AGENT_WRITE_ENABLED","HJOPS_AGENT_AUTO_REASONING",
     "HJOPS_AGENT_REVIEW_ENABLED","HJOPS_AGENT_LOCAL_WRITE_ENABLED","HJOPS_AGENT_DETERMINISTIC_ENABLED",
     "HJOPS_AGENT_SCHEDULE_WRITE_ENABLED","HJOPS_FILES_ENABLED","HJOPS_IIKO_ENABLED","HJOPS_JACKCLUB_ENABLED",
-    "HJOPS_JACKCLUB_READ_ENABLED","HJOPS_JACKCLUB_RATING_WRITE_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED")
+    "HJOPS_JACKCLUB_READ_ENABLED","HJOPS_JACKCLUB_RATING_WRITE_ENABLED","HJOPS_JACKCLUB_STAGE_WRITE_ENABLED",
+    "HJOPS_AGENT_SCHEDULE_WRITE_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED")
 UNITS=(SERVICE,"hjops-owner-worker.service","hjops-rating-worker.service","hjops-agent-worker.service",
        "hi-jack-ops-developer.service","hi-jack-ops-developer.timer","hi-jack-ops-dev-installer.service",
        "hi-jack-ops-dev-installer.timer","hi-jack-ops-updater.service","hi-jack-ops-updater.timer")
@@ -177,7 +178,7 @@ def inventory(list_models=False):
     units={n:unit(n) for n in UNITS}
     main_env=env_for(units[SERVICE].get("MainPID","0"))
     worker_env=env_for(units[AGENT_SERVICE].get("MainPID","0"))
-    effective=worker_env
+    effective=worker_env or main_env
     models={k:effective[k] for k in ("HJOPS_MODEL","HJOPS_DIALOGUE_MODEL","HJOPS_VOICE_MODEL","HJOPS_VISION_MODEL")
             if MODEL.fullmatch(effective.get(k,""))}
     result={"revision":run("git","-C",str(APP),"rev-parse","HEAD"),
@@ -192,18 +193,18 @@ def inventory(list_models=False):
             "configured_models":models,
             "flags":safe_flags(effective),
             "agent_configuration":agent_configuration(effective) if worker_env else {"status":"agent_worker_not_running"},
-            "configuration_present":{k:bool(effective.get(k)) for k in ("HJOPS_AGENT_MODELS_JSON","HJOPS_API_RATES_JSON",
+            "configuration_present":{k:bool(worker_env.get(k)) for k in ("HJOPS_AGENT_MODELS_JSON","HJOPS_API_RATES_JSON",
                 "HJOPS_AGENT_MISSION_USD","HJOPS_API_DAILY_USD","HJOPS_API_MONTHLY_USD","HJOPS_FOUNDATION_DB")},
-            "credential_present":{"AI":bool(effective.get("HJOPS_AI_API_KEY") or effective.get("OPENAI_API_KEY")),
-                "Mini_App_read":bool(effective.get("HJOPS_JACKCLUB_READ_TOKEN")),
-                "Mini_App_rating":bool(effective.get("HJOPS_JACKCLUB_RATING_WRITE_TOKEN")),
-                "Mini_App_schedule":bool(effective.get("HJOPS_JACKCLUB_SCHEDULE_WRITE_TOKEN"))},
+            "credential_present":{"AI":bool(worker_env.get("HJOPS_AI_API_KEY") or worker_env.get("OPENAI_API_KEY")),
+                "Mini_App_read":bool(worker_env.get("HJOPS_JACKCLUB_READ_TOKEN")),
+                "Mini_App_rating":bool(worker_env.get("HJOPS_JACKCLUB_RATING_WRITE_TOKEN")),
+                "Mini_App_schedule":bool(worker_env.get("HJOPS_JACKCLUB_SCHEDULE_WRITE_TOKEN"))},
             "database":database_info(effective),
             "foundation_database":foundation_database_info(effective),
             "free_bytes":{p:shutil.disk_usage(p).free for p in ("/opt","/var/lib","/root")},
             "python":run(str(APP/".venv/bin/python"),"--version")}
     if list_models:
-        result["api_catalog"]=available_models(effective) if worker_env else {"status":"agent worker not running; no request sent"}
+        result["api_catalog"]=available_models(worker_env) if worker_env else {"status":"agent worker not running; no request sent"}
     return result
 
 def main():

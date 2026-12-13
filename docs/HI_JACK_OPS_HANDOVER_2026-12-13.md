@@ -330,3 +330,6 @@ Production deploy не выполнялся.
 - Read the separate HJOPS_FOUNDATION_DB API ledger read-only: daily/monthly settled cost, unsettled reservations, counts and model/endpoint aggregates. Never expose mission keys or prompt content and never create/migrate the database from preflight.
 - Add unit tests for worker-vs-bot environment selection, configuration validation, budget aggregation and no-write/no-secret behavior.
 - Live VPS preflight and Telegram smoke test still require root access to the isolated staging VPS. No Production deploy or service restart is authorized by this code-only task.
+
+
+- Preflight implementation is being extended to inspect the separate Agent Core worker process rather than assuming its configuration is inherited from the Telegram bot process. The API budget ledger is in HJOPS_FOUNDATION_DB, separate from the operational database; the read-only report aggregates daily/monthly costs and unsettled reservations without exposing mission keys.
