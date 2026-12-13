@@ -254,8 +254,14 @@ def import_rows(result):
     if not result.publication_ready: raise ValueError('publication blockers or no registered participants')
     # Points and kills are calculated against ALL participants, including those
     # without a Mini App profile. Only registered participants are written.
-    return tuple({'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card}
-                 for p in result.importable_players)
+    partial=bool(result.omitted_players)
+    rows=[]
+    for p in result.importable_players:
+        row={'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card}
+        if partial:
+            row['Место']=p.place
+        rows.append(row)
+    return tuple(rows)
 
 @dataclass(frozen=True)
 class Approval:
