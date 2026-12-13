@@ -249,7 +249,8 @@ def test_verified_correction_computes_preview_without_apply_and_retains_prior_re
     old_by_id={x["user_id"]:x for x in old_rows}
     def preview(path,request):
         assert path=="/tournaments/131/rating/preview/"
-        rows=[{"user_id":by_card[x["Phone"][1:]],"points":x["ИГР Рейт"],"knockouts":x["ИГР Кил"]} for x in request["rows"]]
+        rows=[{"user_id":by_card[x["Phone"][1:]],"points":x["ИГР Рейт"],"knockouts":x["ИГР Кил"],"place":place}
+               for place,x in enumerate(request["rows"],1)]
         return {"preview_hash":"new-preview","rows":rows,
                 "delta":[{"user_id":x["user_id"],"points_delta":x["points"]-old_by_id[x["user_id"]]["points"],"knockouts_delta":0} for x in rows],
                 "prior_user_totals":[{"user_id":x["user_id"],"rating":10000,"knockouts":10,"rating_initial":0,"knockouts_initial":0} for x in rows]}
