@@ -276,3 +276,18 @@ Production deploy не выполнялся.
 - CI #49127712006 exposed one stale acceptance assertion in the legacy terminal-report test: it still expected the old `route` state. The implementation correctly enters `plan/fast`; updated the expected state and retained checks for context and no inherited write approval. Full CI rerun pending.
 
 - CI #49127963917: полный Pytest — 1395 passed, 1 failed. Единственная ошибка — неверный ожидаемый tournament_id в новом synthetic test (fixture фактически #132); исправлено на 132. Combined regression уже SUCCESS; полный CI rerun pending.
+
+
+## 13.12.2026 — актуальная контрольная точка после PR #91
+
+- Integration branch feature/jack62-deterministic-schedule; HEAD f6e7d78aa45bd98998e58c299013790ad4bbda9d.
+- PR #91 "JACK API efficiency: report-scoped budgets and contextual fast planning" merged (squash SHA f6e7d78aa45bd98998e58c299013790ad4bbda9d), code HEAD 99b6dbe4f2c692016995ef88198a58c102b10432.
+- CI #49128412994: Ruff, Compile, полный Pytest (1396 passed), pip-audit, Playwright E2E — SUCCESS. Combined regression #49128413036 — SUCCESS.
+- Уточнения по одному отчёту рейтинга используют общий mission budget key report-fact:<job_id>:<revision>, общий для владельца и Артёма. Действующие daily/monthly/role caps сохранены. В audit сохраняются requested/returned model, action, input/output/total tokens, facts, selections и resolution hash.
+- Контекстные ответы на доставленный отчёт/финал предыдущей миссии идут сразу в FAST planner вместо отдельного route+plan вызова. Planner может эскалировать по действующей tier policy. Новые context-free goals продолжают проходить route recognition; точные local workflows остаются бесплатными. Отдельная report-facts классификация other сразу передаёт цель в FAST plan без повторного router call.
+- Не менялись API budget ceilings, model settings, write permissions, approval gates, Production, Mini App, iiko или турнир #132. Реальный Telegram smoke test и live budget ledger ещё не проверены.
+- Предыдущая запись в блоке «JACK API cost and contextual continuation — next block» о pending CI историческая и заменена этой контрольной точкой.
+
+### Следующий доступный функциональный блок
+- Естественно-языковое управление физическими пересчётами: read-only список pending/unresolved, owner-only approve/cancel через существующий InventoryLedger, привязка действий к fingerprint и повторная проверка SKU/store/unit/срока. Подтверждение пишет только внутренний ledger наблюдений; iiko не изменяет. Требуется отдельный PR и тесты.
+- После него — staging Telegram smoke test, сверка Agent Core effective config, и проверка live API budget. Production deploy остаётся закрытым до серверного подтверждения и отдельного разрешения.
