@@ -332,3 +332,12 @@ Production deploy не выполнялся.
 - Tests cover worker-vs-bot environment selection, config validation, budget aggregation, secret redaction and no database writes. Previous PR #100 head b42c565a4debb77c7bed964527c5b0b55287369a passed CI #49131865178 and combined regression #49131865180; this rebased PR reruns them on the current integration head.
 - Live VPS preflight and Telegram smoke test have NOT been run in this chat: the preflight is intentionally root-only and read-only, and no VPS shell access is available here. No staging service restart, Telegram send, inference, iiko action or Production deploy was performed.
 - Next: run the preflight on the isolated staging VPS, inspect the sanitized output, then perform a controlled Telegram smoke test in the dedicated test chat. Production remains closed.
+
+
+## Read-only Telegram identity probe
+- The JACK6 preflight supports an explicit --check-telegram flag. It performs only HTTPS GET /getMe using the dedicated test bot token from the main bot process environment and verifies HJOPS_EXPECTED_BOT_USERNAME.
+- It does not call sendMessage, poll updates, remove webhooks, or expose the token. Without the flag no Telegram request is made. Output contains only status, bot numeric ID and username.
+- This is an identity check, not an end-to-end Telegram smoke test. A controlled message round-trip still requires the isolated test chat and an owner/operator action.
+
+
+- Added an opt-in, read-only Telegram getMe identity probe for the dedicated test bot. It verifies the configured expected username without sending messages or exposing the token. This remains a preflight identity check, not a message round-trip.

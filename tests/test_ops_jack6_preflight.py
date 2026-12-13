@@ -75,7 +75,8 @@ def test_inventory_reads_agent_worker_effective_environment_not_only_bot_env():
     from types import SimpleNamespace
     from unittest.mock import patch
     m=module()
-    main_env={"HJOPS_AGENT_ENABLED":"false","HJOPS_SENDING_ENABLED":"false"}
+    main_env={"HJOPS_AGENT_ENABLED":"false","HJOPS_SENDING_ENABLED":"false",
+              "HJOPS_TELEGRAM_BOT_TOKEN":"test-token","HJOPS_EXPECTED_BOT_USERNAME":"HJackAI_bot"}
     worker_env={
         "HJOPS_AGENT_ENABLED":"true","HJOPS_AGENT_WRITE_ENABLED":"false",
         "HJOPS_API_BUDGET_ENABLED":"true",
@@ -96,10 +97,62 @@ def test_inventory_reads_agent_worker_effective_environment_not_only_bot_env():
          patch.object(m.shutil,"disk_usage",return_value=SimpleNamespace(free=123)):
         result=m.inventory()
     assert result["main_bot"]["flags"]["HJOPS_AGENT_ENABLED"]=="false"
+    assert result["main_bot"]["credential_present"]=={"telegram_bot":True,"expected_username":True}
+    assert result["telegram_identity"]["status"]=="not_requested"
     assert result["agent_worker"]["active"] is True
     assert result["agent_worker"]["configuration"]["status"]=="valid"
     assert result["agent_configuration"]["profiles"]["fast"]["model"]=="gpt-6.2-sol"
     assert result["flags"]["HJOPS_AGENT_ENABLED"]=="true"
+
+
+def test_telegram_getme_probe_is_optional_read_only_and_redacts_token():
+    m=module()
+    token="123456789:abcdefghijklmnopqrstuvwxyz_1234567890"
+    env={"HJOPS_TELEGRAM_BOT_TOKEN":token,"HJOPS_EXPECTED_BOT_USERNAME":"@HJackAI_bot"}
+    class Response:
+        def __enter__(self):return self
+        def __exit__(self,*args):return False
+        def read(self,limit):
+            return json.dumps({"ok":True,"result":{"id":123456789,"is_bot":True,
+                "username":"HJackAI_bot"}}).encode()
+    class Opener:
+        def open(self,request,timeout):
+            assert request.get_method()=="GET"
+            assert request.full_url=="https://api.telegram.org/bot"+token+"/getMe"
+            assert timeout==10
+            return Response()
+    with patch.object(m,"build_opener",return_value=Opener()) as build:
+        result=m.telegram_identity(env)
+    assert result=={"status":"verified","username":"HJackAI_bot","id":123456789,
+                    "expected_username_match":True}
+    assert token not in json.dumps(result)
+    build.assert_called_once()
+    with patch.object(m,"build_opener") as build:
+        missing=m.telegram_identity({"HJOPS_TELEGRAM_BOT_TOKEN":token})
+        invalid=m.telegram_identity({"HJOPS_TELEGRAM_BOT_TOKEN":"not-a-token",
+                                     "HJOPS_EXPECTED_BOT_USERNAME":"HJackAI_bot"})
+    assert missing["status"]=="expected_username_not_configured"
+    assert invalid["status"]=="invalid_credential_format" and invalid["request_sent"] is False
+    build.assert_not_called()
+
+
+def test_telegram_getme_probe_reports_wrong_bot_without_exposing_token():
+    m=module()
+    token="123456789:abcdefghijklmnopqrstuvwxyz_1234567890"
+    class Response:
+        def __enter__(self):return self
+        def __exit__(self,*args):return False
+        def read(self,limit):
+            return json.dumps({"ok":True,"result":{"id":123456789,"is_bot":True,
+                "username":"DifferentBot"}}).encode()
+    class Opener:
+        def open(self,request,timeout):return Response()
+    with patch.object(m,"build_opener",return_value=Opener()):
+        result=m.telegram_identity({"HJOPS_TELEGRAM_BOT_TOKEN":token,
+                                    "HJOPS_EXPECTED_BOT_USERNAME":"HJackAI_bot"})
+    assert result["status"]=="wrong_bot_identity"
+    assert result["expected_username_match"] is False
+    assert token not in json.dumps(result)
 
 
 def test_model_catalog_rejects_non_https_and_embedded_credentials():
