@@ -2151,3 +2151,21 @@ def test_plain_language_followup_without_reply_inherits_latest_delivered_context
     assert "Задачи проверены" in ctx[0]["previous_answer"]
     assert ctx[0]["owner_followup"]=="Сравни это с прошлой неделей и объясни, что изменилось"
     assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals a JOIN agent_steps s ON s.id=a.step_id WHERE s.mission_id=243").fetchone()
+
+
+def test_plain_language_followup_does_not_bind_while_another_mission_is_active(env):
+    e=env
+    msg(e.a,252,"Проверь задачи")
+    route(e)
+    step(e,action("tasks"))
+    step(e)
+    step(e,action(kind="finish",message="Задачи проверены",evidence=[last_step(e,252)["id"]]))
+    drain(e)
+    final=e.st.conn.execute("SELECT id,sent_message_id FROM outgoing WHERE event_key='agent:252:final'").fetchone()
+    assert final and final["sent_message_id"]
+    # A non-waiting plan/execute mission must also block implicit continuation.
+    e.a.missions.admit(253,"Другая активная миссия")
+    e.a.missions.set(253,"plan",tier="fast",recommended="fast")
+    msg(e.a,254,"Сравни это с прошлой неделей и объясни, что изменилось")
+    assert e.a.missions.row(254) is None
+    assert e.a.missions.row(253)["status"]=="plan"

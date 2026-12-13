@@ -361,11 +361,13 @@ class MissionDesk:
             else:
                 last=self.db.execute("SELECT MAX(id) FROM outgoing WHERE target_chat_id=? AND sent_message_id IS NOT NULL",(self.s.owner_user_id,)).fetchone()[0]
                 pairs=[(m,r) for m,r in pairs if len(pairs)==1 and r["id"]==last]
+            active_missions=self.db.execute("SELECT * FROM agent_missions WHERE actor=? AND status NOT IN (?,?,?,?,?,?) ORDER BY id DESC",
+                                            (self.s.owner_user_id,*TERMINAL)).fetchall()
             # A referential question before the result is available must not
             # start an unrelated mission. At a model-selection card it can
             # amend the analysis scope without changing the model approval.
             if REFERENTIAL.match(text):
-                active=self.db.execute("SELECT * FROM agent_missions WHERE actor=? AND status NOT IN (?,?,?,?,?,?) ORDER BY id DESC",(self.s.owner_user_id,*TERMINAL)).fetchall()
+                active=active_missions
                 if reply is not None:
                     active=[m for m in active if (r:=self.delivered(m)) and r["sent_message_id"]==reply]
                 if active and (len(active)!=1 or active[0]["status"]!="wait_question"):
@@ -385,7 +387,7 @@ class MissionDesk:
                     self.notify(i,f"followup:{update}",f"Миссия #{i} ещё не завершена. Отвечу по фактическим результатам после её завершения. Новый вопрос не запущен; при необходимости ответь на итоговый отчёт.")
                     return True
             if len(pairs)!=1:
-                if reply is None and not rows:
+                if reply is None and not rows and not active_missions:
                     # Bind to the latest mission AND latest delivered private
                     # message. Never guess past an intervening card/notification.
                     prior=self.db.execute("SELECT * FROM agent_missions WHERE actor=? ORDER BY id DESC LIMIT 1",(self.s.owner_user_id,)).fetchone()
