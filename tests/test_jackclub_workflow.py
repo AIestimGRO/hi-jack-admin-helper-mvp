@@ -43,7 +43,7 @@ class ReviewTests(unittest.TestCase):
             imported=list(read_sheet(p,'Импорт'))
             self.assertEqual(len(imported),2)
             self.assertEqual(imported[1][1]['C'],'7'+C2)
-            self.assertEqual(imported[1][1]['D'],3)
+            self.assertEqual(imported[1][1]['D'],'3')
             check=str(list(read_sheet(p,'Проверка')))
             self.assertIn('ЧАСТИЧНЫЙ ИМПОРТ ДОСТУПЕН',check)
             self.assertIn('Частичная загрузка',check)
