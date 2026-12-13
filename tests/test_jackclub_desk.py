@@ -124,14 +124,17 @@ class DeskTests(unittest.TestCase):
         from unittest.mock import Mock
         from types import SimpleNamespace
         from ops_agent.jackclub.desk import ClubDesk
-        from test_jackclub import calc,ev,C2
+        from test_jackclub import calc,ev,C,C2
+        from ops_agent.jackclub.engine import Issue
 
         result=calc([
             ev('Энтри',1,c='',order='unlinked'),
             ev('Финишгейм',90,c='',order='unlinked'),
-            ev('Энтри',2,c=C2,order='known'),
+            ev('Энтри',2,c=C,order='unknown'),
+            ev('Финишгейм',80,c=C,order='unknown'),
+            ev('Энтри',3,c=C2,order='known'),
             ev('Финишгейм',60,c=C2,order='known'),
-        ],known=(C2,),include_missing_card=True)
+        ],known=(C2,),source_issues=(Issue('unlinked_participant','unlinked','Owner confirmed',False),))
         self.assertTrue(result.publication_ready)
         desk=ClubDesk.__new__(ClubDesk)
         desk.s=SimpleNamespace(owner_user_id=456)
