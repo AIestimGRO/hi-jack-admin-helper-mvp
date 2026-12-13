@@ -123,8 +123,14 @@ def _unlinked_text(desk,p,candidates,numbers,selections):
             "публикация в Mini App и создание профиля не выполняются.")
 
 def _start_unlinked(desk,update,message,chat,sender,text):
-    reports,_=legacy.candidate_reports(desk,sender,message)
-    tid=re.search(r"(?:турнир\s*)?(?:№|#)\s*(\d{1,8})\b",text,re.I)
+    try:
+        reports,_=legacy.candidate_reports(desk,sender,message)
+    except (ValueError,TypeError,KeyError,OSError,RuntimeError):
+        if desk.store.record_update(update):
+            desk.queue(f"resolution-unlinked-source-error:{update}",chat,
+                       "Не удалось проверить актуальный Excel. Рейтинг не изменён. Ответь на последнее сообщение с отчётом и повтори уточнение.")
+        return True
+    tid=re.search(r"(?:турнир\\s*)?(?:№|#)\\s*(\\d{1,8})\\b",text,re.I)
     if tid:
         reports=[item for item in reports if str(item[2].get("tid"))==tid.group(1)]
     if not reports:
@@ -137,33 +143,35 @@ def _start_unlinked(desk,update,message,chat,sender,text):
             desk.queue(f"resolution-unlinked-ambiguous:{update}",chat,
                        "Нашёл несколько отчётов или устаревшую версию. Ответь именно на нужный Excel с рейтингом. Ничего не изменено.")
         return True
-    _,job,p,doc,revision=reports[0]
-    result,_=archived(desk.archive(),doc["artifact"],doc["file_hash"],p["tid"])
-    candidates=_unlinked_issues(result)
-    if not candidates:
-        if desk.store.record_update(update):
-            desk.queue(f"resolution-unlinked-none:{update}",chat,
-                       "В актуальном отчёте нет блокировок по отсутствующей карте или профилю. Остальные вопросы перечислены в Excel. Рейтинг не изменён.")
-        return True
-    numbers=_parse_numbers(text,candidates)
-    if numbers is None and len(candidates)==1:
-        numbers=[candidates[0][0]]
-    allowed={n for n,_ in candidates}
-    if numbers is not None and (not numbers or not set(numbers)<=allowed):
-        if desk.store.record_update(update):
-            desk.queue(f"resolution-unlinked-invalid:{update}",chat,
-                       "Можно выбрать только вопросы об отсутствующей карте или профиле: "+", ".join(f"№{n}" for n in sorted(allowed))+". Рейтинг не изменён.")
-        return True
     if not desk.store.record_update(update):
         return True
-    ensure_schema(desk.db)
-    selections=_selections(numbers or [])
-    thread=desk.db.execute("""INSERT INTO jc_resolution_dialogue(actor,job_id,revision,artifact,file_hash,pair,name,selections,last_update)
-        VALUES(?,?,?,?,?,?,?,?,?)""",
-        (sender,job["id"],revision,doc["artifact"],doc["file_hash"],json.dumps(numbers or []),
-         UNLINKED_DRAFT,json.dumps(selections),update)).lastrowid
-    response=_unlinked_text(desk,p,candidates,numbers or [],selections)
-    desk.queue(f"resolution:{thread}:{update}",chat,response)
+    _,job,p,doc,revision=reports[0]
+    try:
+        result,_=archived(desk.archive(),doc["artifact"],doc["file_hash"],p["tid"])
+        candidates=_unlinked_issues(result)
+        if not candidates:
+            desk.queue(f"resolution-unlinked-none:{update}",chat,
+                       "В актуальном отчёте нет блокировок по отсутствующей карте или профилю. Остальные вопросы перечислены в Excel. Рейтинг не изменён.")
+            return True
+        numbers=_parse_numbers(text,candidates)
+        if numbers is None and len(candidates)==1:
+            numbers=[candidates[0][0]]
+        allowed={n for n,_ in candidates}
+        if numbers is not None and (not numbers or not set(numbers)<=allowed):
+            desk.queue(f"resolution-unlinked-invalid:{update}",chat,
+                       "Можно выбрать только вопросы об отсутствующей карте или профиле: "+", ".join(f"№{n}" for n in sorted(allowed))+". Рейтинг не изменён.")
+            return True
+        ensure_schema(desk.db)
+        selections=_selections(numbers or [])
+        thread=desk.db.execute("""INSERT INTO jc_resolution_dialogue(actor,job_id,revision,artifact,file_hash,pair,name,selections,last_update)
+            VALUES(?,?,?,?,?,?,?,?,?)""",
+            (sender,job["id"],revision,doc["artifact"],doc["file_hash"],json.dumps(numbers or []),
+             UNLINKED_DRAFT,json.dumps(selections),update)).lastrowid
+        response=_unlinked_text(desk,p,candidates,numbers or [],selections)
+        desk.queue(f"resolution:{thread}:{update}",chat,response)
+    except (ValueError,TypeError,KeyError,OSError,RuntimeError):
+        desk.queue(f"resolution-unlinked-refused:{update}",chat,
+                   "Не удалось безопасно связать участника с одним игровым заказом или проверить исходные строки. Рейтинг не изменён; ничего не исключено из банка. Нужна сверка Excel и исходного заказа.")
     return True
 
 def handle(desk,update,message,chat,sender,text):
