@@ -154,3 +154,14 @@ def test_tool_binding_and_private_name_render(env,monkeypatch):
     next_ctx=mission_context(st.conn,101,msg(3001,"А что дальше?",79),"А что дальше?")
     assert "Тестовый Игрок" not in str(next_ctx) and "[[P1]]" in str(next_ctx)
     assert any(x.get("report_message_id")==77 and x.get("report_revision")==1 for x in next_ctx)
+
+
+def test_semantic_context_binds_report_without_keyword_and_omits_private_caption(env):
+    a,st,report=env
+    oid=report(4,126,1,77)
+    st.conn.execute("UPDATE outgoing SET text=? WHERE id=?",("Private original comment: пересадка за стол",oid))
+    message=msg(2001,"Это был тот же человек.")
+    ctx=mission_context(st.conn,101,message,"Это был тот же человек.",semantic=True)
+    assert ctx[0]["tournament_id"]==126 and ctx[0]["context_candidate"]
+    assert "пересадка" not in str(ctx)
+    assert mission_context(st.conn,101,message,"Это был тот же человек.")==[]

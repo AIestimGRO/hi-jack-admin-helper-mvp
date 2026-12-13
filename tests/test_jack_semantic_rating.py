@@ -58,10 +58,14 @@ def test_explicit_link_and_entry_classification(case,classification,entry_count)
 @pytest.mark.parametrize("change",["bad_ref","wrong_issue","source_change","wrong_classification"])
 def test_invalid_link_is_rejected(case,change):
     archive,p,rows,old,selection=case
-    if change=="bad_ref":selection["player_ref"]="P9999"
-    if change=="wrong_issue":selection["issues"]=[999]
-    if change=="source_change":p["source_events_hash"]="changed"
-    if change=="wrong_classification":selection["entry_treatment"]="guess"
+    if change=="bad_ref":
+        selection["player_ref"]="P9999"
+    if change=="wrong_issue":
+        selection["issues"]=[999]
+    if change=="source_change":
+        p["source_events_hash"]="changed"
+    if change=="wrong_classification":
+        selection["entry_treatment"]="guess"
     with pytest.raises(ValueError):
         resolution(archive,p,[selection],123)
 
@@ -71,7 +75,7 @@ def test_replay_rejects_existing_identity_and_changed_source(case):
     with pytest.raises(ValueError):
         apply_corrections([replace(e,card=OTHER) if e.order=="b" else e for e in rows],patches,START,END)
     with pytest.raises(ValueError):
-        apply_corrections(rows[:-2]+[rows[-1]],patches,START,END)
+        apply_corrections([e for e in rows if e.source_id!="b2"],patches,START,END)
 
 def test_missing_order_evidence_reports_comment_without_leaking_text(case):
     archive,p,rows,old,selection=case
@@ -79,3 +83,13 @@ def test_missing_order_evidence_reports_comment_without_leaking_text(case):
     item=next(i for i in details(old,snapshot) if i["code"]=="missing_card")
     assert "комментарий есть" in item["detail"] and "пересадка" not in item["detail"]
     assert "Реэнтри ×1" in item["detail"]
+
+def test_private_caption_displays_comment_and_exact_question(case):
+    from ops_agent.owner_report_context import private_order_text
+    archive,p,rows,old,selection=case
+    _,snapshot=archive.load(p["artifact"])
+    text=private_order_text(old,snapshot)
+    assert "Комментарий: пересадка" in text
+    assert "заказ b" in text and "Игровые строки (3)" in text
+    assert "Ответь своими словами" in text
+    assert "Открыт: не передано" in text

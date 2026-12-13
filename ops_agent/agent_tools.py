@@ -328,7 +328,8 @@ class DomainTools:
                 if m["actor"]!=self.s.owner_user_id:
                     raise ValueError("unauthorized mission")
                 refs={(x.get("tournament_id"),x.get("report_revision")) for x in json.loads(m["context"])
-                      if isinstance(x,dict) and type(x.get("report_message_id")) is int}
+                      if isinstance(x,dict) and type(x.get("report_message_id")) is int
+                      and (not x.get("context_candidate") or x.get("tournament_id")==a["tournament_id"])}
                 if refs and refs!={(a["tournament_id"],a["revision"])}:
                     raise ValueError("report receipt is for another revision")
         return j,p

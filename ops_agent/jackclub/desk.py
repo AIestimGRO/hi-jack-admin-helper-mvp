@@ -564,7 +564,7 @@ class ClubDesk:
         else:
             self.reviews().invalidate(p["tid"],actor)
             self.save(i,"blocked",p,actor)
-            from ..owner_report_context import caption_summary
+            from ..owner_report_context import caption_summary,private_order_text
             summary=caption_summary(result)
             if summary: text+="\n"+summary+"\n"
             hard_blockers=result.publication_blockers
@@ -575,13 +575,31 @@ class ClubDesk:
                 blocked_reason="В Mini App нет ни одного активного профиля для загрузки. Участники без профиля остаются в расчёте, банке и местах, но отправлять пока нечего."
             else:
                 blocked_reason="Предварительный импорт не подтверждён. Нужна повторная проверка."
-            self.doc(i,p,self.artem,text+" "+blocked_reason+" Проверь исходные данные.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
+            order_note=""
+            if any(issue.blocking and issue.code=="missing_card" for issue in result.issues):
+                try:
+                    archived_result,snapshot=self.archive().load(p["artifact"])
+                    order_note=private_order_text(archived_result,snapshot,max_chars=max(200,950-len(text)-len(blocked_reason)))
+                except (ValueError,TypeError,KeyError,OSError,AttributeError):
+                    order_note="Заказ без карты: детали и комментарий в исходных строках Excel; архив для краткой карточки не подтверждён."
+            # The full missing-order evidence is private, not posted to STAFF
+            # or other reviewers. Other blockers remain intact.
+            artem_text=text+" "+blocked_reason
+            if order_note:
+                artem_text+="\n"+order_note
+            else:
+                artem_text+=" Проверь исходные данные."
+            self.doc(i,p,self.artem,artem_text[:1000],[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             unlinked_count=sum(1 for issue in result.issues if issue.blocking and issue.code in ("missing_card","unknown_player"))
             for reviewer in sorted(self.approvers-{self.artem}):
                 owner_text=text+" "+blocked_reason
                 if reviewer==self.s.owner_user_id and unlinked_count and hard_blockers:
-                    owner_text+="\nУчастники без активного профиля/номера могут быть пропущены при частичной загрузке: они останутся в расчёте, банке и местах, а остальные получат рейтинг. Сначала нужно устранить остальные блокирующие ошибки. Создавать профиль не требуется."
-                self.doc(i,p,reviewer,owner_text,[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
+                    owner_text+="\nИгрок без активного профиля может быть пропущен при частичной загрузке, но заказ без карты требует идентификации. Сначала нужно устранить остальные блокирующие ошибки. Создавать профиль не требуется."
+                if reviewer==self.s.owner_user_id and order_note:
+                    # Preserve the question and its source evidence before
+                    # the general policy summary, within Telegram's caption limit.
+                    owner_text=text+"\n"+order_note+"\n"+blocked_reason+" Игрок без профиля учтён в местах при частичной загрузке. Сначала нужно устранить остальные блокирующие ошибки. Создавать профиль не требуется."
+                self.doc(i,p,reviewer,owner_text[:1000],[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             self.queue(f"rating-blocked:{i}:{p['revision']}",self.staff,f"Артём, расчёт #{p['tid']} требует проверки. Excel поставлен в очередь личной доставки.")
     def publish_rating(self,i,p,actor):
         a=self.archive();result,snapshot=a.load(p["artifact"]);fh=a.file_hash(p["artifact"])
