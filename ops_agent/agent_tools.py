@@ -330,6 +330,7 @@ class DomainTools:
         return result({"date":str(today),"stock_at":data.get("stock_at"),
             "catalog_at":data.get("catalog_at"),"stock_coverage":data.get("stock_coverage"),
             "coverage":data.get("coverage"),"horizon_days":data.get("horizon_days"),
+            "calendar_available":data.get("calendar_available",False),
             "method":data.get("method"),"items":items,"items_total":len(forecast),
             "items_truncated":len(recommended)>20 or len(blocked)>20,"baskets":basket_rows,
             "suppliers":safe_suppliers,"supplier_policy_configured":bool(safe_suppliers),

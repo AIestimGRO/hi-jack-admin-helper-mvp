@@ -241,3 +241,5 @@ Production deploy не выполнялся.
 - Supplier search supports both internal supplier key and the approved display name; category/product queries also include the matching supplier basket. Agent output whitelists supplier fields and does not expose arbitrary contact fields from the policy object.
 
 - Refactor before merge: the Agent Core supply tool no longer instantiates the HTTP Control adapter (whose constructor initializes/commits its own runtime). Stock reading and supply forecast are extracted as shared deterministic functions and reused by both Control and Agent Core, avoiding adapter duplication and preserving the same cache, supplier policy, and calculation. Tournament calendar remains optional; if unavailable, the forecast is explicitly a baseline without calendar split.
+
+- The supply tool now reports whether a complete tournament calendar was actually available; if not, the planner must label its result as a baseline without tournament-day adjustment. Added helper-level regression for cached sales coverage, supplier directory, tournament-day split and the no-calendar baseline.

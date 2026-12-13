@@ -183,14 +183,16 @@ def build_supply_forecast(d,stock,calendar,today):
         _,c30=day_rows(db,d.org,"sales",today-timedelta(days=30),today)
         _,c7=day_rows(db,d.org,"sales",today-timedelta(days=7),today)
         invoices,_=day_rows(db,d.org,"invoices",today-timedelta(days=90),today)
+    calendar_available=calendar is not None and not calendar.get("truncated")
     past=future=None
-    if calendar is not None and not calendar.get("truncated"):
+    if calendar_available:
         dates=[(datetime.fromisoformat(x["started_at"]).astimezone(MSK).date(),
                 str(x["status"]).upper()) for x in calendar.get("items",[])]
         past={day for day,status in dates if day<today and status=="INACTIVE"}
         future={day for day,status in dates if day>=today and status=="ACTIVE"}
     result=plan_supply(stock,catalog,sales,invoices,policy,today,{7:c7,30:c30,90:c90},past,future)
     return {**result,"suppliers":policy.get("suppliers",{}),"mode":"planning_only",
+            "calendar_available":calendar_available,
             "stock_at":stock["stock_at"],"catalog_at":stock["catalog_at"],
             "stock_coverage":stock["coverage"],"off_ledger_items":policy.get("off_ledger_items",{}),
             "notice":"Расчетные черновики, не заказы. Цена и упаковка требуют проверки. Фактическое наличие подтверждает сотрудник."}
