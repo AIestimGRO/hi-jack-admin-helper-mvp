@@ -274,3 +274,5 @@ Production deploy не выполнялся.
 - Added regression coverage that a direct report reply and an unrelated owner goal routed from the report use a single FAST planner call rather than a redundant route call. The test verifies report context stays attached and no approval permissions are carried over.
 
 - CI #49127712006 exposed one stale acceptance assertion in the legacy terminal-report test: it still expected the old `route` state. The implementation correctly enters `plan/fast`; updated the expected state and retained checks for context and no inherited write approval. Full CI rerun pending.
+
+- CI #49127963917: полный Pytest — 1395 passed, 1 failed. Единственная ошибка — неверный ожидаемый tournament_id в новом synthetic test (fixture фактически #132); исправлено на 132. Combined regression уже SUCCESS; полный CI rerun pending.
