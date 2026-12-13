@@ -245,3 +245,8 @@ Production deploy не выполнялся.
 - The supply tool now reports whether a complete tournament calendar was actually available; if not, the planner must label its result as a baseline without tournament-day adjustment. Added helper-level regression for cached sales coverage, supplier directory, tournament-day split and the no-calendar baseline.
 
 - CI #49126290181: Ruff caught two E701 formatting issues in the new helper regression test; corrected. Combined regression #49126290233 SUCCESS; E2E SUCCESS on the previous code head, full backend rerun pending.
+
+
+### Естественные продолжения миссий — тесты
+- Добавлен регрессионный сценарий: после доставленного результата владелец отправляет обычную фразу без reply и без заранее заданного маркера («Сравни это с прошлой неделей и объясни, что изменилось»). Проверяется привязка к последнему финалу и передача предыдущего ответа как контекста новой миссии.
+- Сценарий не выдаёт старое согласование/разрешение на запись; новый запрос проходит обычный Agent Core route/plan и все действующие проверки. Проверка Telegram/Production не заменяется этим unit test.
