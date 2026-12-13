@@ -131,7 +131,7 @@ class DeskTests(unittest.TestCase):
             ev('Финишгейм',90,c='',order='unlinked'),
             ev('Энтри',2,c=C2,order='known'),
             ev('Финишгейм',60,c=C2,order='known'),
-        ],known=(C2,))
+        ],known=(C2,),include_missing_card=True)
         self.assertTrue(result.publication_ready)
         desk=ClubDesk.__new__(ClubDesk)
         desk.s=SimpleNamespace(owner_user_id=456)
@@ -209,9 +209,9 @@ class DeskTests(unittest.TestCase):
 
         desk.finish_rating(9,p,456,result)
         texts={call.args[2]:call.args[3] for call in desk.doc.call_args_list}
-        self.assertIn("номер одного нет в базе",texts[456])
-        self.assertIn("«оба»",texts[456])
-        self.assertIn("профиль создавать не нужно",texts[456])
-        self.assertNotIn("номер одного нет в базе",texts[789])
-        self.assertNotIn("номер одного нет в базе",texts[123])
-        self.assertIn("Импорт заблокирован",texts[456])
+        self.assertIn("частичной загрузке",texts[456])
+        self.assertIn("Сначала нужно устранить остальные блокирующие ошибки",texts[456])
+        self.assertIn("Создавать профиль не требуется",texts[456])
+        self.assertNotIn("частичной загрузке",texts[789])
+        self.assertNotIn("частичной загрузке",texts[123])
+        self.assertIn("Импорт пока не готов",texts[456])
