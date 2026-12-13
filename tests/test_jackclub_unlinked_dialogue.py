@@ -140,3 +140,37 @@ def test_unlinked_resolution_reports_stale_archive_without_crashing_or_mutating_
         assert dialogue.handle(desk,20,message,OWNER,OWNER,"номер одного нет в базе")
     assert "Рейтинг не изменён" in desk.queue.call_args.args[2]
     desk.accept_report_resolution.assert_not_called()
+
+def test_explicit_tournament_number_selects_matching_blocked_report():
+    db=sqlite3.connect(":memory:")
+    db.row_factory=sqlite3.Row
+    p131={"tid":131,"revision":1,"artifact":"artifact-131","file_hash":"hash-131"}
+    p132={"tid":132,"revision":3,"artifact":"artifact-132","file_hash":"hash-132"}
+    report131={"id":8,"state":"blocked"}
+    report132={"id":9,"state":"blocked"}
+    doc131={"artifact":"artifact-131","file_hash":"hash-131"}
+    doc132={"artifact":"artifact-132","file_hash":"hash-132"}
+    result=SimpleNamespace(issues=[
+        issue("missing_card","ORDER-132"),
+        issue("unknown_player","79990001122"),
+    ])
+    desk=SimpleNamespace(
+        cfg=True,s=SimpleNamespace(owner_user_id=OWNER,sending_enabled=True),artem=201,
+        db=db,store=SimpleNamespace(record_update=Mock(return_value=True)),queue=Mock(),
+        get=Mock(return_value=("rating","blocked",p132)),archive=Mock(),
+        accept_report_resolution=Mock(),
+    )
+    reports=[
+        (None,report131,p131,doc131,1),
+        (None,report132,p132,doc132,3),
+    ]
+    message={"chat":{"id":OWNER,"type":"private"},"from":{"id":OWNER,"is_bot":False}}
+    with (
+        patch.object(dialogue.legacy,"authorized",return_value=True),
+        patch.object(dialogue.legacy,"candidate_reports",return_value=(reports,False)),
+        patch.object(dialogue,"receipt",return_value=None),
+        patch.object(dialogue,"archived",return_value=(result,{})) as read_archive,
+    ):
+        assert dialogue.handle(desk,30,message,OWNER,OWNER,"турнир #132 номер одного нет в базе")
+    read_archive.assert_called_once_with(desk.archive.return_value,"artifact-132","hash-132",132)
+    assert "Турнир #132" in desk.queue.call_args.args[2]
