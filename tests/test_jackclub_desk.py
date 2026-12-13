@@ -205,6 +205,7 @@ class DeskTests(unittest.TestCase):
             issues=[SimpleNamespace(blocking=True,code="missing_card"),
                     SimpleNamespace(blocking=True,code="unknown_player")],
             players=[],bank=5000,ready=False,publication_ready=False,
+            publication_blockers=(SimpleNamespace(code="finish_count"),),importable_players=(),
         )
 
         desk.finish_rating(9,p,456,result)
