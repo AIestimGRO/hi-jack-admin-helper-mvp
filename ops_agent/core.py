@@ -780,18 +780,16 @@ class OperationsAgent:
         finding = None
         if not private_owner:
             # Do not spend a model call classifying every ordinary group message.
-            # Only explicit work language or an anchored reply to an existing task
-            # can create/amend work. Direct requests to JACK are handled by the
-            # separate dialogue path below and must not be analysed twice.
+            # Only explicit work language, a high-signal incident, or an
+            # anchored task reply needs classification. Direct JACK mentions
+            # use the dialogue path when that chat is enabled; otherwise retain
+            # the existing classifier path without inventing a second dialogue.
             from .task_admission import explicit_action,incident_signal
             direct_jack=self.dialogue._direct(staff_text,message)
             dialogue_here=(self.settings.dialogue_enabled and chat_id in self.settings.dialogue_chat_ids)
-            should_classify = bool(contextual or (
-                role in {"operations","staff","dealer"} and (
-                    explicit_action(staff_text)
-                    or (direct_jack and not dialogue_here)
-                    or (incident_signal(staff_text) and not (direct_jack and dialogue_here))
-                )
+            work_signal=explicit_action(staff_text) or (incident_signal(staff_text) and not direct_jack)
+            should_classify = bool(contextual or (direct_jack and not dialogue_here) or (
+                role in {"operations","staff","dealer"} and work_signal
             ))
             if should_classify:
                 analyzer = self.strategy_analyzer if strategic else self.analyzer
