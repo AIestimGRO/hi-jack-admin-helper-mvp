@@ -175,9 +175,17 @@ def resolve_identity(old,snapshot,users,name):
     return {"player_ref":f"R{roster.index(identity)+1}","place":None}
 
 
+def _assertive(text):
+    """Questions, hedges and uncertainty are not authorization facts."""
+    value=norm(text)
+    return "?" not in str(text) and not any(re.search(p,value) for p in (
+        r"\bможет\b",r"\bвозможно\b",r"\bнаверное\b",r"\bкажется\b",
+        r"\bпохоже\b",r"\bвроде\b",r"\bсомневаюсь\b",r"\bне\s+уверен\w*",
+        r"\bне\s+знаю\b",r"\bли\b"))
+
 def _explicit_place(text,place):
-    """A model-extracted rank must be visibly grounded in the human's words."""
-    if type(place) is not int or not 1<=place<=999:
+    """A model-extracted rank must be visibly grounded in an assertive human statement."""
+    if type(place) is not int or not 1<=place<=999 or not _assertive(text):
         return False
     value=norm(text)
     digit=str(place)
@@ -195,6 +203,8 @@ def _explicit_place(text,place):
 
 def _explicit_entry_evidence(text,kind):
     """Require a positive human statement, not an LLM guess from row counts."""
+    if not _assertive(text):
+        return False
     value=norm(text)
     if kind=="repeat_entry":
         positive=(
@@ -222,6 +232,8 @@ def _explicit_entry_evidence(text,kind):
 
 def _explicit_unregistered_player(text):
     """A distinct participant is unlinked only when the human says no account exists."""
+    if not _assertive(text):
+        return False
     value=norm(text)
     distinct=any(re.search(p,value) for p in (
         r"\bотдельн\w*\s+(?:игрок\w*|участник\w*)",
@@ -245,6 +257,8 @@ def _explicit_unregistered_player(text):
     return distinct and unregistered and not contradicted
 
 def _affirmative_confirmation(text):
+    if not _assertive(text):
+        return False
     value=norm(text)
     positive=any(re.search(p,value) for p in (
         r"\bда\b",r"\bверно\b",r"\bточно\b",r"\bподтверждаю\b",
@@ -283,11 +297,14 @@ def selections(data,row,old,snapshot,users):
             if f["name"]:
                 if not isinstance(f["name"],str) or norm(f["name"]) not in norm(human_context):
                     raise ValueError("name not supplied by human")
-                if norm(f["name"]) not in norm(row["utterance"]) and not _affirmative_confirmation(quote):
+                if norm(f["name"]) in norm(row["utterance"]):
+                    if not _assertive(row["utterance"]):
+                        raise ValueError("identity is posed as a question or uncertainty")
+                elif not _affirmative_confirmation(row["utterance"]):
                     raise ValueError("historical name needs an affirmative current confirmation")
                 ref=resolve_identity(old,snapshot,users,f["name"])["player_ref"]
             else:
-                if type(f["place"]) is not int or f["place"]<=0 or not _explicit_place(quote,f["place"]):
+                if type(f["place"]) is not int or f["place"]<=0 or not _explicit_place(row["utterance"],f["place"]):
                     raise ValueError("place not explicitly stated by human")
                 refs=[f"P{n}" for n,p in enumerate(old.players,1) if p.place==f["place"] and card(p.card)]
                 if len(refs)!=1:
@@ -296,15 +313,15 @@ def selections(data,row,old,snapshot,users):
             s={"kind":"link_missing_order","issues":nums,"player_ref":ref}
             if f["entry_treatment"]!="none":
                 if (f["entry_treatment"] not in ("repeat_entry","duplicate_entry")
-                        or not _explicit_entry_evidence(quote,f["entry_treatment"])):
+                        or not _explicit_entry_evidence(row["utterance"],f["entry_treatment"])):
                     raise ValueError("entry classification is not explicit in the human statement")
                 s["entry_treatment"]=f["entry_treatment"]
         else:
             if f["name"] or f["place"] or f["entry_treatment"]!="none":
                 raise ValueError("unexpected identity or classification")
-            if f["kind"]=="separate" and not _explicit_unregistered_player(quote):
+            if f["kind"]=="separate" and not _explicit_unregistered_player(row["utterance"]):
                 raise ValueError("separate participant requires explicit no-profile evidence")
-            if f["kind"] in ("repeat_entry","duplicate_entry") and not _explicit_entry_evidence(quote,f["kind"]):
+            if f["kind"] in ("repeat_entry","duplicate_entry") and not _explicit_entry_evidence(row["utterance"],f["kind"]):
                 raise ValueError("entry classification is not explicit in the human statement")
             kind={"separate":"unlinked_participant","repeat_entry":"repeat_entry","duplicate_entry":"duplicate_entry"}.get(f["kind"])
             if not kind:
