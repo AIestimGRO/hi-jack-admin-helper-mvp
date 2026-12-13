@@ -140,7 +140,7 @@ def _start_unlinked(desk,update,message,chat,sender,text):
             desk.queue(f"resolution-unlinked-ambiguous:{update}",chat,
                        "Нашёл несколько отчётов или устаревшую версию. Ответь именно на нужный Excel с рейтингом. Ничего не изменено.")
         return True
-    job,p,doc,revision=reports[0]
+    _,job,p,doc,revision=reports[0]
     result,_=archived(desk.archive(),doc["artifact"],doc["file_hash"],p["tid"])
     candidates=_unlinked_issues(result)
     if not candidates:
