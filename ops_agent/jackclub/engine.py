@@ -139,9 +139,11 @@ class Result:
         return tuple(p for p in self.players if p.card not in imported)
 
 
-def calculate(events, rules, start, end, registered_cards=None, *, source_issues=()):
-    """Produce a provisional calculation; unresolved identity rows may be omitted from an owner-approved partial upload.
+def calculate(events, rules, start, end, registered_cards=None, *, source_issues=(), include_missing_card=False):
+    """Produce a provisional calculation; safe identity gaps may be omitted from owner-approved partial uploads.
     registered_cards: authoritative normalized Mini App card list; None blocks publish.
+    include_missing_card is reserved for the rating publication pipeline. It counts
+    an unidentified order only when it has exactly one primary Entry and one Finishgame.
     All event rows must already be scoped to the correct club and tournament.
     """
     start,end=stamp(start),stamp(end)
@@ -194,9 +196,17 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
             identity='unlinked:'+order
             name='Игрок без профиля'
         elif identity is None:
-            # Keep the participant in the bank and finishing order. The stable
-            # order key is a calculation-only identity, never an API identity.
             issue('missing_card',order,'No valid card or phone in order comments')
+            if not include_missing_card:
+                continue
+            primary=sum(1 for e in game if classify(e.dish)[0] in ('энтри','фриэнтри'))
+            finishes=sum(1 for e in game if classify(e.dish)[0]==FINISH)
+            if primary!=1 or finishes!=1:
+                issue('missing_card_session_incomplete',order,
+                      'Unidentified order must have exactly one primary Entry and one Finishgame before it can affect the bank')
+                continue
+            # Keep a complete unidentified participant in the bank and finishing
+            # order. This order-scoped key is calculation-only, never an API ID.
             identity='unlinked:'+order
             name='Игрок без профиля'
         elif not explicit:
