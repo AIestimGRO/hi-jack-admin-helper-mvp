@@ -267,7 +267,7 @@ Production deploy не выполнялся.
 
 
 ### JACK API cost and contextual continuation — next block in development
-- Follow-up clarification calls for the same blocked rating report now share one API mission budget key bound to actor + job ID + revision, rather than a fresh per-message cap. Daily/monthly and role-specific budget limits remain active. Actual returned model and token usage are recorded alongside the interpreted fact/action.
+- Follow-up clarification calls for the same blocked rating report now share one API mission budget key bound to job ID + revision and shared across authorized actors, rather than a fresh per-message/per-actor cap. Daily/monthly and role-specific budget limits remain active. Actual returned model and token usage are recorded alongside the interpreted fact/action.
 - General Agent Core contextual continuations (replies to a delivered report/final) start at one FAST planning call rather than spending a separate FAST route call that cannot recognize a local workflow when context is present. The planner can escalate to STANDARD/REASONING/DEEP according to the existing policy. Exact local workflows remain free; new context-free goals retain route-stage recognition. This is a cost optimization, not a change to write permissions.
 - CI pending; no Production, API budget ceiling, model settings or live data changed.
 

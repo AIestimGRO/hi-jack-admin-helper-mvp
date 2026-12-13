@@ -383,7 +383,7 @@ def run_one(store,tools,mission_desk,client):
         # One bounded semantic call per clarification. All turns for the same
         # report revision share one mission budget; daily/monthly/role caps remain.
         with api_budget.request_scope(owner_private=row["actor"]==desk.s.owner_user_id), \
-                api_budget.mission_scope(f"report-fact:{row['actor']}:{row['job_id']}:{row['revision']}",models.limit()):
+                api_budget.mission_scope(f"report-fact:{row['job_id']}:{row['revision']}",models.limit()):
             raw=client.with_options(timeout=120,max_retries=0).responses.create(**kw)
         decision=json.loads(raw.output_text)
         if not isinstance(decision,dict) or set(decision)!={"action","question","facts"}:

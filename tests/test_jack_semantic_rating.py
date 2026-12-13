@@ -172,7 +172,7 @@ def test_report_reply_uses_one_model_call_and_queues_local_recalc(fact_env,actor
     assert facts.capture(desk,20,msg,actor,actor,text)
     assert facts.run_one(desk.store,tools,Mock(),client)
     client.responses.create.assert_called_once()
-    assert scopes==[(f"report-fact:{actor}:1:3",100000)]
+    assert scopes==[("report-fact:1:3",100000)]
     work=desk.db.execute("SELECT kind,actor,status FROM jc_rating_work").fetchall()
     assert [tuple(r) for r in work]==[("prepare",actor,"pending")]
     assert desk.get(1)[1]=="calculating"
