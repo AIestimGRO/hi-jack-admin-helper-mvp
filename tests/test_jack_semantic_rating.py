@@ -215,6 +215,19 @@ def test_semantic_resolution_requires_human_grounding(case):
     invented_place=decision("это тот же игрок",name="",place=old.players[0].place,quote="это тот же игрок")
     with pytest.raises(ValueError):
         selections(invented_place,{"utterance":"это тот же игрок","history":[]},old,archive.load(p["artifact"])[1],[])
+    asked_name=decision("Это Synthetic A?",quote="Synthetic A")
+    with pytest.raises(ValueError):
+        selections(asked_name,{"utterance":"Это Synthetic A?","history":[]},old,archive.load(p["artifact"])[1],[])
+    asked_place=decision("Он на втором месте?",name="",place=2,quote="на втором месте")
+    with pytest.raises(ValueError):
+        selections(asked_place,{"utterance":"Он на втором месте?","history":[]},old,archive.load(p["artifact"])[1],[])
+    asked_duplicate=decision("Это технический дубль?",treatment="duplicate_entry",quote="технический дубль")
+    with pytest.raises(ValueError):
+        selections(asked_duplicate,{"utterance":"Это технический дубль?","history":[]},old,archive.load(p["artifact"])[1],[])
+    uncertain=decision("Synthetic A",quote="да, это он")
+    with pytest.raises(ValueError):
+        selections(uncertain,{"utterance":"Да, это он, но не уверен","history":[{"statement":"Synthetic A"}]},
+                   old,archive.load(p["artifact"])[1],[])
     with pytest.raises(ValueError):
         selections(decision(row["utterance"],treatment="duplicate_entry"),row,old,archive.load(p["artifact"])[1],[])
     grounded=decision("Synthetic A, Entry пробили ошибочно — это технический дубль.",
