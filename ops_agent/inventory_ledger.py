@@ -321,7 +321,11 @@ class InventoryLedger:
             try:
                 positions=json.loads(row["rows_json"])
                 if not isinstance(positions,list):positions=[]
-                rendered=render_rows(positions)[:3000]
+                safe_keys={"name","catalog_name","store_name","actual","system","sold","difference",
+                           "alias_names","candidate_alias_ids","product_id","unit_id","identity","binding_error"}
+                safe_positions=[{k:v for k,v in position.items() if k in safe_keys}
+                                for position in positions if isinstance(position,dict)]
+                rendered=render_rows(safe_positions)[:3000]
             except (ValueError,TypeError,KeyError):
                 positions=[];rendered="Исходные строки не удалось прочитать; подтверждение запрещено."
             items.append({"report_id":row["id"],"task_id":row["item_id"],"status":row["status"],

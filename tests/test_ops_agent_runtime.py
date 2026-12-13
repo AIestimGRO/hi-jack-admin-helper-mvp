@@ -2143,7 +2143,7 @@ def test_agent_inventory_review_hides_staff_identity_and_fingerprints_source(loc
             (id,organization_id,item_id,actor,source_chat,raw_text,observed_at,catalog_at,stock_at,rows_json,status,reason)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
             (7001,"club",44,999,-100,"employee private raw message","2026-12-13T10:00:00+00:00",
-             "catalog","stock",pack([{"name":"Корона","actual":"12","system":"10","sold":"2","product_id":"p1","store_id":"s1","unit_id":"u1"}]),
+             "catalog","stock",pack([{"name":"Корона","actual":"12","system":"10","sold":"2","product_id":"p1","store_id":"s1","unit_id":"u1","extraction":"model_proposal","source_evidence":"employee named private person"}]),
              "pending",""))
     e.tools.domain=lambda:SimpleNamespace(iiko=d)
     result=e.tools.invoke("inventory_review",{"limit":5},{"actor":e.s.owner_user_id})
@@ -2152,6 +2152,7 @@ def test_agent_inventory_review_hides_staff_identity_and_fingerprints_source(loc
     assert item["positions_count"]==1 and "Корона" in item["positions"]
     assert len(item["fingerprint"])==64 and item["iiko_changed"] is False
     assert "raw_text" not in item and "actor" not in item and "source_chat" not in item
+    assert "employee named private person" not in item["positions"]
     assert REGISTRY["inventory_review"].effect=="read"
     assert REGISTRY["inventory_approve"].effect=="write"
     assert REGISTRY["inventory_cancel"].effect=="write"

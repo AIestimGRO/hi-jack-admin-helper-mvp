@@ -297,3 +297,5 @@ Production deploy не выполнялся.
 - Added read-only inventory_review for pending/unresolved physical count reports, exposing task/report IDs, status, timestamps, product positions, reason and source-bound fingerprint. It omits employee actor/source chat/raw message.
 - Added owner-only inventory_approve and inventory_cancel tools. Both require the current fingerprint from inventory_review and pass through the existing InventoryLedger owner_command. Approve only accepts pending, then the ledger rechecks age and SKU/store/unit binding; unresolved reports cannot be approved. Cancel preserves original source. Both modify only the internal physical observation ledger; never iiko. Both are write-effect tools and require the Agent Core approval gate; locally permitted only under existing local-write policy.
 - CI pending. No Production, iiko, model setting or API budget changes.
+
+- Privacy hardening: inventory_review now renders a strict whitelist of product/quantity/binding fields. It omits employee raw text, actor/source chat, and model-extraction source quotations; fingerprint still binds the private original record so stale changes are rejected.
