@@ -75,6 +75,7 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(len(payload),1)
         self.assertEqual(payload[0]['Phone'],'7'+C2)
         self.assertEqual(payload[0]['ИГР Рейт'],x.players[2].rating)
+        self.assertEqual(payload[0]['Место'],3)
 
     def test_unresolved_missing_card_remains_a_hard_blocker(self):
         x=calc([
@@ -100,7 +101,9 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(x.bank,5200)
         self.assertEqual(x.players[0].place,1)
         self.assertEqual(x.players[1].place,2)
-        self.assertEqual([row['Phone'] for row in import_rows(x)],['7'+C2])
+        payload=import_rows(x)
+        self.assertEqual([row['Phone'] for row in payload],['7'+C2])
+        self.assertEqual(payload[0]['Место'],2)
 
     def test_partial_publication_does_not_bypass_non_identity_blockers(self):
         x=calc([
