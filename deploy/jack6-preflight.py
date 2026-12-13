@@ -8,6 +8,9 @@ import re
 import shutil
 import sqlite3
 import subprocess
+from datetime import datetime
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from contextlib import closing
 from urllib.parse import urlsplit
@@ -16,6 +19,16 @@ from urllib.error import HTTPError
 
 APP=Path("/opt/hi-jack-ops-agent-test")
 SERVICE="hi-jack-ops-agent-test.service"
+AGENT_SERVICE="hjops-agent-worker.service"
+TIERS=("fast","standard","reasoning","deep","engineering")
+EFFORTS={"","minimal","low","medium","high","xhigh","none"}
+FLAG_KEYS=("HJOPS_AI_ENABLED","HJOPS_SENDING_ENABLED","HJOPS_OWNER_CONTROL_V2_ENABLED","HJOPS_OWNER_CONTROL_ENABLED",
+    "HJOPS_RATING_WORKER_ENABLED","HJOPS_STAFF_COMPACT_ENABLED","HJOPS_DEVELOPER_ENABLED",
+    "HJOPS_API_BUDGET_ENABLED","HJOPS_AGENT_ENABLED","HJOPS_AGENT_WRITE_ENABLED","HJOPS_AGENT_AUTO_REASONING",
+    "HJOPS_AGENT_REVIEW_ENABLED","HJOPS_AGENT_LOCAL_WRITE_ENABLED","HJOPS_AGENT_DETERMINISTIC_ENABLED",
+    "HJOPS_AGENT_SCHEDULE_WRITE_ENABLED","HJOPS_FILES_ENABLED","HJOPS_IIKO_ENABLED","HJOPS_JACKCLUB_ENABLED",
+    "HJOPS_JACKCLUB_READ_ENABLED","HJOPS_JACKCLUB_RATING_WRITE_ENABLED","HJOPS_JACKCLUB_STAGE_WRITE_ENABLED",
+    "HJOPS_AGENT_SCHEDULE_WRITE_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED")
 UNITS=(SERVICE,"hjops-owner-worker.service","hjops-rating-worker.service","hjops-agent-worker.service",
        "hi-jack-ops-developer.service","hi-jack-ops-developer.timer","hi-jack-ops-dev-installer.service",
        "hi-jack-ops-dev-installer.timer","hi-jack-ops-updater.service","hi-jack-ops-updater.timer")
@@ -52,6 +65,97 @@ def database_info(env):
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
+def safe_flags(env):
+    return {k:env.get(k,"unset") if env.get(k,"unset") in ("true","false","unset") else "other"
+            for k in FLAG_KEYS}
+
+def agent_configuration(env):
+    """Validate the effective Agent Core profile/rate/budget settings without exposing secrets."""
+    if env.get("HJOPS_API_BUDGET_ENABLED")!="true":
+        return {"status":"disabled","reason":"api_budget_disabled"}
+    try:
+        profiles=json.loads(env["HJOPS_AGENT_MODELS_JSON"])
+        rates=json.loads(env["HJOPS_API_RATES_JSON"])
+        if (not isinstance(profiles,dict) or not isinstance(rates,dict)
+                or not {"fast","standard"}<=set(profiles) or not set(profiles)<=set(TIERS)):
+            raise ValueError
+        checked={}
+        for tier,value in profiles.items():
+            if not isinstance(value,dict) or set(value)!={"model","effort","max_output"}:
+                raise ValueError
+            model,effort,maximum=value["model"],value["effort"],value["max_output"]
+            if (not isinstance(model,str) or not MODEL.fullmatch(model) or effort not in EFFORTS
+                    or type(maximum) is not int or not 256<=maximum<=16000):
+                raise ValueError
+            rate=rates.get(model)
+            if not isinstance(rate,dict):raise ValueError
+            prices={}
+            for key in ("input_per_million","output_per_million"):
+                amount=Decimal(str(rate[key]))
+                if not amount.is_finite() or amount<0:raise ValueError
+                prices[key]=format(amount,"f")
+            if "media_reserve_usd" in rate:
+                amount=Decimal(str(rate["media_reserve_usd"]))
+                if not amount.is_finite() or amount<0:raise ValueError
+                prices["media_reserve_usd"]=format(amount,"f")
+            checked[tier]={"model":model,"effort":effort or "default",
+                           "max_output":maximum,"usd_per_million":prices}
+        mission=Decimal(env["HJOPS_AGENT_MISSION_USD"])
+        daily=Decimal(env["HJOPS_API_DAILY_USD"])
+        monthly=Decimal(env["HJOPS_API_MONTHLY_USD"])
+        if (not mission.is_finite() or not 0<mission<=1000
+                or not daily.is_finite() or daily<0
+                or not monthly.is_finite() or monthly<0):
+            raise ValueError
+        return {"status":"valid","profiles":checked,"budget":{
+            "enabled":True,"mission_usd":format(mission,"f"),
+            "daily_usd":format(daily,"f"),"monthly_usd":format(monthly,"f")}}
+    except (KeyError,ValueError,TypeError,ArithmeticError):
+        return {"status":"invalid","reason":"missing_or_invalid_profile_rate_or_budget"}
+
+def foundation_database_info(env,now=None):
+    """Read the separate foundation/API ledger without exposing mission keys or writing SQLite."""
+    raw=env.get("HJOPS_FOUNDATION_DB")
+    if not raw:
+        base=env.get("HJOPS_DATABASE_PATH")
+        if not base:return {"status":"missing explicit path"}
+        raw=str(Path(base).with_name("foundation.sqlite"))
+    p=Path(raw).resolve()
+    if not p.is_file():return {"status":"missing database","path":str(p)}
+    with closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+        tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        result={"status":"readable","path":str(p),"tables":len(tables)}
+        if "api_usage" not in tables:
+            result["api_usage"]={"status":"ledger table missing"}
+            return result
+        zone=ZoneInfo("Europe/Moscow")
+        local=(now or datetime.now(zone))
+        if local.tzinfo is not None:local=local.astimezone(zone)
+        day=local.date().isoformat();month=day[:7]
+        def summary(column,value):
+            row=db.execute("""SELECT
+                COALESCE(SUM(CASE WHEN status='settled' THEN charged ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN status!='settled' THEN charged ELSE 0 END),0),
+                COUNT(*),COALESCE(SUM(CASE WHEN status!='settled' THEN 1 ELSE 0 END),0)
+                FROM api_usage WHERE """+column+"=?",(value,)).fetchone()
+            return {"settled_usd":f"{int(row[0] or 0)/1000000:.6f}",
+                    "unsettled_reserved_usd":f"{int(row[1] or 0)/1000000:.6f}",
+                    "calls":int(row[2] or 0),"unsettled_calls":int(row[3] or 0)}
+        by_model=[]
+        for row in db.execute("""SELECT model,endpoint,COUNT(*),
+            COALESCE(SUM(CASE WHEN status='settled' THEN charged ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN status!='settled' THEN charged ELSE 0 END),0)
+            FROM api_usage WHERE month=? GROUP BY model,endpoint ORDER BY model,endpoint""",(month,)):
+            by_model.append({"model":row[0],"endpoint":row[1],"calls":int(row[2]),
+                "settled_usd":f"{int(row[3] or 0)/1000000:.6f}",
+                "unsettled_reserved_usd":f"{int(row[4] or 0)/1000000:.6f}"})
+        result["api_usage"]={"day":summary("day",day),"month":summary("month",month),
+            "by_model_month":by_model,
+            "mission_usage_rows":db.execute("SELECT COUNT(*) FROM api_mission_usage").fetchone()[0]
+                if "api_mission_usage" in tables else None,
+            "mission_keys_exposed":False}
+        return result
+
 def available_models(env):
     key=env.get("HJOPS_AI_API_KEY") or env.get("OPENAI_API_KEY")
     base=env.get("HJOPS_AI_BASE_URL") or "https://api.openai.com/v1"
@@ -71,28 +175,36 @@ def available_models(env):
     except Exception as exc:return {"status":type(exc).__name__}
 
 def inventory(list_models=False):
-    units={n:unit(n) for n in UNITS};main=units[SERVICE]
-    env=env_for(main.get("MainPID","0"))
-    models={k:env[k] for k in ("HJOPS_MODEL","HJOPS_DIALOGUE_MODEL","HJOPS_VOICE_MODEL","HJOPS_VISION_MODEL") if MODEL.fullmatch(env.get(k,""))}
-    flags={k:env.get(k,"unset") if env.get(k,"unset") in ("true","false","unset") else "other" for k in (
-        "HJOPS_AI_ENABLED","HJOPS_SENDING_ENABLED","HJOPS_OWNER_CONTROL_V2_ENABLED","HJOPS_OWNER_CONTROL_ENABLED",
-        "HJOPS_RATING_WORKER_ENABLED","HJOPS_STAFF_COMPACT_ENABLED","HJOPS_DEVELOPER_ENABLED",
-        "HJOPS_API_BUDGET_ENABLED","HJOPS_AGENT_ENABLED","HJOPS_AGENT_WRITE_ENABLED","HJOPS_FILES_ENABLED",
-        "HJOPS_IIKO_ENABLED","HJOPS_JACKCLUB_ENABLED","HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED")}
+    units={n:unit(n) for n in UNITS}
+    main_env=env_for(units[SERVICE].get("MainPID","0"))
+    worker_env=env_for(units[AGENT_SERVICE].get("MainPID","0"))
+    effective=worker_env or main_env
+    models={k:effective[k] for k in ("HJOPS_MODEL","HJOPS_DIALOGUE_MODEL","HJOPS_VOICE_MODEL","HJOPS_VISION_MODEL")
+            if MODEL.fullmatch(effective.get(k,""))}
     result={"revision":run("git","-C",str(APP),"rev-parse","HEAD"),
             "tracked_clean":not bool(run("git","-C",str(APP),"status","--porcelain","--untracked-files=no")),
             "shallow":run("git","-C",str(APP),"rev-parse","--is-shallow-repository"),
-            "units":units,"configured_models":models,"flags":flags,
-            "configuration_present":{k:bool(env.get(k)) for k in ("HJOPS_AGENT_MODELS_JSON","HJOPS_API_RATES_JSON",
+            "units":units,
+            "main_bot":{"service":SERVICE,"environment_available":bool(main_env),
+                        "flags":safe_flags(main_env)},
+            "agent_worker":{"service":AGENT_SERVICE,"active":bool(worker_env),
+                "flags":safe_flags(worker_env),
+                "configuration":agent_configuration(worker_env) if worker_env else {"status":"not_running"}},
+            "configured_models":models,
+            "flags":safe_flags(effective),
+            "agent_configuration":agent_configuration(effective) if worker_env else {"status":"agent_worker_not_running"},
+            "configuration_present":{k:bool(worker_env.get(k)) for k in ("HJOPS_AGENT_MODELS_JSON","HJOPS_API_RATES_JSON",
                 "HJOPS_AGENT_MISSION_USD","HJOPS_API_DAILY_USD","HJOPS_API_MONTHLY_USD","HJOPS_FOUNDATION_DB")},
-            "credential_present":{"AI":bool(env.get("HJOPS_AI_API_KEY") or env.get("OPENAI_API_KEY")),
-                "Mini_App_read":bool(env.get("HJOPS_JACKCLUB_READ_TOKEN")),
-                "Mini_App_rating":bool(env.get("HJOPS_JACKCLUB_RATING_WRITE_TOKEN")),
-                "Mini_App_schedule":bool(env.get("HJOPS_JACKCLUB_SCHEDULE_WRITE_TOKEN"))},
-            "database":database_info(env),
+            "credential_present":{"AI":bool(worker_env.get("HJOPS_AI_API_KEY") or worker_env.get("OPENAI_API_KEY")),
+                "Mini_App_read":bool(worker_env.get("HJOPS_JACKCLUB_READ_TOKEN")),
+                "Mini_App_rating":bool(worker_env.get("HJOPS_JACKCLUB_RATING_WRITE_TOKEN")),
+                "Mini_App_schedule":bool(worker_env.get("HJOPS_JACKCLUB_SCHEDULE_WRITE_TOKEN"))},
+            "database":database_info(effective),
+            "foundation_database":foundation_database_info(effective),
             "free_bytes":{p:shutil.disk_usage(p).free for p in ("/opt","/var/lib","/root")},
             "python":run(str(APP/".venv/bin/python"),"--version")}
-    if list_models:result["api_catalog"]=available_models(env)
+    if list_models:
+        result["api_catalog"]=available_models(worker_env) if worker_env else {"status":"agent worker not running; no request sent"}
     return result
 
 def main():
