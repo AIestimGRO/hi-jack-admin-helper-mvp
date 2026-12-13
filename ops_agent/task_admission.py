@@ -41,3 +41,18 @@ def admit_group(settings,role,chat,text,finding):
         return True
     return (role=="operations" and chat in settings.task_suggestion_chat_ids
             and finding is not None and finding.actionable and explicit_action(text))
+
+
+INCIDENT = re.compile(
+    r"\b(?:нет\s+(?:воды|света|интернета|связи|льда|стаканов|напитков|товара)|"
+    r"(?:воды|света|интернета|связи|льда|стаканов|напитков|товара)\s+нет|"
+    r"законч\w*\s+(?:вода|напит\w*|стакан\w*|товар\w*)|"
+    r"не\s+работа\w*|не\s+открыва\w*|не\s+включа\w*|сломал\w*|поломк\w*|"
+    r"авари\w*|протеч\w*|сбо\w*|ошибк\w*|проблем\w*|жалоб\w*|"
+    r"не\s+(?:приехал\w*|доставил\w*|начислил\w*|засчитал\w*)|"
+    r"срочно\s+(?:нуж\w*|требу\w*|помог\w*))\b",re.I)
+
+
+def incident_signal(text):
+    """High-signal operational incidents still merit triage without an imperative."""
+    return isinstance(text,str) and bool(INCIDENT.search(text))
