@@ -542,7 +542,7 @@ class ClubDesk:
         open_rows=p["open_rows"]
         n=len(result.issues)
         rows=import_rows(result) if result.publication_ready else ()
-        omitted=len(result.players)-len(rows)
+        omitted=len(result.omitted_players) if result.publication_ready else 0
         text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, замечаний {n}, открытых позиций {open_rows}. Версия {p['revision']}."
         if omitted:
             places=", ".join(str(x.place) for x in result.omitted_players if x.place is not None)
