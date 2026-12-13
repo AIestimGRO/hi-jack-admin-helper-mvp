@@ -300,3 +300,5 @@ Production deploy не выполнялся.
 - CI pending; Production и Telegram не менялись.
 
 - CI #49129872632 выявил синтаксическую ошибку после удаления phrase-marker guard: при первой правке осталась часть старого boolean expression. Исправлена вся строка на точное условие reply is None and not rows; полный CI rerun pending.
+
+- Combined regression #49130119762: compile passed; natural-follow-up test referenced a non-existent table name. Corrected the assertion to inspect agent_step_approvals joined to agent_steps; full CI rerun pending.
