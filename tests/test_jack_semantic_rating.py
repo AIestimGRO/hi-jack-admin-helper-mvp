@@ -266,3 +266,27 @@ def test_semantic_resolution_requires_human_grounding(case):
 def test_explicit_place_supports_natural_russian_ordinals(text,place):
     from ops_agent.jackclub.report_facts import _explicit_place
     assert _explicit_place(text,place)
+
+
+def test_report_other_action_skips_second_route_call(fact_env):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    facts,desk,tools,client,_=fact_env
+    text="Проверь складские остатки"
+    msg={"chat":{"type":"private","id":101},"from":{"id":101,"is_bot":False},
+         "reply_to_message":{"message_id":77}}
+    client.responses.create.return_value=SimpleNamespace(model="mock",
+        usage=SimpleNamespace(input_tokens=20,output_tokens=8,total_tokens=28),
+        output_text=json.dumps({"action":"other","question":"","facts":[]}))
+    assert facts.capture(desk,40,msg,101,101,text)
+    mission=Mock()
+    mission.row.return_value={"status":"route"}
+    assert facts.run_one(desk.store,tools,mission,client)
+    mission.admit.assert_called_once_with(40,text)
+    mission.set.assert_called_once()
+    args,kwargs=mission.set.call_args
+    assert args[:2]==(40,"plan")
+    assert kwargs["tier"]=="fast" and kwargs["recommended"]=="fast"
+    assert json.loads(kwargs["context"])[0]["tournament_id"]==126
+    assert desk.db.execute("SELECT status FROM jc_report_facts WHERE id=40").fetchone()[0]=="routed"

@@ -554,6 +554,23 @@ def test_followup_to_finished_mission_starts_new_context_without_approvals(env):
     assert status(e,241)=="answered"
 
 
+def test_contextual_report_reply_starts_fast_plan_without_route(local_env,monkeypatch):
+    from unittest.mock import patch
+    e=local_env
+    message={"chat":{"type":"private","id":e.s.owner_user_id},
+             "from":{"id":e.s.owner_user_id,"is_bot":False},
+             "reply_to_message":{"message_id":8800}}
+    with patch("ops_agent.owner_report_context.mission_context",
+               return_value=[{"tournament_id":132,"report_revision":4,"report_message_id":8800}]):
+        assert e.a.missions.create(8801,"Продолжи разбор отчёта",message)
+    mission=e.a.missions.row(8801)
+    assert mission["status"]=="plan" and mission["tier"]=="fast"
+    assert json.loads(mission["context"])[0]["report_message_id"]==8800
+    assert not e.model.calls
+    step(e,action("health"))
+    assert len(e.model.calls)==1
+
+
 def test_file_ingestion_cross_tool_document_delivery(env,monkeypatch):
     e=env
     monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
