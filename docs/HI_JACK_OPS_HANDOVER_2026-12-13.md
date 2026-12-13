@@ -10,8 +10,8 @@
 - База изменений: 3c16b7a8e136fbdfe3402eca49132ad24995b61f — последняя подтверждённая LIVE-точка из handover 12.12.2026.
 - Рабочая ветка: fix/jack-usable-unlinked-rating-and-low-noise-20261213
 - PR: #87 — Fix unlinked rating resolution and reduce JACK chat noise.
-- Последний записанный commit на момент подготовки пакета: cc1f3d6640230de4de05968333e0cf0e7c577e86.
-- PR открыт; CI для последнего commit должен быть проверен отдельно.
+- Последний проверенный commit с изменениями кода: 94957d3169534deb84ca0848d4afbd21d4400471. После него обновляется только этот handover-файл.
+- PR открыт. CI для commit 94957d3169534deb84ca0848d4afbd21d4400471 прошёл полностью.
 - **Production deploy не выполнялся.** Не считать описанные ниже изменения доступными в Telegram до guarded deploy и серверной проверки.
 
 ## 2. Причина работ
@@ -74,11 +74,15 @@
 - tests/test_jackclub_desk.py — owner report объясняет путь разрешения отсутствующей карты/профиля.
 - tests/test_ops_multichat.py — обычная переписка без AI, direct JACK без двойной классификации, Express continuation, комментарии без лишнего AI-вызова.
 
-В PR запущены:
-- CI
-- Hi Jack Ops combined regression
+Проверки на code SHA 94957d3169534deb84ca0848d4afbd21d4400471:
+- Hi Jack Ops combined regression: SUCCESS — 725 тестов Full R1/R2.1 и 145 тестов JACK CLUB regression.
+- Backend CI: SUCCESS — 1 359 тестов passed, 1 warning.
+- Ruff: SUCCESS.
+- Compile: SUCCESS.
+- pip-audit: SUCCESS — known vulnerabilities не обнаружены.
+- Playwright E2E: SUCCESS.
 
-Результат для последнего commit необходимо записать после завершения обоих workflow. Ruff и Compile на первом прогоне PR прошли; это не заменяет финальную регрессию после последних изменений.
+CI полностью зелёный для указанного code SHA. Если обновление этого handover создаст новый head SHA, CI на новый head должен завершиться повторно; исходный проверенный code SHA не менялся.
 
 ## 5. Утверждённые ограничения, не изменены
 
@@ -93,6 +97,7 @@
 
 ### Подтверждено
 - Последняя подтверждённая LIVE-точка в предыдущем handover: 3c16b7a8e136fbdfe3402eca49132ad24995b61f от 12.12.2026.
+- Последний code SHA PR #87 прошёл CI: 94957d3169534deb84ca0848d4afbd21d4400471.
 - Ветка PR #87 создана от этой точки.
 - Текущий PR не развёрнут.
 
