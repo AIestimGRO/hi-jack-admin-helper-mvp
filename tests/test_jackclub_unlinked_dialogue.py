@@ -131,10 +131,12 @@ def test_unlinked_resolution_reports_stale_archive_without_crashing_or_mutating_
     )
     resolved=(None,report,p,doc,3)
     message={"chat":{"id":OWNER,"type":"private"},"from":{"id":OWNER,"is_bot":False}}
-    with patch.object(dialogue.legacy,"authorized",return_value=True), \\
-         patch.object(dialogue.legacy,"candidate_reports",return_value=([resolved],False)), \\
-         patch.object(dialogue,"receipt",return_value=None), \\
-         patch.object(dialogue,"archived",side_effect=ValueError("stale archive")):
+    with (
+        patch.object(dialogue.legacy,"authorized",return_value=True),
+        patch.object(dialogue.legacy,"candidate_reports",return_value=([resolved],False)),
+        patch.object(dialogue,"receipt",return_value=None),
+        patch.object(dialogue,"archived",side_effect=ValueError("stale archive")),
+    ):
         assert dialogue.handle(desk,20,message,OWNER,OWNER,"номер одного нет в базе")
     assert "Рейтинг не изменён" in desk.queue.call_args.args[2]
     desk.accept_report_resolution.assert_not_called()
