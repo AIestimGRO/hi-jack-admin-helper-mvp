@@ -245,8 +245,9 @@ class Control:
             past={day for day,status in dates if day<today and status=="INACTIVE"}
             future={day for day,status in dates if day>=today and status=="ACTIVE"}
         result=plan_supply(stock,catalog,sales,invoices,policy,today,{7:c7,30:c30,90:c90},past,future)
-        return {**result,"suppliers":policy.get("suppliers",{}),"mode":"planning_only",
-                "stock_at":stock["stock_at"],"off_ledger_items":policy.get("off_ledger_items",{}),
+        return {**result,"suppliers":policy.get("suppliers",{}),"supply_policy":policy,"mode":"planning_only",
+                "stock_at":stock["stock_at"],"catalog_at":stock["catalog_at"],
+                "stock_coverage":stock["coverage"],"off_ledger_items":policy.get("off_ledger_items",{}),
                 "notice":"Расчетные черновики, не заказы. Цена и упаковка требуют проверки. Фактическое наличие подтверждает сотрудник."}
 
     def section(self,section,params):

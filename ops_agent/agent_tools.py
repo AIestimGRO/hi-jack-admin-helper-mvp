@@ -278,14 +278,21 @@ class DomainTools:
             baskets=[b for b in baskets if query in str(b.get("name","")).casefold()
                      or query in str(b.get("supplier","")).casefold()
                      or any(query in str(x.get("name","")).casefold() for x in b.get("lines",[]))]
+        if query:
+            recommended=[x for x in forecast if x.get("suggested_qty")]
+            blocked=[x for x in forecast if not x.get("suggested_qty") and x.get("reasons")]
+            recommended.sort(key=lambda x:(-(x.get("suggested_qty") or 0),str(x.get("name","")).casefold()))
+            blocked.sort(key=lambda x:(len(x.get("reasons",[])),str(x.get("name","")).casefold()))
         else:
-            forecast=sorted(forecast,key=lambda x:(x.get("suggested_qty") is None,
-                -(x.get("suggested_qty") or 0),str(x.get("name","")).casefold()))
-        shown=forecast[:30]
+            recommended=[x for x in forecast if x.get("suggested_qty")]
+            blocked=[x for x in forecast if not x.get("suggested_qty") and x.get("reasons")]
+            recommended.sort(key=lambda x:(-(x.get("suggested_qty") or 0),str(x.get("name","")).casefold()))
+            blocked.sort(key=lambda x:(len(x.get("reasons",[])),str(x.get("name","")).casefold()))
+        shown=[("recommended",x) for x in recommended[:20]]+[("blocked",x) for x in blocked[:20]]
         fields=("product_id","name","category","unit","balance","sales","daily_rate",
                 "tournament_rate","other_day_rate","days_left","target","target_days",
                 "minimum","suggested_qty","supplier","historical_unit_price","price_date","reasons")
-        items=[{k:x.get(k) for k in fields if k in x} for x in shown]
+        items=[{"planning_status":kind,**{k:x.get(k) for k in fields if k in x}} for kind,x in shown]
         basket_fields=("supplier","name","status","units","estimated_total","minimum_rub",
                        "known_frozen_units","approx_free_space","reasons")
         basket_rows=[]
@@ -294,11 +301,19 @@ class DomainTools:
             row["lines"]=[{k:x.get(k) for k in fields if k in x} for x in b.get("lines",[])[:20]]
             row["lines_truncated"]=len(b.get("lines",[]))>20
             basket_rows.append(row)
+        policy=data.get("supply_policy",{})
+        supplier_policy=policy.get("suppliers",{}) if isinstance(policy,dict) else {}
+        safe_suppliers={key:{k:v[k] for k in ("name","expected_delivery_days","minimum_rub",
+            "indicative_minimum_range_rub","minimum_total_units","line_multiple",
+            "approximate_freezer_capacity_units") if k in v}
+            for key,v in supplier_policy.items() if isinstance(v,dict)}
         return result({"date":str(today),"stock_at":data.get("stock_at"),
+            "catalog_at":data.get("catalog_at"),"stock_coverage":data.get("stock_coverage"),
             "coverage":data.get("coverage"),"horizon_days":data.get("horizon_days"),
             "method":data.get("method"),"items":items,"items_total":len(forecast),
-            "items_truncated":len(forecast)>len(items),"baskets":basket_rows,
-            "suppliers":data.get("suppliers",{}),"off_ledger_items":data.get("off_ledger_items",{}),
+            "items_truncated":len(recommended)>20 or len(blocked)>20,"baskets":basket_rows,
+            "suppliers":safe_suppliers,"supplier_policy_configured":bool(safe_suppliers),
+            "off_ledger_items":data.get("off_ledger_items",{}),
             "mode":"planning_only","order_submission":False,"notice":data.get("notice"),
             "coverage_warning":"Смотри coverage и reasons; отсутствие строки не означает нулевой остаток."})
     def sales_period(self,a,s):
