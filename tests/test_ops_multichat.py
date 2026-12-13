@@ -655,6 +655,12 @@ if __name__ == "__main__":
         self.assertEqual(len(analyzer.analysis_calls), 1)
         self.assertEqual(len(analyzer.dialogue_calls), 1)
 
+        # A mention after the staff name is still a direct JACK request and
+        # must not be sent through task classification first.
+        agent.process(group(4, -1001, 202, "Артём, Джек, проверь воду перед турниром"))
+        self.assertEqual(len(analyzer.analysis_calls), 1)
+        self.assertEqual(len(analyzer.dialogue_calls), 2)
+
     def test_express_continuation_requires_a_question_or_new_argument(self):
         class CountingAnalyzer(Analyzer):
             def __init__(self):
