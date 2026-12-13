@@ -61,7 +61,7 @@ class TestEngine(unittest.TestCase):
             ev('Энтри',2,c=C2,order='known'),
             ev('Финишгейм',60,c=C2,order='known'),
         ]
-        x=calc(rows,known=(C2,))
+        x=calc(rows,known=(C2,),include_missing_card=True)
         self.assertFalse(x.ready)
         self.assertTrue(x.publication_ready)
         self.assertEqual(x.bank,5200)
