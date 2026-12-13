@@ -1025,7 +1025,7 @@ def test_jack611_existing_terminal_report_continues_without_write_approval(env):
     drain(e)
     msg(e.a,2111,"да, подтверждаю закрытие!")
     m=e.a.missions.row(2111)
-    assert m["status"]=="route" and m["active_step"] is None
+    assert m["status"]=="plan" and m["tier"]=="fast" and m["active_step"] is None
     ctx=json.loads(m["context"])[0]
     assert ctx["previous_mission"]==2110
     assert "обе задачи" in ctx["previous_answer"]
