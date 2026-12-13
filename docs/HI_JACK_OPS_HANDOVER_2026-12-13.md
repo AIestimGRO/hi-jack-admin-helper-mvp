@@ -303,3 +303,17 @@ Production deploy не выполнялся.
 - CI #49129489763: Ruff обнаружил один F841 (неиспользуемая переменная в synthetic inventory test); удалена. Combined regression также отказал на lint. Полный rerun CI pending.
 
 - Combined regression #49130014190 выявил, что schema helper трактует второй аргумент I как optional flag: report_id/limit для inventory_review были ошибочно обязательными. Оба фильтра теперь optional; повторный CI pending.
+
+
+## 13.12.2026 — inventory ledger integration merged
+- Integration branch: feature/jack62-deterministic-schedule; HEAD 2451ba162b92e8a211daed89e497b4bc830f2667.
+- PR #94 JACK inventory natural-language review merged at 2451ba162b92e8a211daed89e497b4bc830f2667. Final code HEAD 35715e85c7551759943119c842e1a9ede64fd9e6; CI #49130228683 (Ruff, Compile, full Pytest, pip-audit, Playwright E2E) SUCCESS; combined regression #49130228649 SUCCESS.
+- Agent Core now has read-only inventory_review and owner-only inventory_approve/inventory_cancel. Approval requires a current SHA-256 fingerprint and only accepts pending reports; existing InventoryLedger rechecks age and SKU/store/unit binding. Cancel accepts pending/unresolved and preserves source. Both are write-effect tools behind the normal exact approval card and local-write policy; changes only the internal physical observation ledger, never iiko.
+- The PR initially hit F841 and schema optional-argument issues; both were fixed before the merged head and the final full CI passed. Historical failures are not current blockers.
+- No Production deploy, live inventory approval, iiko write, API budget or model setting change.
+
+## Next implementation block — natural-language follow-ups
+- Continue a delivered mission result in ordinary language without reply_to_message or regex phrase markers.
+- Bind only to the latest delivered final receipt within 30 minutes and only when there are no other non-terminal owner missions. Previous report/clarifications are context, not write authority; new mission starts at FAST plan with normal evidence/tool checks and fresh write approval.
+- Add regression tests for no-reply continuation and refusal to inherit context when another mission is active.
+- Staging Telegram smoke test, effective Agent Core configuration and live API budget verification remain after this block. Production remains out of scope.
