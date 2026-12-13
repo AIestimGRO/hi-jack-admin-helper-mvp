@@ -157,6 +157,27 @@ class DeskTests(unittest.TestCase):
         desk.reviews.return_value.submit_owner.assert_called_once_with(result,"hash")
         desk.save.assert_called_once_with(1,"owner",p,456)
 
+    def test_partial_preview_validation_preserves_original_place_and_omits_unknown_player(self):
+        from test_jackclub import calc,ev,C,C2
+        from ops_agent.jackclub.engine import Issue
+        from ops_agent.jackclub.finish_order import verify_preview_result,FinishOrderError
+
+        result=calc([
+            ev('Энтри',1,c='',order='unlinked'),
+            ev('Финишгейм',90,c='',order='unlinked'),
+            ev('Энтри',2,c=C,order='unknown'),
+            ev('Финишгейм',80,c=C,order='unknown'),
+            ev('Энтри',3,c=C2,order='known'),
+            ev('Финишгейм',60,c=C2,order='known'),
+        ],known=(C2,),source_issues=(Issue('unlinked_participant','unlinked','Owner confirmed',False),))
+        player=result.importable_players[0]
+        users=[{"id":42,"phone":"7"+C2,"is_active":True}]
+        preview={"rows":[{"user_id":42,"points":player.rating,"knockouts":player.kills,"place":player.place}]}
+        verify_preview_result(preview,result,users)
+        wrong={"rows":[{"user_id":42,"points":player.rating,"knockouts":player.kills,"place":1}]}
+        with self.assertRaises(FinishOrderError):
+            verify_preview_result(wrong,result,users)
+
     def test_auto_rating_uses_previous_moscow_calendar_day_only(self):
         import sqlite3
         from types import SimpleNamespace
