@@ -7,7 +7,8 @@ from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
 from .engine import Event, Issue, calculate, classify, digest, card, ENTRY, COLORS
-from .corrections import propose_report_session, apply_corrections, _session_events
+from .corrections import propose_report_session, propose_resumed_session, apply_corrections, _session_events
+import re
 
 def snapshot_events(snapshot):
     rows=[]
@@ -32,7 +33,9 @@ def resolution(archive,p,selections,actor):
         raise ValueError("changed source rows")
     patches=[];seen=set();affected=set()
     for selection in selections:
-        if not isinstance(selection,dict) or set(selection)!={"kind","issues"}:
+        if (not isinstance(selection,dict) or
+                set(selection) != ({"kind","issues","player_ref"} | ({"entry_treatment"} if "entry_treatment" in selection else set())
+                    if selection.get("kind")=="link_missing_order" else {"kind","issues"})):
             raise ValueError("invalid selection")
         kind,nums=selection["kind"],selection["issues"]
         if not isinstance(nums,list) or not nums or any(type(n) is not int or not 1<=n<=len(old.issues) for n in nums) or len(set(nums))!=len(nums) or seen.intersection(nums):
@@ -51,6 +54,36 @@ def resolution(archive,p,selections,actor):
             else:
                 patch["reason"]="Владелец подтвердил технический дубль Entry"
             affected.add(patch["target"]);patches.append(patch)
+        elif kind=="link_missing_order":
+            if len(issues)!=1 or issues[0].code!="missing_card":
+                raise ValueError("one missing-card issue required")
+            ref=selection["player_ref"]
+            match=re.fullmatch(r"P([1-9]\\d{0,3})",ref) if isinstance(ref,str) else None
+            if not match or int(match[1])>len(old.players):
+                raise ValueError("verified report player reference required")
+            player=old.players[int(match[1])-1]
+            if not card(player.card):
+                raise ValueError("target player has no verified identity")
+            order=issues[0].subject
+            rows=[e for e in events if e.order==order and old.start<=e.time<old.end and classify(e.dish)[0]]
+            patch={"kind":"link_missing_order","target":order,
+                   "fields":{"source_ids":[e.source_id for e in rows],"card":player.card,"name":player.name},
+                   "actor":actor,"reason":"Подтверждена принадлежность заказа существующему игроку"}
+            linked,_=apply_corrections(events,[patch],old.start,old.end)
+            patches.append(patch);affected.add(player.card)
+            treatment=selection.get("entry_treatment")
+            if treatment is not None:
+                if treatment not in ("duplicate_entry","repeat_entry"):
+                    raise ValueError("explicit entry classification required")
+                session=propose_resumed_session(linked,player.card,old.start,old.end,actor,
+                                               "Подтверждена классификация повторного Entry")
+                later=[sid for sid in session["fields"]["primary_ids"] if sid!=session["fields"]["keep_primary"]]
+                if len(later)!=1:
+                    raise ValueError("exactly one later entry required for this classification")
+                if treatment=="repeat_entry":
+                    session=propose_resumed_session(linked,player.card,old.start,old.end,actor,
+                                                   "Подтверждён реальный повторный вход",reentry_ids=later)
+                patches.append(session)
         elif kind=="unlinked_participant":
             if len(issues)!=1 or issues[0].code not in ("missing_card","unknown_player"):
                 raise ValueError("one unlinked participant issue required")
@@ -84,7 +117,7 @@ def resolution(archive,p,selections,actor):
             "gaming_quantities":{k:str(v) for k,v in zip(ENTRY,x.quantities)},
             "bounty":{k:str(v) for k,v in zip(COLORS,x.bounty)},
             "finish_msk":x.finish.isoformat() if x.finish else None,"rating":x.rating,"kills":x.kills,
-            "importable":bool(card(x.card))})
+            "importable":x in result.importable_players})
     public={"tournament_id":p["tid"],"revision":p["revision"],"resolution_hash":key,"selections":selections,
             "players":len(result.players),"importable_players":sum(bool(card(x.card)) for x in result.players),
             "bank":result.bank,"bank_base":old.rules.bank_base,"prize_places":old.rules.prize_places,

@@ -610,7 +610,18 @@ class OperationsAgent:
         if event_type=="message":
             with self.store.conn:
                 from .jackclub import resolution_dialogue
-                if resolution_dialogue.handle(self.jackclub,update_id,message,chat_id,sender_id,text):
+                # The goal-driven mission planner owns new natural-language
+                # owner clarifications when enabled. The old recognizer may
+                # finish a previously issued legacy draft, never intercept a
+                # new free-form request merely because it contains a keyword.
+                semantic_owner=(private_owner and agent_enabled() and owner_capabilities.authenticated(self.settings,message)
+                                and text.strip() and not text.startswith("/"))
+                legacy_draft=False
+                if semantic_owner:
+                    from .owner_report_context import receipt as report_receipt
+                    anchor=report_receipt(self.store.conn,sender_id,message,implicit=True)
+                    legacy_draft=bool(anchor and resolution_dialogue.ANCHOR.fullmatch(anchor["event_key"]))
+                if (not semantic_owner or legacy_draft) and resolution_dialogue.handle(self.jackclub,update_id,message,chat_id,sender_id,text):
                     return
                 if self.jackclub.handle_finish_order(update_id,message,chat_id,sender_id,text):
                     return

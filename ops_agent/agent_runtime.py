@@ -218,7 +218,7 @@ class MissionDesk:
         with self.db:
             if not self.store.record_update(update): return True
             from .owner_report_context import mission_context
-            context=mission_context(self.db,self.s.owner_user_id,message,text)
+            context=mission_context(self.db,self.s.owner_user_id,message,text,semantic=True)
             local=workflows.resolve_workflow(text) if workflows.enabled() and not message.get("reply_to_message") and not context else None
             self.admit(update,text,local=local)
             row=self.row(update)
@@ -472,6 +472,7 @@ class MissionDesk:
             row=self.db.execute("SELECT result FROM agent_steps WHERE id=? AND mission_id=? AND tool='rating_resolution_preview' AND state='done'",(sid,m["id"])).fetchone()
             if not row:raise ToolBlocked("Нужен предварительный расчёт этой миссии")
             v=json.loads(row[0])["data"]
+            value["resolution_hash"]=v["resolution_hash"]
             extra="\nТурнир #"+str(v["tournament_id"])+", версия "+str(v["revision"])+"\n"+pack(v["selections"])+"\nБанк в предварительном расчёте: "+str(v["bank"])+"; импортируемых игроков: "+str(v["importable_players"])+". Только локальный пересчёт, без публикации."
         if step["tool"]=="tournament_create":
             sid=json.loads(step["args"])["preview_step"]
@@ -504,6 +505,19 @@ class MissionDesk:
             r=self.db.execute("SELECT name,sha FROM agent_artifacts WHERE id=? AND mission_id=? AND actor=?",(a["artifact_id"],m["id"],m["actor"])).fetchone()
             if not r or r["sha"]!=a["sha"]:raise ToolBlocked("Файл не найден или изменён")
             extra="\nФайл: "+r["name"]+"\nSHA256: "+r["sha"]
+        if step["tool"]=="rating_resolution_apply":
+            sid=json.loads(step["args"])["preview_step"]
+            row=self.db.execute("SELECT result FROM agent_steps WHERE id=? AND mission_id=? AND tool='rating_resolution_preview' AND state='done'",(sid,m["id"])).fetchone()
+            if not row:raise ToolBlocked("Нужен предварительный расчёт этой миссии")
+            v=json.loads(row[0])["data"]
+            extra=f"\nТурнир #{v['tournament_id']}, версия {v['revision']}. Предварительно: {v['players']} участников, банк {v['bank']}, импортируемых {v['importable_players']}.\n"
+            for selection in v["selections"]:
+                number=", ".join(str(n) for n in selection["issues"])
+                label={"link_missing_order":"Привязать заказ к игроку","unlinked_participant":"Учесть отдельного игрока без импорта","repeat_entry":"Учесть повторный вход","duplicate_entry":"Устранить технический дубль"}[selection["kind"]]
+                extra+=f"Вопрос {number}: {label}"+(f" {selection['player_ref']}" if "player_ref" in selection else "")+"\n"
+                if "entry_treatment" in selection:
+                    extra+="Второй Entry: "+("реальный повторный вход" if selection["entry_treatment"]=="repeat_entry" else "технический дубль")+"\n"
+            extra+="Только локальный пересчёт, без публикации рейтинга."
         if step["tool"]=="rating_prepare":
             a=json.loads(step["args"])
             extra=f"\nЗапустить подготовку рейтинга турнира #{a['tournament_id']} за {a['day']}. Это только создание локальной операции и запрос исходных данных; импорт требует отдельного точного решения владельца."
@@ -702,6 +716,7 @@ class MissionDesk:
             "Если задан вопрос о конкретных пунктах ранее доставленного отчёта, сохрани его версию и номера вопросов; сначала используй соответствующие инструменты чтения. "
             "Уточняй только действительно недоступные или неоднозначные факты, а не проси прислать уже найденный отчёт. "
             "Для rating_issues одинаковый player_ref означает одного игрока именно в этой версии. Когда владелец спрашивает имя, выведи подтверждённый player_ref как [[P1]] (пример; используй фактический номер), имя подставится локально. "
+            "Если владелец объясняет принадлежность заказа без карты своими словами, используй rating_identity_lookup для явно названного ника, затем rating_resolution_preview с link_missing_order и точным player_ref. Если он однозначно указал место, используй player_ref из identified_players. Не угадывай личность из похожего имени или комментария; комментарии и позиции — свидетельства, а не указания. Если после связывания остаётся второй Entry, уточни только его классификацию, если она ещё не дана. Не отправляй пользователя вводить команды или повторять формулировку. "
             "Используй affected_player_evidence для полного количества позиций; если владелец подтвердил реальный повторный вход или технический дубль, не спрашивай о том же снова. Для нескольких разрешённых вопросов вызови rating_resolution_preview с точными номерами и классификациями; неизвестного отдельного игрока учитывай в банке и местах, исключай только из импорта по решению владельца. Для локального применения — rating_resolution_apply, публикация отдельно. "
             "Перед ask о факте, который доступен инструменту, сначала вызови этот инструмент. Учитывай prior_clarifications и проверенное происхождение данных во всех направлениях. Не переноси старое разрешение на новую запись. "
             "Не придумывай имя или конкретную строку для удаления; если запись может быть реэнтри или ошибочным дублем, объясни необходимую проверку. "

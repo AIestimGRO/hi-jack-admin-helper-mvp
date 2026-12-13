@@ -151,6 +151,13 @@ def details(result,snapshot):
                 except (KeyError,ValueError,TypeError):continue
             if events:
                 label+="; "+", ".join(f"{dish} ×{q} в {t.astimezone(MSK):%H:%M}" for t,dish,q in sorted(events)[:8])
+            comments=[e.get("comment") for e in snapshot.get("events",[]) if e.get("order")==i.subject]
+            if comments and any(isinstance(c,str) and c.strip() for c in comments):
+                label+="; комментарий есть (текст в исходных строках Excel)"
+            elif comments and all(c is not None for c in comments):
+                label+="; комментарий пуст"
+            else:
+                label+="; комментарий не подтверждён"
         if player and i.code in ("entry_count","finish_count"):
             kinds={"энтри","фриэнтри"} if i.code=="entry_count" else {"финишгейм"}
             evidence=player_events(result,snapshot,i.subject,kinds)
@@ -177,6 +184,9 @@ def latest_job(db,tid):
         if p.get("tid")==tid:return j,p
     return None
 
+def identified_players(result):
+    return [{"player_ref":f"P{n}","place":getattr(p,"place",None)} for n,p in enumerate(result.players,1) if card(p.card)]
+
 def read_latest(db,archive,tid):
     found=latest_job(db,tid)
     if not found:raise ValueError("no local rating")
@@ -186,7 +196,7 @@ def read_latest(db,archive,tid):
     _,snapshot=archive.load(p["artifact"])
     return {"tournament_id":tid,"title":clean(result.rules.title,100),"revision":p["revision"],
             "local_state":j["state"],"players":len(result.players),"bank":result.bank,
-            "issues":issues,"affected_player_evidence":player_evidence(result,snapshot),"source":"verified immutable local archive; not current Mini App publication"}
+            "issues":issues,"identified_players":identified_players(result),"affected_player_evidence":player_evidence(result,snapshot),"source":"verified immutable local archive; not current Mini App publication"}
 
 def receipt(db,owner,message,*,implicit=False):
     reply=message.get("reply_to_message")
@@ -271,7 +281,7 @@ def read_receipt(db,archive,owner,message_id,tid):
     return {"tournament_id":tid,"title":clean(result.rules.title,100),"revision":revision,
             "historical":p["revision"]!=revision or j["state"]=="superseded",
             "players":len(result.players),"bank":result.bank,"issues":issues,
-            "affected_player_evidence":player_evidence(result,snapshot),
+            "identified_players":identified_players(result),"affected_player_evidence":player_evidence(result,snapshot),
             "report_message_id":row["sent_message_id"],
             "source":"verified archived report; not current Mini App publication"}
 
@@ -325,9 +335,14 @@ def render_owner_names(db,owner,mission_id,visible,archive=None):
         names={}
     return PLAYER_TOKEN.sub(lambda m:names.get(m[1],"имя не подтверждено по архиву"),visible)
 
-def mission_context(db,owner,message,text):
+def mission_context(db,owner,message,text,*,semantic=False):
     """Provide real delivered context, not a quoted Telegram payload or authority."""
-    row=receipt(db,owner,message,implicit=bool(REFER.match(text.strip())))
+    row=receipt(db,owner,message,implicit=semantic or bool(REFER.match(text.strip())))
+    # For implicit context, attach only real delivered reports/mission finals.
+    # An arbitrary notification must not become the object of a new request.
+    if semantic and not message.get("reply_to_message") and row is not None:
+        if not report_doc(db,owner,row) and not re.fullmatch(r"agent:[1-9]\\d*:final",row["event_key"]):
+            return []
     if row is None:return []
     data={"bot_message_id":row["sent_message_id"],"delivered_at":row["sent_at"],
           "bot_report":clean(row["text"],1800),

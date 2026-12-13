@@ -121,6 +121,35 @@ def apply_corrections(events,corrections,start,end):
             events=_resolve_session(events,target,fields,start,end)
             issues.append(Issue("manual_correction",target,f"Подтверждённое объединение игровой сессии {actor}: {reason}",False))
             continue
+        if kind=="link_missing_order":
+            # A local overlay may identify an exact previously unidentified
+            # order, but must never override an existing identity or silently
+            # discard a second Entry/Finishgame.
+            if set(fields)!={"source_ids","card","name"}:
+                raise ValueError("exact linked order evidence required")
+            identity=card(fields["card"])
+            ids=fields["source_ids"]
+            name=fields["name"]
+            selected=[e for e in events if e.order==target and start<=stamp(e.time)<end]
+            gaming=[e for e in selected if classify(e.dish)[0]]
+            actual=[e.source_id for e in gaming]
+            if (not identity or not isinstance(name,str) or len(name)>500
+                    or not isinstance(ids,list) or not ids
+                    or any(not isinstance(s,str) or not s for s in ids)
+                    or len(ids)!=len(set(ids)) or len(actual)!=len(ids) or set(actual)!=set(ids)
+                    or any(sum(e.source_id==sid for e in events)!=1 for sid in ids)):
+                raise ValueError("linked order source changed")
+            if any(str(e.card or "").strip() or PHONE.search(e.comment or "") for e in selected):
+                raise ValueError("order already has identity evidence")
+            if any(e.order==target for e in _session_events(events,identity,start,end)):
+                raise ValueError("order already linked")
+            if not any(classify(e.dish)[0] for e in _session_events(events,identity,start,end)):
+                raise ValueError("target player not verified in tournament")
+            if any(e.order==target and classify(e.dish)[0] and not start<=stamp(e.time)<end for e in events):
+                raise ValueError("order spans tournament intervals")
+            events=[replace(e,card=identity,name=name) if e.order==target and start<=stamp(e.time)<end else e for e in events]
+            issues.append(Issue("manual_correction",target,f"Подтверждена личность заказа: {actor}; {reason}",False))
+            continue
         if kind=="unlinked_participant":
             # The owner confirms that this exact order represents one distinct
             # participant, included in gameplay but not in the account import.
