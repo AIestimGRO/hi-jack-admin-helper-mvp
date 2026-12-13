@@ -290,5 +290,5 @@ def test_report_other_action_skips_second_route_call(fact_env):
     args,kwargs=mission.set.call_args
     assert args[:2]==(40,"plan")
     assert kwargs["tier"]=="fast" and kwargs["recommended"]=="fast"
-    assert json.loads(kwargs["context"])[0]["tournament_id"]==126
+    assert json.loads(kwargs["context"])[0]["tournament_id"]==132
     assert desk.db.execute("SELECT status FROM jc_report_facts WHERE id=40").fetchone()[0]=="routed"
