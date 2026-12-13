@@ -2066,3 +2066,30 @@ def test_jack8_terminal_context_retains_facts_not_permissions(env,terminal_state
     from ops_agent.agent_runtime import answered_question,carry_clarifications
     assert answered_question(json.loads(m["context"]),"Это повторная закупка или дубль?")
     assert carry_clarifications(m)==ctx["prior_clarifications"]
+
+
+def test_jack_unified_supply_plan_is_read_only_and_queryable(local_env):
+    from unittest.mock import patch
+    from ops_agent.agent_tools import REGISTRY
+    e=local_env
+    assert REGISTRY["supply_plan"].effect=="read"
+    payload={"forecast":[
+        {"product_id":"a","name":"Корона","category":"beer","suggested_qty":12,"supplier":"metro","reasons":[]},
+        {"product_id":"b","name":"Pringles","category":"snacks","suggested_qty":None,"supplier":None,"reasons":["поставщик не подтвержден"]}],
+        "baskets":[{"supplier":"metro","name":"METRO","status":"draft_only","units":12,
+                    "estimated_total":1200,"lines":[{"name":"Корона","suggested_qty":12}],"reasons":["черновик"]},
+                   {"supplier":"aqualand","name":"Акваленд","status":"no_calculated_need","units":0,
+                    "estimated_total":None,"lines":[],"reasons":[]}],
+        "coverage":{"7":7,"30":30,"90":90},"stock_at":"2026-12-13T10:00:00+00:00",
+        "horizon_days":7,"method":"synthetic","suppliers":{},"off_ledger_items":{},
+        "notice":"Только прогноз.","order_submission":False}
+    with patch("ops_agent.control_app.Control.supply",return_value=payload) as supply:
+        all_data=e.tools.supply_plan({},{"actor":e.s.owner_user_id})
+        metro=e.tools.supply_plan({"query":"metro"},{"actor":e.s.owner_user_id})
+        pringles=e.tools.supply_plan({"query":"pringles"},{"actor":e.s.owner_user_id})
+    assert supply.call_count==3
+    assert all_data["data"]["order_submission"] is False
+    assert all_data["data"]["items_total"]==2
+    assert len(metro["data"]["baskets"])==1 and metro["data"]["baskets"][0]["supplier"]=="metro"
+    assert [x["name"] for x in pringles["data"]["items"]]==["Pringles"]
+    assert e.model.calls==[]
