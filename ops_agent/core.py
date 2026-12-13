@@ -610,6 +610,12 @@ class OperationsAgent:
         if event_type=="message":
             with self.store.conn:
                 from .jackclub import resolution_dialogue,report_facts
+                # Preserve a complete, unambiguous existing operation without
+                # paying for interpretation merely because it replies to Excel.
+                from .jackclub.finish_order import parse_intent
+                exact_order=parse_intent(text)
+                if exact_order and exact_order[-1]!="ambiguous" and self.jackclub.handle_finish_order(update_id,message,chat_id,sender_id,text):
+                    return
                 if report_facts.capture(self.jackclub,update_id,message,chat_id,sender_id,text):
                     return
                 # The goal-driven mission planner owns new natural-language

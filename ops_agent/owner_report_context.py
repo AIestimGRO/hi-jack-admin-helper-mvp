@@ -425,6 +425,7 @@ def mission_context(db,owner,message,text,*,semantic=False):
             data["previous_goal"]=clean(prior["goal"],1000)
             inherited=inherited_report_context(db,owner,prior)
             if semantic and not message.get("reply_to_message"):
+                data["context_candidate"]=True
                 inherited=[{**x,"context_candidate":True} for x in inherited]
             return [data,*inherited]
     report=report_doc(db,owner,row)
