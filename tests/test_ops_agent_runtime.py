@@ -554,9 +554,9 @@ def test_followup_to_finished_mission_starts_new_context_without_approvals(env):
     assert status(e,241)=="answered"
 
 
-def test_contextual_report_reply_starts_fast_plan_without_route(local_env,monkeypatch):
+def test_contextual_report_reply_starts_fast_plan_without_route(env,monkeypatch):
     from unittest.mock import patch
-    e=local_env
+    e=env
     message={"chat":{"type":"private","id":e.s.owner_user_id},
              "from":{"id":e.s.owner_user_id,"is_bot":False},
              "reply_to_message":{"message_id":8800}}
