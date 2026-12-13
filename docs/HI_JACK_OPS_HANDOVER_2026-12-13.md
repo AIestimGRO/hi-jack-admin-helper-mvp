@@ -245,3 +245,22 @@ Production deploy не выполнялся.
 - The supply tool now reports whether a complete tournament calendar was actually available; if not, the planner must label its result as a baseline without tournament-day adjustment. Added helper-level regression for cached sales coverage, supplier directory, tournament-day split and the no-calendar baseline.
 
 - CI #49126290181: Ruff caught two E701 formatting issues in the new helper regression test; corrected. Combined regression #49126290233 SUCCESS; E2E SUCCESS on the previous code head, full backend rerun pending.
+
+
+## 13.12.2026 — актуальная контрольная точка после PR #90 (заменяет pending status выше)
+
+- Интеграционная ветка: `feature/jack62-deterministic-schedule`; HEAD после PR #90: `11d445590159eeda43f8208d671481bf7c3b8d48`.
+- PR #89 semantic rating clarification: merged, merge SHA `08c5d60ba3b22dd9c4ddb1bd901d8fba0216d628`; полный CI и combined regression SUCCESS.
+- PR #90 read-only supply planning: merged, merge SHA `11d445590159eeda43f8208d671481bf7c3b8d48`; verified PR code HEAD `99d684e9a7524532bb5b1d107cb9af208b6b0b24`; CI #49126502102 (Ruff, Compile, full Pytest, pip-audit, Playwright E2E) SUCCESS; combined regression #49126502101 SUCCESS.
+- Agent Core теперь имеет read-only tool `supply_plan`, доступный естественным языком для запросов о пополнении и закупке. Он переиспользует shared `read_stock_snapshot` и `build_supply_forecast`, общие с JACK CONTROL, поэтому расчёт не дублируется. Используются кэш iiko, покрытие продаж, каталог/остатки, подтверждённая supplier policy и доступный календарь турниров.
+- Вывод ограничен: рекомендуемые позиции отдельно от blocked, timestamps, coverage, supplier routing, причины, whitelisted supplier fields. При недоступном/усечённом календаре явно `calendar_available=false`; Agent Core не должен утверждать, что учёл турнирную нагрузку.
+- Tool строго read-only: `planning_only`, `order_submission=false`. Не создаёт заказ, не отправляет поставщику, не оплачивает и не пишет в iiko. Существующий artifact_render может подготовить локальный черновик по отдельному поручению; фактическая отправка поставщику не реализована.
+- Никаких изменений Production, supplier policy, API budgets, model settings, iiko data, Mini App или roster не было. Live Telegram smoke test и реальная проверка iiko cache из Production не выполнялись; CI не означает Production acceptance.
+- Предыдущая запись в разделе «JACK Unified Semantic Core — первый блок» о том, что CI PR #90 ожидается, историческая и заменена этой контрольной точкой.
+
+### Следующий блок
+1. Сверить effective Agent Core configuration и выполнить контролируемый staging/test Telegram smoke test без реальных рейтинговых/складских write actions.
+2. Проверить естественные запросы владельца на живой модели и фактический API budget ledger.
+3. Рационализировать budget scope для многошаговых уточнений по одному отчёту и продолжения миссий, сохраняя fast/local paths без платных вызовов.
+4. Продолжить tool coverage: безопасный supplier order draft, inventory observation flow и remaining owner workflows. Реальная supplier submission/payment требует отдельного connector, credentials and explicit approval.
+5. Турнир #132 остаётся без фактического изменения; сохраняются production/deployment gates из A8. Не объявлять Production readiness до серверной проверки.
