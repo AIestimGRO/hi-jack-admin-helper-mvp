@@ -156,10 +156,12 @@ def test_report_reply_uses_one_model_call_and_queues_local_recalc(fact_env,actor
     from contextlib import contextmanager
     facts,desk,tools,client,selection=fact_env
     scopes=[]
+    original_scope=facts.api_budget.mission_scope
     @contextmanager
     def scope(key,limit):
         scopes.append((key,limit))
-        yield
+        with original_scope(key,limit):
+            yield
     monkeypatch.setattr(facts.api_budget,"mission_scope",scope)
     text="Это был Synthetic A, второй вход пробили ошибочно."
     msg={"chat":{"type":"private","id":actor},"from":{"id":actor,"is_bot":False},
