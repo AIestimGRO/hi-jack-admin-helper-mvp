@@ -1,12 +1,13 @@
 # HI, JACK OPS — пакет передачи разработки
 Дата: 13.12.2026  
 Направление: JACK OPS AI / Telegram-агент / рейтинг турниров  
-Статус пакета: PR #87 объединён в интеграционную ветку; Production не обновлялся.
+Статус пакетов: PR #87 и PR #88 объединены в интеграционную ветку; Production не обновлялся.
 
 ## 1. Контрольная точка
 
 - Source repository: AIestimGRO/hi-jack-admin-helper-mvp
 - Интеграционная ветка: feature/jack62-deterministic-schedule
+- Текущий integration HEAD после PR #88: 5255055a2cc185042d1eb55eb1c0a3c3e520adb9.
 - База изменений: 3c16b7a8e136fbdfe3402eca49132ad24995b61f — последняя подтверждённая LIVE-точка из handover 12.12.2026.
 - Рабочая ветка: fix/jack-usable-unlinked-rating-and-low-noise-20261213
 - PR: #87 — Fix unlinked rating resolution and reduce JACK chat noise.
@@ -124,6 +125,41 @@ Production deploy не выполнялся.
 4. Read-only сверить актуальный rating job (#131/#132) и список blockers. Не угадывать личность отсутствующего игрока.
 5. После явного решения владельца подготовить новый Excel/локальный пересчёт; публикация — отдельная операция с approval и read-back.
 6. После deploy проверить число AI-вызовов и исходящих сообщений в STAFF, dealer, all staff и Express на реальных сообщениях.
+
+
+## 8. 13.12.2026 — частичная публикация рейтинга и аудит турнира #132
+
+### 8.1. Утверждённое продуктовое поведение
+- Если у участника есть корректные игровые данные и активный профиль Mini App отсутствует, это само по себе не блокирует импорт остальных участников.
+- Такой участник остаётся в расчёте банка и мест, но его строка исключается из API payload. Другие активные профили получают свои рейтинги.
+- Владелец получает отдельную кнопку «Утвердить частичную загрузку» с количеством отправляемых строк и участников, которые останутся в расчёте, но не попадут в импорт.
+- Частичный payload обязательно передаёт исходное поле Место; пропуск первого места не должен сдвигать второе на первое.
+- Неоднозначный заказ без номера/карты остаётся hard blocker до явного решения владельца: связать его с существующим участником/сессией или подтвердить отдельного unlinked участника. Не создавать игрока автоматически.
+- Все остальные проверки целостности, owner approval, immutable artifact/hash, source revision, API preview, idempotency, write receipt и read-back сохраняются.
+
+### 8.2. Код и CI
+- OPS PR #88 — Allow owner-approved partial tournament rating uploads — merged в feature/jack62-deterministic-schedule; merge SHA 5255055a2cc185042d1eb55eb1c0a3c3e520adb9.
+- Изменения OPS: Result.publication_ready, importable_players, publication_blockers, omitted_players; исключение неизвестных Mini App профилей из payload; explicit Место только для partial payload; preview validation сверяет только импортируемых игроков, очки, килы и исходные места; owner approval и Excel показывают частичную загрузку.
+- OPS Backend CI на PR head: 1 372 теста passed; Ruff, compile, pip-audit и Playwright E2E — success. Combined regression: 725 Full R1/R2.1 + 158 JACK CLUB tests passed. Post-merge combined regression run 49108946453 — SUCCESS, 725 + 158 tests.
+- Mini App API PR #3 — Preserve original places in partial rating imports — merged только в feature-ветку feature/jack8-owner-rating-olap, merge SHA 48c0b944d260b493f245699f9449dbf35a74893f. API принимает legacy 3-column и explicit-place 4-column payload; места могут иметь gaps, но должны быть уникальными целыми 1..500. Mixed format отвергается. API CI run 49108945558 — SUCCESS, 48 integration tests.
+- API deploy script pinned to code SHA 3f2e679b63748d1693e6084eba20233a9c7f5f93, tournament scope для текущей задачи — 132. Script содержит ancestry/base/runtime-diff guards и backup/preflight. API code remains on feature branch; PR #1 остаётся draft/open и в Production не развёрнут.
+
+### 8.3. Read-only аудит вчерашнего рейтинга
+- Production OPS VPS HEAD на момент аудита: 3c16b7a8e136fbdfe3402eca49132ad24995b61f.
+- Rating job ID 9, tournament #132, start 2026-12-12 16:00 +03:00, state blocked, revision 1.
+- Archive hash verified. Снимок: 15 игроков в текущем расчёте, банк 9 700; 14 активных профилей Mini App и 1 unknown_player, отсутствующий в активном roster. Этот unknown-profile участник занимает 1-е место. Issue codes: missing_card, restored_card, unknown_player.
+- Отдельный missing_card order содержит 5 игровых строк, ровно один primary Entry и один Finishgame. Не подтверждено, относится ли этот заказ к участнику 1-го места или к отдельному участнику/сессии. Автоматически связывать или добавлять отдельного игрока нельзя.
+- Mini App tournament #132: INACTIVE, 13 registrations, 0 ranked. Production rating writer configured. Read-only legacy preview принял 14 строк, но перенумеровал места 1..14; explicit-place preview на текущем Production API отказан. Это подтверждает необходимость API deployment до partial upload.
+- WRITE_ATTEMPTED=false, write receipt отсутствует, preview rows в job отсутствуют. Никакой rating apply/публикации не выполнялось.
+
+### 8.4. Production и открытые gates
+- PR #88 и API PR #3 merged в feature branches, но не развёрнуты в Production.
+- OPS guarded deploy ранее одобрен владельцем, но partial rating deployment удерживается до обновления Mini App API: старый API не принимает explicit-place payload, а legacy preview сжимает места.
+- hj-vps-control self-hosted runner не имеет доступа к /root/MIMalex/hi_jack_club (read-only проверка вернула PermissionError). Текущий runner может управлять OPS VPS, но не может выполнить Mini App API deploy script. Нужен отдельный авторизованный deployment path/runner или выполнение скрипта на Mini App host.
+- Отдельное разрешение владельца на Mini App API Production deploy и доступный безопасный runner не подтверждены. Не считать согласие на OPS deploy автоматическим разрешением на другой Production service.
+- После API deployment: read-only explicit-place preview; затем guarded OPS deploy на integration SHA; повторный расчёт #132; owner approval card; публикация только после отдельного явного подтверждения владельца и успешного read-back.
+- Владелец должен уточнить: missing-card order — это та же личность, что и игрок 1-го места, или отдельный участник? Если тот же — требуется session link/merge; если отдельный — explicit unlinked_participant. До ответа не выбирать вариант.
+
 
 ## 7. История изменений требований
 
