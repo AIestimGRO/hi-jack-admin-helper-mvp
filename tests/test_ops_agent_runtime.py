@@ -2128,3 +2128,26 @@ def test_jack_unified_supply_plan_is_read_only_and_queryable(local_env):
     assert [x["name"] for x in aqualand["data"]["items"]]==["Lay's"]
     assert aqualand["data"]["baskets"][0]["supplier"]=="aqualand"
     assert e.model.calls==[]
+
+
+def test_plain_language_followup_without_reply_inherits_latest_delivered_context(env):
+    e=env
+    msg(e.a,242,"Проверь задачи")
+    route(e)
+    step(e,action("tasks"))
+    step(e)
+    step(e,action(kind="finish",message="Задачи проверены",evidence=[last_step(e,242)["id"]]))
+    drain(e)
+    final=e.st.conn.execute("SELECT id,sent_message_id FROM outgoing WHERE event_key='agent:242:final'").fetchone()
+    assert final and final["sent_message_id"]
+    # No reply_to_message and no hard-coded referential phrase.
+    calls_before=len(e.model.calls)
+    msg(e.a,243,"Сравни это с прошлой неделей и объясни, что изменилось")
+    m=e.a.missions.row(243)
+    assert m["status"]=="plan" and m["tier"]=="fast" and m["active_step"] is None
+    assert len(e.model.calls)==calls_before
+    ctx=json.loads(m["context"])
+    assert ctx[0]["previous_mission"]==242
+    assert "Задачи проверены" in ctx[0]["previous_answer"]
+    assert ctx[0]["owner_followup"]=="Сравни это с прошлой неделей и объясни, что изменилось"
+    assert not e.st.conn.execute("SELECT 1 FROM agent_approvals WHERE mission_id=243").fetchone()
