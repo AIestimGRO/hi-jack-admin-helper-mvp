@@ -341,3 +341,14 @@ Production deploy не выполнялся.
 
 
 - Added an opt-in, read-only Telegram getMe identity probe for the dedicated test bot. It verifies the configured expected username without sending messages or exposing the token. This remains a preflight identity check, not a message round-trip.
+
+
+## 13.12.2026 — continuation of 02 JACK OPS & CONTROL 001 in new working chat
+- PR #103 merged into development integration branch at 540adb772aeed639ee4a71154e9298501d998c70 (verified PR head 51cb38067481cf6e886514d2115b516b96ac2a37).
+- PR CI #49133224058 and combined regression #49133224050 SUCCESS; post-merge combined regression #49137059481 SUCCESS.
+- The previous effective worker configuration block PR #102 is merged at cdb0bdc818f049b4fd678c24f4d8b3980d1cbd62. PR #103 implements optional read-only Telegram getMe identity probe. It does not establish a message round-trip.
+- Fresh live read-only worker audit completed successfully via the existing restricted private control runner, run #49137163863. All four OPS services active, live HEAD still 3c16b7a8e136fbdfe3402eca49132ad24995b61f; effective worker configuration validates and API ledger readable. Detailed operational metrics remain in private run logs.
+- The live audit did not execute inference, send messages, change configuration, deploy, restart, write iiko, or publish ratings. The new getMe probe has not been executed against an isolated staging bot. No live acceptance of the new development HEAD.
+- Two unsettled API ledger reservations observed; do not infer their age or release them without separate read-only reconciliation and applicable policy.
+- Next: verify safe isolated staging path and dedicated bot identity; run controlled semantic dialogue acceptance and budget reconciliation. Continue missing Agent Core coverage and safe procurement draft workflow as applicable. Preserve current policy and model budget, no local model activation, no Production deployment without applicable gate. Mini App explicit-place API deployment remains a separate cross-system gate for partial rating upload.
+- Prior pending CI and earlier integration SHA statements are historical. The new merge and audit replace the last checkpoint, not previous product decisions.
