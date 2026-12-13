@@ -71,8 +71,8 @@ class OwnerIntents:
             return
         self.db.execute("INSERT OR IGNORE INTO owner_intents(id,actor,message_id,brief,status,created) VALUES(?,?,?,?,'pending',?)",
                         (update,self.s.owner_user_id,message["message_id"],brief,time.time()))
-        self.store.queue(f"owner-intent-notice:{update}",self.s.owner_user_id,
-                         "Подбираю доступную функцию. Если требуется действие, покажу точную команду для подтверждения.")
+        # Do not send a progress message that is immediately followed by a
+        # clarification or confirmation card. The next message must be actionable.
 
     def context(self,i):
         row=self.db.execute("SELECT root,transcript FROM owner_intent_context WHERE id=?",(i,)).fetchone()
