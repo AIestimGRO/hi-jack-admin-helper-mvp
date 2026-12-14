@@ -112,6 +112,28 @@ class Result:
     @property
     def ready(self): return any(card(p.card) for p in self.players) and not any(i.blocking for i in self.issues)
 
+    @property
+    def importable_players(self):
+        """Active Mini App profiles only; unknown profiles remain in bank and places."""
+        absent={i.subject for i in self.issues if i.blocking and i.code=="unknown_player"}
+        return tuple(p for p in self.players if card(p.card) and p.card not in absent)
+
+    @property
+    def publication_blockers(self):
+        # Only a known player with no active Mini App profile may be omitted.
+        # Missing-card orders and every other blocking issue remain hard stops.
+        return tuple(i for i in self.issues if i.blocking and i.code!="unknown_player")
+
+    @property
+    def publication_ready(self):
+        """Partial import is possible only for identity-only profile omissions."""
+        return bool(self.importable_players) and not self.publication_blockers
+
+    @property
+    def omitted_players(self):
+        imported={p.card for p in self.importable_players}
+        return tuple(p for p in self.players if p.card not in imported)
+
 
 def calculate(events, rules, start, end, registered_cards=None, *, source_issues=()):
     """Produce a provisional calculation; unresolved identities/events block approval.
@@ -225,11 +247,22 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
 
 
 def import_rows(result):
-    if not result.ready: raise ValueError('unresolved blocking issues')
-    # Points and kills are calculated against ALL participants, including unlinked ones.
-    # The existing Mini App import contract contains only phone, points and kills.
-    return tuple({'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card}
-                 for p in result.players if card(p.card))
+    if not result.publication_ready: raise ValueError('publication blockers or no registered participants')
+    # Bank and finishing places are calculated against every participant.
+    # Only active Mini App profiles are written. A partial payload must carry
+    # original places so the API does not renumber the remaining participants.
+    partial=bool(result.omitted_players)
+    rows=[]
+    places=set()
+    for p in result.importable_players:
+        row={'ИГР Рейт':p.rating,'ИГР Кил':p.kills,'Phone':'7'+p.card}
+        if partial:
+            if type(p.place) is not int or p.place<1 or p.place in places:
+                raise ValueError('partial rating requires unique original finishing places')
+            places.add(p.place)
+            row['Место']=p.place
+        rows.append(row)
+    return tuple(rows)
 
 @dataclass(frozen=True)
 class Approval:
