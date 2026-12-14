@@ -37,6 +37,7 @@ def send_allowed(settings,target):
 def write_allowed(name):
     return writes_enabled() or (enabled() and name=="send_chat" and os.getenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED")=="true" and os.getenv("HJOPS_AGENT_DETERMINISTIC_ENABLED")=="true") or (enabled() and name in LOCAL_WRITES and
                                  os.getenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED")=="true") or (
+                                 enabled() and name=="supply_draft_send" and os.getenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED")=="true" and os.getenv("HJOPS_FILES_ENABLED")=="true") or (
                                  enabled() and name=="rating_prepare"
                                  and os.getenv("HJOPS_AGENT_DETERMINISTIC_ENABLED")=="true"
                                  and os.getenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED")=="true") or (
