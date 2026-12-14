@@ -416,7 +416,7 @@ Production deploy не выполнялся.
 - Production remains at `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`. This feature is merged to integration but NOT deployed.
 
 ### Current continuation point
-- Continue Agent Core development from integration HEAD `b3037ce7c385a1979c0bb543648d8152189cdc36`; the latest code merge remains `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2`.
+- Continue Agent Core development from code merge SHA `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2` on `feature/jack62-deterministic-schedule`; later commits in this branch are documentation-only.
 - Do not deploy this candidate to Production unless the owner explicitly requests a release. Keep all legacy developer/updater timers disabled.
 - A real Telegram interaction smoke test remains pending explicit owner authorization; no live message has been sent during this work. Prepared owner-initiated test cases and safety boundaries in `docs/JACK6_LIVE_ACCEPTANCE_2026-12-14.md`; the plan is not executed.
 - Actual supplier ordering remains blocked on approved supplier-specific integrations, access/credentials, product and packaging mappings, and a separate owner approval design.
