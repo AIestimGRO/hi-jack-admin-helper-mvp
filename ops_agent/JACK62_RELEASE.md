@@ -98,13 +98,18 @@ Tests cover exact attendance and late messages, conduct, owner daily exception, 
 - Full regression and production acceptance required before marking ready; current production OPS baseline 208ac354743ae4612c2e64f1cd0e41e960b76960. Mini App unchanged. Routine/stock policy still depends on actual configured group IDs and owner-approved mappings; group exclusion can use /stock_mode and /stock_confirm.
 
 
-## 14.12.2026 — Deterministic supplier procurement draft (PR #108; candidate, not deployed)
+## 14.12.2026 — Deterministic supplier procurement draft (merged to integration; not deployed)
 
-- Existing `supply_plan` remains read-only and continues to use the tested JACK CONTROL forecast.
-- New `supply_draft` builds an XLSX only from the latest successful `supply_plan` step in the same mission, no older than 15 minutes. It reuses that exact result instead of taking a second, potentially different snapshot.
-- Only positive suggested quantities with a confirmed supplier route enter supplier sheets. Truncated results, duplicate product rows, missing supplier baskets and malformed source values fail closed.
-- Unknown historical prices stay unknown; estimated totals are not invented. Supplier minimums are not padded with unnecessary products. Blocked product rows and supplier-level checks are shown separately.
-- New `supply_draft_send` can deliver the file only to the authenticated owner in private Telegram, after a fresh owner approval card. It is gated by `HJOPS_AGENT_LOCAL_WRITE_ENABLED=true` and `HJOPS_FILES_ENABLED=true`; global agent writes remain disabled.
-- This is a local review draft, not an order. No supplier is contacted, no order is submitted, no stock is reserved, no iiko write is performed, and no payment capability is added.
-- PR #108 is open against `feature/jack62-deterministic-schedule`. CI and review are pending. It is not merged and not deployed; Production remains at `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`.
-- Next gate: finish CI, merge into the integration branch, update handover, and keep Production deployment separate. Actual supplier submission remains blocked on approved supplier-specific integrations, credentials/permissions and a distinct owner approval design.
+- PR #108 was merged by squash into `feature/jack62-deterministic-schedule`. Merge commit and current integration HEAD: `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2`.
+- `supply_draft` consumes the latest successful `supply_plan` step from the same mission, bound by step ID and a 15-minute freshness limit. It reuses that exact result instead of taking a second, potentially different snapshot.
+- It generates a local XLSX with supplier baskets, source timestamps, coverage, forecast assumptions and a separate review sheet. Only positive suggested quantities with a confirmed supplier route enter supplier sheets.
+- Truncated/duplicate/ambiguous inputs fail closed. Unknown historical prices remain unknown; supplier minimums are not padded with unnecessary products; blocked product rows and supplier-level checks are shown separately.
+- `supply_draft_send` can deliver the file only to the authenticated owner in private Telegram, after a fresh owner approval card. It is separately gated by `HJOPS_AGENT_LOCAL_WRITE_ENABLED=true` and `HJOPS_FILES_ENABLED=true`. General agent writes remain disabled.
+- The draft is not an order: no supplier contact, order submission, stock reservation, iiko write or payment is performed.
+- Verification:
+  - Combined regression on merge commit, run 49296080837: SUCCESS — 748 OPS tests, 158 JACK CLUB tests, compile and offline demo.
+  - CI on final PR head, run 49295080268: SUCCESS — Ruff, compile, 1,415 backend tests, pip-audit and Playwright E2E.
+- This is an integration-branch change only. Production remains at `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`; no Production deployment or configuration change was made.
+- The old developer/dev-installer/updater timers remain inactive and disabled. Do not reactivate them.
+- Supplier API/browser integration and actual order submission remain separate future work requiring approved provider access, mapping/packaging validation and a distinct owner approval flow.
+- A real Telegram message smoke test was not performed. The post-deploy `getMe` identity check was read-only.
