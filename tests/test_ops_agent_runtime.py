@@ -2618,3 +2618,15 @@ def test_failed_read_followed_by_exact_success_is_not_reported_as_unfinished(env
     step(e,action(kind="finish",message="Сервисы проверены.",evidence=[sid]))
     assert status(e,91080)=="answered"
     assert _mission_outgoing(e,91080)[0]["text"]=="Сервисы проверены."
+
+
+def test_quiet_active_mission_does_not_pass_bare_confirmation_to_legacy(env,monkeypatch):
+    e=env
+    msg(e.a,91090,"Проверь состояние сервисов")
+    assert status(e,91090)=="route"
+    legacy=Mock(side_effect=AssertionError("unanchored confirmation must not reach legacy approvals"))
+    monkeypatch.setattr(e.a.owner_intents,"followup",legacy)
+    msg(e.a,91091,"Да")
+    legacy.assert_not_called()
+    assert e.a.missions.row(91091) is None
+    assert status(e,91090)=="route"
