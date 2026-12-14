@@ -100,7 +100,7 @@ Tests cover exact attendance and late messages, conduct, owner daily exception, 
 
 ## 14.12.2026 — Deterministic supplier procurement draft (merged to integration; not deployed)
 
-- PR #108 was merged by squash into `feature/jack62-deterministic-schedule`. Code merge commit: `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2`. Current integration branch HEAD: `b3037ce7c385a1979c0bb543648d8152189cdc36` (subsequent commits after the code merge contain handover, supplier-research and live-acceptance documentation only).
+- PR #108 was merged by squash into `feature/jack62-deterministic-schedule`. Code merge commit: `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2`. The integration branch contains this code merge; subsequent commits are documentation-only (handover, supplier research and live-acceptance plan). The deployed Production code remains separately pinned to the SHA below.
 - `supply_draft` consumes the latest successful `supply_plan` step from the same mission, bound by step ID and a 15-minute freshness limit. It reuses that exact result instead of taking a second, potentially different snapshot.
 - It generates a local XLSX with supplier baskets, source timestamps, coverage, forecast assumptions and a separate review sheet. Only positive suggested quantities with a confirmed supplier route enter supplier sheets.
 - Truncated/duplicate/ambiguous inputs fail closed. Unknown historical prices remain unknown; supplier minimums are not padded with unnecessary products; blocked product rows and supplier-level checks are shown separately.
