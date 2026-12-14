@@ -2406,3 +2406,18 @@ def test_agent_supply_draft_rejects_stale_or_cross_mission_source(env,monkeypatc
         e.st.conn.execute("UPDATE agent_steps SET updated=? WHERE id=?",(time.time(),source_id))
     with pytest.raises(ToolBlocked,match="15 минут"):
         e.tools.supply_draft({"source_step":source_id},{"id":9002,"mission_id":9001,"actor":OWNER})
+
+
+def test_agent_supply_draft_rejects_older_successful_plan_when_newer_exists(env,monkeypatch):
+    from ops_agent.agent_tools import ToolBlocked
+
+    e=env
+    monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    payload=json.dumps({"state":"done","data":_agent_supply_forecast_fixture()},ensure_ascii=False)
+    now=time.time()
+    with e.st.conn:
+        for sid in (8997,8998):
+            e.st.conn.execute("INSERT INTO agent_steps VALUES(?,?,?,?,?,?,?,?)",
+                (sid,9000,"supply_plan",json.dumps({"query":""}),"done",payload,now,now))
+    with pytest.raises(ToolBlocked,match="последний успешный"):
+        e.tools.supply_draft({"source_step":8997},{"id":9001,"mission_id":9000,"actor":OWNER})
