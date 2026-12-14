@@ -142,4 +142,4 @@ Tests cover exact attendance and late messages, conduct, owner daily exception, 
 
 
 ### Release boundary
-- Live remains `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`. No new deployment or model/permissions configuration change. Acceptance spec: `docs/JACK_AGENT_BEHAVIOR_ACCEPTANCE_2026-12-14.md`. Post-merge regression 49304544581 pending at time of record. Live model/Telegram interaction not tested.
+- Live remains `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`. No new deployment or model/permissions configuration change. Acceptance spec: `docs/JACK_AGENT_BEHAVIOR_ACCEPTANCE_2026-12-14.md`. Post-merge regression 49304544581 SUCCESS. Live model/Telegram interaction not tested.
