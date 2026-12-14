@@ -28,3 +28,9 @@
 ## Следующая точка
 - Рейтинг турнира #132 закрыт и подтверждён в Production.
 - Продолжать оставшийся JACK OPS backlog от deployed integration SHA; возобновление developer/updater timers — отдельное решение владельца.
+
+## Дополнение 14.12.2026 — Mini App 2.0 совместимость результатов
+- Production API explicit-place исправление подтверждено на backend SHA `3f2e679b63748d1693e6084eba20233a9c7f5f93`; partial OPS payload сохраняет исходные места.
+- Для дальнейшего развития Mini App 2.0 подготовлен отдельный API contract PR #4 в `AIestimGRO/hi_jack_club`, ветка `feature/miniapp2-tournament-results-contract-20261214`, target `feature/miniapp-2-1-jack-id`. Он добавляет read-only authenticated `GET /api/tournaments/{id}/results/` поверх существующих `TournamentRegistration` записей и explicit-place parser с сохранением legacy 3-column import. Никакой новой таблицы/миграции: `place`, `points`, `knockouts`, `attended`, `payout` остаются в текущей модели.
+- Цель: один источник данных для истории профиля, турнирных результатов, личной статистики и JACK RANK facts; потребителям запрещено вычислять место из позиции строки, так как частичная публикация сохраняет пропуски.
+- PR #4 пока OPEN; CI повторяется после исправления тестового UserManager setup. Не считать этот endpoint объединённым или развёрнутым в Production до успешного CI/merge и отдельной приёмки. Не влияет на уже подтверждённый рейтинг #132.
