@@ -122,3 +122,24 @@ Tests cover exact attendance and late messages, conduct, owner daily exception, 
 - `Акваленд` remains unresolved: public search surfaces several unrelated similarly named companies (pool equipment, water delivery in other regions, and dissolved Moscow legal entities). No safe match to the club's supplier can be made from the name alone.
 - No supplier credentials, tokens, cookies or account data were accessed or stored. No supplier messages, orders, browser sessions or API calls were made.
 - Before supplier integration: owner confirms whether TradeBeer/ООО «Опттрейд» is the actual club supplier; provides the exact official site/legal entity/INN or a recent invoice for Акваленд; and arranges authorized API/portal access or supplier-provided integration documentation. Do not reverse-engineer private endpoints or submit orders without a separate owner-approved flow.
+
+
+## 14.12.2026 — Owner-first Agent Core behavior (PR #109)
+
+### Owner priority and superseded sequencing
+- The owner explicitly reaffirmed that this direction is primarily about JACK's intelligence and behavior: understand ordinary messages from the first request (including typos and incomplete wording), execute the goal instead of merely answering/promising, use corrections, ask only necessary questions, and stop unnecessary notifications.
+- Supplier expansion and Mini App feature work are deferred as development priorities until this behavior is accepted. Previously implemented procurement draft PR #108 remains in integration, not in Production. Existing access controls, model profiles, budgets, approval requirements, no automatic local-model fallback, and paused developer/updater timers remain unchanged.
+
+### Implemented and merged
+- PR #109 squash merge `834cb484f585c94c75887c0ddbec64d0229a9376` into `feature/jack62-deterministic-schedule`; final PR head `962c9c69c19c4dab2b608a783b0724e7deddea4b`. This is the latest Agent Core code merge, not a Production deployment.
+- Removed ordinary mission-admission, tier/intent selection, clarification and waiting acknowledgements. Semantic final messages no longer append internal mission/status labels, routine cost/call metadata or raw successful-operation JSON. Required approvals, questions, exceptions and audit records stay. Legacy deterministic domain-specific reports may still include technical details.
+- A supported referential question in a single active semantic read-only mission is retained without an extra acknowledgement. Context snapshot guard discards stale route/plan/review decisions under SQLite writer lock; no approval scope is silently changed. Arbitrary free-form amendments and local/write-in-progress workflows are not solved by this patch.
+- With multiple active missions, bare confirmation cannot approve an older Agent Core card. While a quiet Agent Core mission runs without a card, bare yes/no cannot fall through to a legacy approval. Exact delivered reply/callback remains valid.
+- With the existing review flag enabled, independent semantic review checks model-generated final answers even with no tool evidence or completed write receipts. A missing-evidence result can trigger one bounded replan under the existing step/model/budget caps; no automatic retry of uncertain writes. A later exact successful read can resolve an earlier failed read; original audit records retained. This can add a review API call to answers not previously reviewed; no cap or model setting changed.
+- Owner corrections are to be applied in the current mission without unsolicited memory cards; permanent rule storage still requires explicit request and owner confirmation.
+- Added 10 runtime regressions (real SQLite, mocked models/remote services), including separate receiver connection, quiet message count, exact approval, stale-context discard, no-tool promise review, recovery, and legacy approval fallback.
+- Full final-head CI 49304052223 SUCCESS: Ruff, compile, 1,425 backend tests, pip-audit (no known vulnerabilities), Playwright E2E. Combined 49304052158 SUCCESS: 758 OPS, 158 JACK CLUB, offline demo. Initial earlier CI Ruff E701 in a new test fixed; no failed check on final PR head. Post-merge combined run 49304544581 started; verify its conclusion before release.
+
+
+### Release boundary
+- Live remains `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`. No new deployment or model/permissions configuration change. Acceptance spec: `docs/JACK_AGENT_BEHAVIOR_ACCEPTANCE_2026-12-14.md`. Post-merge regression 49304544581 pending at time of record. Live model/Telegram interaction not tested.
