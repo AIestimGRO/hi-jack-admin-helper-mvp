@@ -213,6 +213,11 @@ class MissionDesk:
             from .owner_report_context import render_owner_names
             visible=render_owner_names(self.db,self.s.owner_user_id,i,visible)
         self.notify(i,"final",visible)
+    def remember_goal_message(self,mission,message):
+        mid=message.get("message_id")
+        if mission and type(mid) is int and mid>0:
+            self.db.execute("INSERT OR IGNORE INTO agent_goal_messages VALUES(?,?,?)",
+                            (mission["actor"],mid,mission["id"]))
     def create(self,update,text,message):
         if not models.enabled() or not cap.authenticated(self.s,message): return False
         with self.db:
@@ -232,9 +237,7 @@ class MissionDesk:
                 and all(x.get("context_candidate") for x in context)) else None
             self.admit(update,text,local=local)
             row=self.row(update)
-            mid=message.get("message_id")
-            if row and type(mid) is int and mid>0:
-                self.db.execute("INSERT OR IGNORE INTO agent_goal_messages VALUES(?,?,?)",(row["actor"],mid,update))
+            self.remember_goal_message(row,message)
             if context and row and row["status"]=="route":
                 # Contextual continuations cannot use the route-stage local-intent
                 # recognizer. Start with one fast plan call; it can escalate if needed.
@@ -407,12 +410,12 @@ class MissionDesk:
                             ((r:=self.delivered(m)) and r["sent_message_id"]==reply)]
                 # Delivered question/approval cards retain their existing answer
                 # and exact-confirmation path. An original goal reply is not approval.
-                if not anchored and len(active)==1 and active[0]["status"]=="wait_approval" and pairs:
+                if not anchored and AMENDMENT.match(text) and len(active)==1 and active[0]["status"]=="wait_approval" and pairs:
                     active=[]
-                if active and (len(active)!=1 or active[0]["status"]!="wait_question"):
+                if active and (anchored or len(active)!=1 or active[0]["status"]!="wait_question"):
                     if not self.store.record_update(update):return True
                     if len(active)!=1:
-                        self.store.queue(f"agent-ambiguous:{update}",self.s.owner_user_id,"Есть несколько незавершённых миссий. Ответь на карточку нужной; новый вопрос не запущен.")
+                        self.store.queue(f"agent-ambiguous:{update}",self.s.owner_user_id,"Есть несколько незавершённых поручений. Ответь на исходное сообщение или карточку нужного; уточнение пока не применено.")
                         return True
                     i=active[0]["id"]
                     # record_update acquired the writer lock. Re-read before
@@ -424,6 +427,15 @@ class MissionDesk:
                             ctx.append({"owner_answer":text,"note":"Дополнительный вопрос к текущей цели; ответить после получения данных."})
                             # Preserve exact delivered card, revision and expiry.
                             self.db.execute("UPDATE agent_missions SET context=? WHERE id=? AND status='wait_model'",(pack(ctx),i))
+                            return True
+                    if m and anchored and m["status"]=="wait_question" and not self.workflow_definition(i):
+                        # Answering the original request is an unambiguous
+                        # contextual clarification, not a write confirmation.
+                        ctx=json.loads(m["context"])
+                        question=self.delivered(m)
+                        if len(ctx)<8 and question and m["active_step"] is None:
+                            ctx.append({"prompt":question["text"][:1500],"owner_answer":text})
+                            self.set(i,"plan",context=pack(ctx),prompt_id=None,prompt_hash=None)
                             return True
                     if m and anchored and m["status"]=="wait_approval" and not self.workflow_definition(i):
                         # A reply to the original request can revise a pending
@@ -472,6 +484,7 @@ class MissionDesk:
                         if not self.store.record_update(update):return True
                         local=intents.continuation(text,self.workflow_definition(prior["id"])) if workflows.enabled() else None
                         self.admit(update,text,local=local)
+                        self.remember_goal_message(self.row(update),message)
                         if self.row(update) and local is None:
                             ctx=[{"previous_mission":prior["id"],"previous_goal":prior["goal"][:1000],
                                   "previous_status":prior["status"],"previous_answer":(prior["final"] or "")[:1800],
@@ -529,7 +542,8 @@ class MissionDesk:
                 if self.store.record_update(update):
                     self.notify(m["id"],f"scope:{update}","Фраза не соответствует действию на карточке. Ничего не выполнено; подтверди точную операцию кнопкой.")
                 return True
-            if reply is None and m["status"]!="wait_question" and not re.match(r"^(?:нет[, ]|да[, ]+только|только|уточнение|измени|поменяй)",text,re.I): return False
+            if reply is None and m["status"]!="wait_question" and not (
+                    AMENDMENT.match(text) or re.match(r"^(?:нет[, ]|да[, ]+только|только|уточнение|измени|поменяй)",text,re.I)): return False
             if not self.store.record_update(update): return True
             if self.db.execute("SELECT 1 FROM agent_workflows WHERE mission_id=?",(m["id"],)).fetchone():
                 self.decide(m,"cancel")
