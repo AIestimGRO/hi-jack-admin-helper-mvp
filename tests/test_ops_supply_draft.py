@@ -1,5 +1,3 @@
-from copy import deepcopy
-
 import pytest
 
 from ops_agent.supply_draft import build_document_plan
@@ -78,7 +76,9 @@ def test_procurement_draft_uses_only_recommended_rows_and_never_pads_minimum():
     assert meta == {
         "supplier_count": 1,
         "line_count": 2,
-        "blocked_count": 2,
+        "blocked_product_count": 1,
+        "supplier_check_count": 1,
+        "review_count": 2,
         "estimated_total": "1280,00",
     }
     summary = plan["tables"][0]["rows"]
@@ -96,7 +96,7 @@ def test_procurement_draft_uses_only_recommended_rows_and_never_pads_minimum():
     blocked_rows = next(t["rows"] for t in plan["tables"] if t["name"] == "Требует проверки")
     assert any(row[1] == "Молоко" and "поставщик не подтверждён" in row[4] for row in blocked_rows[1:])
     assert any("ниже минимальной суммы" in row[4] for row in blocked_rows[1:])
-    assert any("не отправлено поставщику" in p for s in plan["sections"] for p in s["paragraphs"])
+    assert any("не отправлена поставщику" in p for s in plan["sections"] for p in s["paragraphs"])
     assert any("без турнирной поправки" in p for s in plan["sections"] for p in s["paragraphs"])
 
 
