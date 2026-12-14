@@ -389,9 +389,13 @@ class DomainTools:
         source=self.db.execute("""SELECT tool,args,state,result,updated FROM agent_steps
             WHERE id=? AND mission_id=?""",(a["source_step"],s["mission_id"])).fetchone()
         age=time.time()-source["updated"] if source else None
+        latest=self.db.execute("""SELECT id FROM agent_steps
+            WHERE mission_id=? AND tool='supply_plan' AND state='done' ORDER BY id DESC LIMIT 1""",
+            (s["mission_id"],)).fetchone()
         if (not source or source["tool"]!="supply_plan" or source["state"]!="done"
+                or not latest or latest["id"]!=a["source_step"]
                 or age is None or age<0 or age>900):
-            raise ToolBlocked("Нужен успешный supply_plan этой миссии не старше 15 минут")
+            raise ToolBlocked("Нужен последний успешный supply_plan этой миссии не старше 15 минут")
         try:
             source_result=json.loads(source["result"] or "")
             data=source_result["data"]
