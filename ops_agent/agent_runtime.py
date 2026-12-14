@@ -304,6 +304,13 @@ class MissionDesk:
         if hash_value(receipt)!=m["prompt_hash"]: return None
         return r
     def decide(self,m,action):
+        # A receiver may have read a card immediately before another update
+        # invalidated it. Compare again under the writer lock.
+        self.db.execute("UPDATE agent_missions SET context=context WHERE id=?",(m["id"],))
+        current=self.row(m["id"])
+        if not current or any(current[k]!=m[k] for k in ("status","revision","prompt_id","prompt_hash","active_step")):
+            return False
+        m=current
         if m["actor"]!=self.s.owner_user_id or not self.delivered(m): return False
         if m["status"] not in ("wait_model","wait_question","wait_approval"): return False
         if action=="cancel":
@@ -418,6 +425,19 @@ class MissionDesk:
                             # Preserve exact delivered card, revision and expiry.
                             self.db.execute("UPDATE agent_missions SET context=? WHERE id=? AND status='wait_model'",(pack(ctx),i))
                             return True
+                    if m and anchored and m["status"]=="wait_approval" and not self.workflow_definition(i):
+                        # A reply to the original request can revise a pending
+                        # semantic write, but can never approve it. Invalidate
+                        # the proposed step before replanning.
+                        ctx=json.loads(m["context"])
+                        if len(ctx)<8 and m["active_step"]:
+                            changed=self.db.execute("UPDATE agent_steps SET state='superseded',updated=? WHERE id=? AND mission_id=? AND state='proposed'",
+                                                    (time.time(),m["active_step"],i)).rowcount
+                            if changed==1:
+                                ctx.append({"owner_answer":text,"inflight_amendment":True,
+                                            "note":"Владелец изменил поручение до подтверждения. Старая операция отменена; нужна новая точная карточка. Уже выполненные действия не откатываются."})
+                                self.set(i,"plan",context=pack(ctx),active_step=None,prompt_id=None,prompt_hash=None)
+                                return True
                     if m and m["status"] in ("route","plan","thinking","execute","executing"):
                         ctx=json.loads(m["context"])
                         steps=self.evidence(i)
