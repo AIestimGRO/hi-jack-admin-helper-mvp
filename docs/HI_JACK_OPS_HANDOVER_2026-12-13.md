@@ -407,7 +407,7 @@ Production deploy не выполнялся.
 - This identity check is not a live interaction acceptance test. Real owner/private-chat smoke testing still requires an explicitly authorized test message.
 
 ### JACK6 supplier procurement draft — merged to integration
-- PR #108 merged into `feature/jack62-deterministic-schedule` by squash. Code merge commit: `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2`. Current integration branch HEAD: `b3037ce7c385a1979c0bb543648d8152189cdc36` (subsequent commits are handover, supplier-research and live-acceptance documentation only).
+- PR #108 merged into `feature/jack62-deterministic-schedule` by squash. Code merge commit: `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2`. The integration branch contains this code merge; subsequent commits are documentation-only (handover, supplier research and live-acceptance plan). The latest repository branch ref is the source of truth for the documentation HEAD.
 - `supply_draft` creates a deterministic XLSX from the latest successful same-mission `supply_plan` result, maximum age 15 minutes; the exact result is reused, not fetched again.
 - Supplier sheets include only positive calculated quantities with confirmed supplier routing. Unknown prices remain unknown; minimums are not padded; truncated or ambiguous inputs fail closed. Blocked rows and supplier checks are separate.
 - `supply_draft_send` is restricted to the owner's private Telegram and requires a separate approval card. It is gated by local-write and files flags; it does not enable general agent writes.
