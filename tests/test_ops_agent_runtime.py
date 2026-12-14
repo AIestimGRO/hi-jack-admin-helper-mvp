@@ -2315,6 +2315,7 @@ def test_agent_supply_draft_creates_verified_local_xlsx_without_external_write(e
     assert data["payment_performed"] is False
     assert data["iiko_write"] is False
     assert data["line_count"]==1 and data["supplier_count"]==1
+    assert data["blocked_product_count"]==1 and data["supplier_check_count"]==1
     e.tools.supply_plan.assert_called_once_with({"query":"Опттрейд"},step_row)
 
     row=e.st.conn.execute("SELECT * FROM agent_artifacts WHERE id=?",(9001,)).fetchone()
