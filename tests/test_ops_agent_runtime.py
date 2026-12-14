@@ -2727,3 +2727,26 @@ def test_pure_read_context_does_not_amend_approved_write(env):
     assert e.a.missions.row(92041)["context"]==before["context"]
     assert "Уточнение не применено" in _mission_outgoing(e,92041)[-1]["text"]
     assert last_step(e,92041)["state"]=="approved"
+
+
+def test_anchored_correction_invalidates_old_unapproved_write_card(env):
+    e=env
+    msg(e.a,92051,"Поручи Артёму проверить склад")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    drain(e)
+    old=e.a.missions.row(92051)
+    old_mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(old["prompt_id"],)).fetchone()[0]
+    old_step=last_step(e,92051)["id"]
+    msg(e.a,92052,"Нужно поручить Илье",reply_to_message={"message_id":92051})
+    assert status(e,92051)=="plan"
+    assert last_step(e,92051)["state"]=="superseded"
+    with e.st.conn:
+        assert not e.a.missions.decide(old,"run")
+    click(e,92053,92051,"run",mid=old_mid,revision=old["revision"])
+    assert status(e,92051)=="plan"
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals WHERE step_id=?",(old_step,)).fetchone()
+    step(e,action("task_create",{"assignee":"Илья","summary":"Проверить склад"}))
+    assert status(e,92051)=="wait_approval"
+    assert last_step(e,92051)["id"]!=old_step
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
