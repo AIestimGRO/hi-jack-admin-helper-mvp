@@ -527,7 +527,7 @@ class ClubDesk:
                 from .engine import card
                 nicknames={card(x.get("phone")):str(x.get("nickname") or "") for x in read.pages("/users/") if x.get("is_active") is True}
                 for player in sorted((x for x in result.players if x.place is not None),key=lambda x:x.place)[:3]:
-                    p["top3"].append({"place":player.place,"name":(nicknames.get(player.card) or "Игрок")[:100],"points":player.rating})
+                    p["top3"].append({"place":player.place,"name":(nicknames.get(card(player.card)) or player.name or "Игрок")[:100],"points":player.rating})
             except Exception: log.warning("JACK CLUB nickname summary unavailable")
         a=self.archive();key,fh=a.save(result,report,events,cards,p["preview"],source_issues,p.get("corrections",[]));p["artifact"]=key;p["file_hash"]=fh
         p["source_events_hash"]=digest([asdict(e) for e in events])
