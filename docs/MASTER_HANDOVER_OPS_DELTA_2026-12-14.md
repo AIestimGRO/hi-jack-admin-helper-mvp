@@ -42,3 +42,11 @@
 - PR CI завершился успешно: frontend, integration Python 3.11/3.12 и isolated restore rehearsal Python 3.11/3.12.
 - Включённый контракт: authenticated read-only `GET /api/tournaments/{id}/results/`, existing `TournamentRegistration` как единственный источник per-tournament результата, explicit original place с legacy-import compatibility, frontend hook `useTournamentResults(tournamentId)`.
 - После merge запущены post-merge workflows (integration staging, dependency evidence, isolated restore); на момент записи они ещё выполнялись. Ветка разработки обновлена; Production deploy не выполнялся и Production не изменялся.
+
+
+## Дополнение — приоритет поведения Agent Core, 14.12.2026
+- Владелец подтвердил: первоочередная цель JACK OPS — понимание естественных поручений с первого сообщения, самостоятельное выполнение, использование уточнений и сокращение ненужных уведомлений. Расширение поставщиков и Mini App не подменяет этот этап.
+- PR #109 объединён в integration, кодовый SHA `834cb484f585c94c75887c0ddbec64d0229a9376`. Технические подтверждения принятия/выбора/ожидания/уточнения удалены из обычного Agent Core диалога, сохранены обязательные карточки, ошибки и аудит; добавлены защита от устаревших решений при уточнении, защита от неявных согласований и ограниченный повтор анализа при недостаточности результата. Независимый review при включённом прежнем флаге также проверяет итог без инструментов и с квитанциями записи.
+- CI final-head 49304052223 SUCCESS (1425 backend), combined 49304052158 SUCCESS (758 OPS, 158 JACK CLUB). Приёмка на живой модели и в Telegram не проведена. Production OPS остаётся `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`; никаких изменений Mini App, прав, моделей или таймеров.
+- INFRA: существующий read-only VPS preflight дополнен агрегированной статистикой уведомлений (commit `ce895c230b1227937206a3eac016cadc7be9634c`, run 49303545083 SUCCESS). За 7 дней 135 доставленных владельцу сообщений, из них 15 технических промежуточных Agent Core, 11 итогов, 6 карточек; остальные источники требуют отдельной классификации. Содержимое сообщений не выгружалось.
+- Подробности и оставшиеся ограничения в направлении OPS HANDOVER и `docs/JACK_AGENT_BEHAVIOR_ACCEPTANCE_2026-12-14.md`. Основной MASTER-файл не перезаписывался.
