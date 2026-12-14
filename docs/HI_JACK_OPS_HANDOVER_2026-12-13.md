@@ -420,3 +420,12 @@ Production deploy не выполнялся.
 - Do not deploy this candidate to Production unless the owner explicitly requests a release. Keep all legacy developer/updater timers disabled.
 - A real Telegram interaction smoke test remains pending explicit owner authorization; no live message has been sent during this work.
 - Actual supplier ordering remains blocked on approved supplier-specific integrations, access/credentials, product and packaging mappings, and a separate owner approval design.
+
+
+## 14.12.2026 — Supplier integration discovery (research only; no access or orders)
+
+- Strong candidate for the club's `Опттрейд`: official `tradebeer.ru` identifies ООО «Опттрейд», INN 5032318860, OGRN 1205000049814, and wholesale beverages. It exposes a public catalog plus a mobile/web ordering entry (`app.tradebeer.ru`). Official payment/delivery terms state that legal-entity work requires a contract and bank transfer; orders/delivery terms are coordinated with sales. No public customer API documentation was found on the official pages checked. Treat this as a likely match, not yet owner-confirmed.
+- METRO has an official B2B customer area, business account, order tracking and M|Shop business ordering. The official public pages describe web/app ordering and B2B services but do not document a customer order API. A business card/account and authorized access are required.
+- `Акваленд` remains unresolved: public search surfaces several unrelated similarly named companies (pool equipment, water delivery in other regions, and dissolved Moscow legal entities). No safe match to the club's supplier can be made from the name alone.
+- No supplier credentials, tokens, cookies or account data were accessed or stored. No supplier messages, orders, browser sessions or API calls were made.
+- Before supplier integration: owner confirms whether TradeBeer/ООО «Опттрейд» is the actual club supplier; provides the exact official site/legal entity/INN or a recent invoice for Акваленд; and arranges authorized API/portal access or supplier-provided integration documentation. Do not reverse-engineer private endpoints or submit orders without a separate owner-approved flow.
