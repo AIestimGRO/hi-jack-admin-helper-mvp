@@ -387,8 +387,12 @@ class MissionDesk:
             if type(reply) is int:
                 source=self.db.execute("SELECT mission_id FROM agent_goal_messages WHERE actor=? AND message_id=?",
                                        (self.s.owner_user_id,reply)).fetchone()
-            anchored=bool(source and any(m["id"]==source[0] for m in active_missions)
-                          and not confirmation(text) and not NO.fullmatch(text))
+            source_active=bool(source and any(m["id"]==source[0] for m in active_missions))
+            if source_active and (confirmation(text) or NO.fullmatch(text)):
+                if self.store.record_update(update):
+                    self.notify(source[0],f"scope:{update}","Ответ на исходное поручение не подтверждает и не отменяет действие. Используй конкретную карточку согласования.")
+                return True
+            anchored=source_active
             if REFERENTIAL.match(text) or AMENDMENT.match(text) or anchored:
                 active=active_missions
                 if reply is not None:
@@ -539,9 +543,28 @@ class MissionDesk:
         # are still mandatory. Allow the pre-redesign wording for cards
         # issued before a presentation-only deployment.
         if self.approval_text(m,step)==text:return True
-        return step["tool"]=="tournament_create" and self.approval_text(m,step,legacy=True)==text
+        return self.approval_text(m,step,legacy=True)==text
     def approval_text(self,m,step,*,legacy=False):
         extra=""
+        # Presentation only: keep exact arguments and existing receipt/digest
+        # validation. Older delivered cards retain their original format.
+        if not legacy:
+            a=json.loads(step["args"])
+            labels={
+                "task_create":("Создать поручение",{"assignee":"Исполнитель","summary":"Поручение"}),
+                "send_chat":("Отправить сообщение",{"chat":"Чат","text":"Текст сообщения","reply_to":"Ответ на сообщение №"}),
+                "knowledge_save":("Сохранить постоянное правило",{"key":"Название правила","value":"Правило","fingerprint":"Контрольная версия"}),
+                "rating_start":("Запустить расчёт рейтинга",{"tournament_id":"Турнир №"}),
+                "rating_recheck":("Перепроверить расчёт рейтинга",{"tournament_id":"Турнир №"}),
+            }
+            if step["tool"] in labels:
+                title,fields=labels[step["tool"]]
+                if not set(a)<=set(fields):raise ToolBlocked("В карточке есть неизвестный параметр")
+                # Quote user-controlled values as JSON scalars; this retains
+                # exact whitespace/newlines and cannot hide another field.
+                lines=[f"{label}: {pack(a[k])}" for k,label in fields.items() if k in a]
+                return (f"JACK • миссия #{m['id']}\nПодтверди: {title}\n"+"\n".join(lines)+
+                        "\nБудет выполнено только указанное действие. Остальные проверки сохраняются.")
         if step["tool"] in ("task_resolve","task_resolve_group"):
             raw=json.loads(step["args"])
             try: decisions=[raw] if step["tool"]=="task_resolve" else json.loads(raw["decisions"])
