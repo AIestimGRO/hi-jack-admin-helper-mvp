@@ -2496,7 +2496,8 @@ def test_inflight_model_result_cannot_ignore_new_owner_question(env,monkeypatch)
         try:
             receiver=OperationsAgent(e.s,other)
             msg(receiver,91031,"А какие из этих проблем самые критичные?")
-        finally:other.conn.close()
+        finally:
+            other.conn.close()
         return original(**kwargs)
     monkeypatch.setattr(e.model,"create",concurrent_response)
     step(e,action(kind="finish",message="Устаревший ответ.",evidence=[sid]))
