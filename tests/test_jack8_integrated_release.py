@@ -55,7 +55,7 @@ def test_full_calculation_and_import(case):
     assert len(imported)==2
     assert all(set(r)=={"Phone","ИГР Рейт","ИГР Кил","Место"} for r in imported)
     assert imported[0]=={"Phone":"7"+OTHER,"ИГР Рейт":3210,"ИГР Кил":0,"Место":1}
-    assert imported[1]=={"Phone":"7"+CARD,"ИГР Рейт":1680,"ИГР Кил":3,"Место":2}
+    assert imported[1]=={"Phone":"7"+CARD,"ИГР Рейт":1680,"ИГР Кил":3,"Место":3}
     assert result.players[1].place==2 and result.players[2].place==3
     assert result.players[0].share==D(30)
     assert result.players[2].share==D(15)
