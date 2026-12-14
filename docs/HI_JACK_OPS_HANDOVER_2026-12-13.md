@@ -366,3 +366,28 @@ Production deploy не выполнялся.
 - Root operator attempted the deployment retrieval from `/root/MIMalex/hi_jack_club` on 14.12.2026. `git fetch origin release/rating132-explicit-place-live-20261213` reported remote ref not found; subsequent `git show <script-commit>:deploy/rating132-explicit-place-live.sh` reported path absent. GitHub API independently confirms the branch exists at commit `f249d56d6b9f4637c1c878150fc3969ef020c332`, and the script path exists (blob `f6ae5f86544ba069130fc67b39308023e20b1e7d`). Likely local `origin` URL/access mismatch; must inspect `git remote -v` / `git ls-remote origin` before retry. Failed `git show > file` likely truncated `/root/rating-fix.sh` to empty; `bash -n` on empty file is a no-op, not deployment. No Production change, API restart, rating import, or chat announcement is evidenced. Do not treat this as successful deploy.
 
 - Follow-up diagnosis from root operator 14.12.2026: `git remote -v` returned no entries (no configured `origin`); `git rev-parse --show-toplevel` confirms working tree `/root/MIMalex/hi_jack_club`. Failed redirection left `/root/rating-fix.sh` as a zero-byte file. Therefore fetch failure is explained by absent remote configuration; do not run the empty file. Recovery: configure origin to `https://github.com/AIestimGRO/hi_jack_club.git`, fetch exact release branch to remote-tracking ref, verify SHA `f249d56d6b9f4637c1c878150fc3969ef020c332`, re-extract script, `test -s`, `bash -n`, then execute. Production remains unchanged pending successful script completion.
+
+
+## 14.12.2026 — Production release and verified publication of tournament #132
+
+### Production deployment
+- Mini App backend explicit-place API fix was deployed by the owner from the guarded script. Target backend source: `3f2e679b63748d1693e6084eba20233a9c7f5f93`; script commit `f249d56d6b9f4637c1c878150fc3969ef020c332`. Owner terminal output confirmed `RATING_EXPLICIT_PLACE_DEPLOY_OK`. PostgreSQL backup: `/root/jackclub-backups/pre-rating-place-20261214-074708/database.dump`. Backend-only overlay; no migrations, frontend changes, or rating writes during deployment.
+- OPS was deployed through the existing guarded wrapper at the approved integration branch HEAD `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4` (not the isolated backport SHA). Deployment workflow `hj-vps-control` run 49241501827 SUCCESS. All four services active after deployment. The wrapper rejected the non-approved isolated backport target; no production change occurred from that rejected attempt.
+- The production read-only preview accepted 15 profiles with explicit original places 2–16. It matched the calculation and did not write the rating.
+- JACK developer/updater timers remain paused per the guarded hotfix procedure and the owner's prior development-pause instruction; do not silently re-enable them.
+
+### Source reconciliation and guarded recalculation
+- Job #9 / tournament 132 initially remained blocked at revision 2, with no write wire or receipt.
+- First post-deploy prepare attempt failed safely because the stored raw-source baseline no longer matched the current parser/source hash. It made no rating write. A subsequent raw OLAP comparison proved: four new non-game rows only (Rioba pineapple, two classical-hookah rows, tea assortment); zero removed raw rows; all 113 game rows unchanged; target order rows unchanged; tournament rules hash unchanged. The new non-game rows were therefore incorporated into the correction baseline, with the original owner-confirmed order-to-profile correction preserved.
+- Guarded worker recalculation then succeeded at revision 4. Final result: 16 participants in the calculation, bank 9,900; 15 active Mini App profiles imported with original places 2–16; one participant without an active profile remains in the overall calculation/bank/place 1 but is not created or imported. Corrected participant confirmed at place 7, 570 rating points, 1 knockout.
+- API apply completed; read-back verified all 15 imported rows, their points/knockouts/original places, and zeroing of stale prior registrations in the delta. Job #9 final state `verified`, revision 4. Receipt schema v1, tournament 132, 15 rows, partner sync not scheduled.
+- Successful workflow evidence: OPS deploy 49241501827; guarded prepare 49243970501; publish 49244314492; final read-only ranking/readback 49244626583. Chat delivery confirmed: owner receipt, EXPRESS ranking summary, and STAFF operational status all sent.
+- No player phone numbers, Telegram IDs, or secrets recorded here.
+
+### Superseded attempts / history
+- Isolated backport PR #107 was closed unmerged after confirming the approved integration branch already contains the required partial-publication path; temporary release branches are not deployed.
+- The first worker prepare attempt failed safely on stale source hash and was not a publication attempt. The raw baseline refresh was performed only after proving no game-row changes.
+
+### Current point / next action
+- Tournament #132 rating issue is complete and verified in Production; no further action on this tournament unless a new source correction is raised.
+- Continue remaining JACK OPS backlog from the approved integration branch. Keep developer/updater timers paused until the owner explicitly resumes development or accepts the relevant automation release.
