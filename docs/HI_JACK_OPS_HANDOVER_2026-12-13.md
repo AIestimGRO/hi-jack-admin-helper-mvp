@@ -407,7 +407,7 @@ Production deploy не выполнялся.
 - This identity check is not a live interaction acceptance test. Real owner/private-chat smoke testing still requires an explicitly authorized test message.
 
 ### JACK6 supplier procurement draft — merged to integration
-- PR #108 merged into `feature/jack62-deterministic-schedule` by squash. Merge commit/current integration HEAD: `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2`.
+- PR #108 merged into `feature/jack62-deterministic-schedule` by squash. Code merge commit: `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2`. Current integration branch HEAD: `b3037ce7c385a1979c0bb543648d8152189cdc36` (subsequent commits are handover, supplier-research and live-acceptance documentation only).
 - `supply_draft` creates a deterministic XLSX from the latest successful same-mission `supply_plan` result, maximum age 15 minutes; the exact result is reused, not fetched again.
 - Supplier sheets include only positive calculated quantities with confirmed supplier routing. Unknown prices remain unknown; minimums are not padded; truncated or ambiguous inputs fail closed. Blocked rows and supplier checks are separate.
 - `supply_draft_send` is restricted to the owner's private Telegram and requires a separate approval card. It is gated by local-write and files flags; it does not enable general agent writes.
@@ -416,7 +416,7 @@ Production deploy не выполнялся.
 - Production remains at `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`. This feature is merged to integration but NOT deployed.
 
 ### Current continuation point
-- Continue Agent Core development from integration HEAD `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2`.
+- Continue Agent Core development from integration HEAD `b3037ce7c385a1979c0bb543648d8152189cdc36`; the latest code merge remains `c32ee2e70fb73f3e4614aa4da949b615d77dc4c2`.
 - Do not deploy this candidate to Production unless the owner explicitly requests a release. Keep all legacy developer/updater timers disabled.
 - A real Telegram interaction smoke test remains pending explicit owner authorization; no live message has been sent during this work. Prepared owner-initiated test cases and safety boundaries in `docs/JACK6_LIVE_ACCEPTANCE_2026-12-14.md`; the plan is not executed.
 - Actual supplier ordering remains blocked on approved supplier-specific integrations, access/credentials, product and packaging mappings, and a separate owner approval design.
