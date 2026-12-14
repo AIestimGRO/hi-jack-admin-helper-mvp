@@ -36,3 +36,9 @@
 - PR #4 пока OPEN; CI повторяется после исправления тестового UserManager setup. Не считать этот endpoint объединённым или развёрнутым в Production до успешного CI/merge и отдельной приёмки. Не влияет на уже подтверждённый рейтинг #132.
 
 - Дополнительно в PR #4 добавлен frontend helper `useTournamentResults(tournamentId)` в `@/hooks/tournaments`; это облегчает будущую интеграцию результатов в Mini App 2.0 без изменения существующих экранов. Все изменения остаются в открытом PR до прохождения CI; Production frontend/backend не менялись.
+
+## Итоговая фиксация — 14.12.2026
+- PR #4 `AIestimGRO/hi_jack_club` успешно объединён (squash) в development branch `feature/miniapp-2-1-jack-id`; merge SHA `ceaf8ea04e433b521b75201a7df2f601d449870f`.
+- PR CI завершился успешно: frontend, integration Python 3.11/3.12 и isolated restore rehearsal Python 3.11/3.12.
+- Включённый контракт: authenticated read-only `GET /api/tournaments/{id}/results/`, existing `TournamentRegistration` как единственный источник per-tournament результата, explicit original place с legacy-import compatibility, frontend hook `useTournamentResults(tournamentId)`.
+- После merge запущены post-merge workflows (integration staging, dependency evidence, isolated restore); на момент записи они ещё выполнялись. Ветка разработки обновлена; Production deploy не выполнялся и Production не изменялся.
