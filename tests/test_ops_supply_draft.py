@@ -32,8 +32,8 @@ def forecast():
                 "balance": "1",
                 "suggested_qty": 2,
                 "supplier": "opttrade",
-                "historical_unit_price": None,
-                "price_date": None,
+                "historical_unit_price": "100.00",
+                "price_date": "2026-12-13",
                 "reasons": [],
             },
             {
@@ -78,14 +78,13 @@ def test_procurement_draft_uses_only_recommended_rows_and_never_pads_minimum():
     assert meta == {
         "supplier_count": 1,
         "line_count": 2,
-        "blocked_count": 3,
-        "estimated_total": "1080,00",
+        "blocked_count": 2,
+        "estimated_total": "1280,00",
     }
     summary = plan["tables"][0]["rows"]
     assert summary[1][0] == "Опттрейд"
     assert summary[1][1] == 2
-    assert summary[1][2] == "н/д"
-    assert "нет сопоставимой исторической цены" in summary[1][4]
+    assert summary[1][2] == "1280,00"
     assert "ниже минимальной суммы" in summary[1][4]
 
     supplier_rows = next(t["rows"] for t in plan["tables"] if t["name"] == "Опттрейд")
@@ -99,6 +98,17 @@ def test_procurement_draft_uses_only_recommended_rows_and_never_pads_minimum():
     assert any("ниже минимальной суммы" in row[4] for row in blocked_rows[1:])
     assert any("не отправлено поставщику" in p for s in plan["sections"] for p in s["paragraphs"])
     assert any("без турнирной поправки" in p for s in plan["sections"] for p in s["paragraphs"])
+
+
+def test_procurement_draft_marks_unknown_price_instead_of_inventing_total():
+    data = forecast()
+    data["items"][1]["historical_unit_price"] = None
+    data["items"][1]["price_date"] = None
+    plan, meta = build_document_plan(data)
+    summary = plan["tables"][0]["rows"][1]
+    assert summary[2] == "н/д"
+    assert "нет сопоставимой исторической цены" in summary[4]
+    assert meta["estimated_total"] == "н/д"
 
 
 def test_procurement_draft_rejects_truncated_or_ambiguous_source():
@@ -127,8 +137,8 @@ def test_procurement_draft_rejects_duplicate_rows_and_invalid_quantities():
 
 def test_procurement_draft_never_claims_tournament_adjustment_without_calendar():
     data = forecast()
-    plan, _ = build_document_plan(data, "Опттрейд")
+    plan, _ = build_document_plan(data)
     text = " ".join(p for section in plan["sections"] for p in section["paragraphs"])
-    assert "Фильтр: Опттрейд." in text
+    assert "Фильтр по поставщику/товару не задан" in text
     assert "календарная поправка" in text.lower()
     assert "недоступна; прогноз без турнирной поправки" in text
