@@ -2421,3 +2421,212 @@ def test_agent_supply_draft_rejects_older_successful_plan_when_newer_exists(env,
                 (sid,9000,"supply_plan",json.dumps({"query":""}),"done",payload,now,now))
     with pytest.raises(ToolBlocked,match="последний успешный"):
         e.tools.supply_draft({"source_step":8997},{"id":9001,"mission_id":9000,"actor":OWNER})
+
+
+def _mission_outgoing(e,i):
+    return [dict(row) for row in e.st.conn.execute(
+        "SELECT event_key,text,reply_markup_json FROM outgoing WHERE event_key LIKE ? ORDER BY id",
+        (f"agent:{i}:%",))]
+
+
+def test_quiet_owner_read_one_final_even_after_clarification(env):
+    e=env
+    msg(e.a,91001,"Проверь состояние работы клуба")
+    assert _mission_outgoing(e,91001)==[]
+    route(e)
+    step(e,action(kind="ask",message="За какой период?"))
+    drain(e)
+    assert [r["text"] for r in _mission_outgoing(e,91001)]==["За какой период?"]
+    msg(e.a,91002,"За сегодня")
+    assert status(e,91001)=="plan"
+    assert len(_mission_outgoing(e,91001))==1
+    step(e,action("health"))
+    step(e)
+    step(e,action(kind="finish",message="Состояние проверено.",evidence=[last_step(e,91001)["id"]]))
+    assert status(e,91001)=="answered"
+    assert [r["text"] for r in _mission_outgoing(e,91001)]==["За какой период?","Состояние проверено."]
+
+
+def test_quiet_write_still_requires_exact_approval_and_receipt(env):
+    e=env
+    msg(e.a,91010,"Поручи Артёму проверить склад")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    assert status(e,91010)=="wait_approval"
+    assert len(_mission_outgoing(e,91010))==1
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
+    drain(e)
+    msg(e.a,91011,"Да")
+    assert status(e,91010)=="execute"
+    step(e)
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
+    step(e,action(kind="finish",message="Поручение зарегистрировано.",evidence=[last_step(e,91010)["id"]]))
+    rows=_mission_outgoing(e,91010)
+    assert len(rows)==2
+    assert rows[-1]["text"]=="Поручение зарегистрировано.\n\nВыполнение подтверждено."
+    assert status(e,91010)=="verified"
+
+
+def test_referential_question_during_read_is_kept_without_ack(env):
+    e=env
+    msg(e.a,91020,"Проверь состояние клуба")
+    route(e)
+    step(e,action("health"))
+    msg(e.a,91021,"А какие из этих проблем самые критичные?")
+    assert e.a.missions.row(91021) is None
+    assert not _mission_outgoing(e,91020)
+    step(e)
+    step(e,action(kind="finish",message="Критические проблемы не подтверждены.",evidence=[last_step(e,91020)["id"]]))
+    context=json.loads(e.model.calls[-1]["input"])["clarifications"]
+    assert any("критичные" in x.get("owner_answer","") for x in context)
+    assert len(_mission_outgoing(e,91020))==1
+
+
+def test_inflight_model_result_cannot_ignore_new_owner_question(env,monkeypatch):
+    e=env
+    msg(e.a,91030,"Проверь состояние клуба")
+    route(e)
+    step(e,action("health"))
+    step(e)
+    sid=last_step(e,91030)["id"]
+    original=e.model.create
+    def concurrent_response(**kwargs):
+        # A separate Store represents Telegram receiver while worker waits for AI.
+        other=Store(e.s.database_path)
+        try:
+            receiver=OperationsAgent(e.s,other)
+            msg(receiver,91031,"А какие из этих проблем самые критичные?")
+        finally:
+            other.conn.close()
+        return original(**kwargs)
+    monkeypatch.setattr(e.model,"create",concurrent_response)
+    step(e,action(kind="finish",message="Устаревший ответ.",evidence=[sid]))
+    assert status(e,91030)=="plan"
+    assert not _mission_outgoing(e,91030)
+    monkeypatch.setattr(e.model,"create",original)
+    step(e,action(kind="finish",message="Критические проблемы не подтверждены.",evidence=[sid]))
+    assert status(e,91030)=="answered"
+    assert "критичные" in json.loads(e.model.calls[-1]["input"])["clarifications"][-1]["owner_answer"]
+    assert len(_mission_outgoing(e,91030))==1
+
+
+def test_insufficient_review_replans_once_instead_of_immediate_failure(env,monkeypatch):
+    e=env
+    monkeypatch.setenv("HJOPS_AGENT_REVIEW_ENABLED","true")
+    msg(e.a,91040,"Проверь состояние клуба и задачи")
+    route(e)
+    step(e,action("health"))
+    step(e)
+    first=last_step(e,91040)["id"]
+    e.model.answers.extend([
+        action(kind="finish",message="Всё проверено.",evidence=[first]),
+        {"verdict":"insufficient","message":"Не проверены открытые задачи.","evidence":[first]},
+    ])
+    step(e)
+    assert status(e,91040)=="plan"
+    assert not _mission_outgoing(e,91040)
+    step(e,action("tasks"))
+    assert any(x.get("review_recovery") for x in json.loads(e.model.calls[-1]["input"])["clarifications"])
+    step(e)
+    second=last_step(e,91040)["id"]
+    e.model.answers.extend([
+        action(kind="finish",message="Проверены службы и задачи.",evidence=[first,second]),
+        {"verdict":"accept","message":"Проверены службы и задачи.","evidence":[first,second]},
+    ])
+    step(e)
+    assert status(e,91040)=="answered"
+    assert len(_mission_outgoing(e,91040))==1
+
+
+def test_quiet_second_mission_does_not_allow_unanchored_approval_of_first(env):
+    e=env
+    msg(e.a,91050,"Поручи Артёму проверить склад")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    assert status(e,91050)=="wait_approval"
+    drain(e)
+    msg(e.a,91051,"Проверь состояние сервисов")
+    assert status(e,91051)=="route"
+    assert not _mission_outgoing(e,91051)
+    msg(e.a,91052,"Да")
+    assert status(e,91050)=="wait_approval"
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
+    assert e.a.missions.row(91052) is None
+    click(e,91053,91050,"run")
+    assert status(e,91050)=="execute"
+
+
+def test_operational_promise_without_tools_is_reviewed_and_replanned(env,monkeypatch):
+    e=env
+    monkeypatch.setenv("HJOPS_AGENT_REVIEW_ENABLED","true")
+    msg(e.a,91060,"Поручи Артёму проверить склад")
+    route(e)
+    e.model.answers.extend([
+        action(kind="finish",message="Хорошо, поручу Артёму."),
+        {"verdict":"insufficient","message":"Поручение не зарегистрировано, нужен инструмент task_create.","evidence":[]},
+    ])
+    step(e)
+    assert status(e,91060)=="plan"
+    assert not _mission_outgoing(e,91060)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    assert status(e,91060)=="wait_approval"
+    assert len(_mission_outgoing(e,91060))==1
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
+    drain(e)
+    click(e,91061,91060,"run")
+    step(e)
+    sid=last_step(e,91060)["id"]
+    e.model.answers.extend([
+        action(kind="finish",message="Поручение зарегистрировано.",evidence=[sid]),
+        {"verdict":"accept","message":"Поручение зарегистрировано.","evidence":[sid]},
+    ])
+    step(e)
+    assert status(e,91060)=="verified"
+    assert len(_mission_outgoing(e,91060))==2
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
+
+
+def test_review_does_not_require_tool_for_general_conversation(env,monkeypatch):
+    e=env
+    monkeypatch.setenv("HJOPS_AGENT_REVIEW_ENABLED","true")
+    msg(e.a,91070,"Объясни, что означает слово рентабельность")
+    route(e)
+    e.model.answers.extend([
+        action(kind="finish",message="Рентабельность — отношение прибыли к выбранной базе."),
+        {"verdict":"accept","message":"Определение корректно.","evidence":[]},
+    ])
+    step(e)
+    assert status(e,91070)=="answered"
+    assert last_step(e,91070) is None
+    assert len(_mission_outgoing(e,91070))==1
+
+
+def test_failed_read_followed_by_exact_success_is_not_reported_as_unfinished(env,monkeypatch):
+    e=env
+    msg(e.a,91080,"Проверь состояние сервисов")
+    route(e)
+    step(e,action("health"))
+    invoke=e.tools.invoke
+    monkeypatch.setattr(e.tools,"invoke",Mock(side_effect=ToolBlocked("Источник временно недоступен")))
+    step(e)
+    assert last_step(e,91080)["state"]=="failed"
+    monkeypatch.setattr(e.tools,"invoke",invoke)
+    step(e,action("health"))
+    step(e)
+    sid=last_step(e,91080)["id"]
+    assert last_step(e,91080)["state"]=="done"
+    step(e,action(kind="finish",message="Сервисы проверены.",evidence=[sid]))
+    assert status(e,91080)=="answered"
+    assert _mission_outgoing(e,91080)[0]["text"]=="Сервисы проверены."
+
+
+def test_quiet_active_mission_does_not_pass_bare_confirmation_to_legacy(env,monkeypatch):
+    e=env
+    msg(e.a,91090,"Проверь состояние сервисов")
+    assert status(e,91090)=="route"
+    legacy=Mock(side_effect=AssertionError("unanchored confirmation must not reach legacy approvals"))
+    monkeypatch.setattr(e.a.owner_intents,"followup",legacy)
+    msg(e.a,91091,"Да")
+    legacy.assert_not_called()
+    assert e.a.missions.row(91091) is None
+    assert status(e,91090)=="route"
