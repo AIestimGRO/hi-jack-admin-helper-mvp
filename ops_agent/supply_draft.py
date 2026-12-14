@@ -85,6 +85,7 @@ def build_document_plan(data, query=""):
 
     grouped = defaultdict(list)
     blocked = []
+    supplier_checks = []
     seen = set()
     for item in data["items"]:
         if not isinstance(item, dict):
@@ -175,16 +176,17 @@ def build_document_plan(data, query=""):
             ])
         tables.append({"name": supplier_name, "rows": rows})
         for reason in checks:
-            blocked.append(["—", supplier_name, "проверка поставщика", "—", reason])
+            supplier_checks.append(["—", supplier_name, "проверка поставщика", "—", reason])
 
     if not grouped:
         summary.append(["—", 0, "н/д", "н/д", "Нет позиций с подтверждённым поставщиком и рассчитанным количеством."])
 
     tables.insert(0, {"name": "Сводка", "rows": summary})
-    if not blocked:
-        blocked.append(["—", "—", "—", "—", "Блокирующих позиций не обнаружено в переданном срезе."])
+    review_rows = blocked + supplier_checks
+    if not review_rows:
+        review_rows.append(["—", "—", "—", "—", "Блокирующих позиций и проверок поставщика не обнаружено в переданном срезе."])
     tables.append({"name": "Требует проверки", "rows": [
-        ["ID товара", "Позиция", "Поставщик / область", "Количество", "Причина"] , *blocked
+        ["ID товара", "Позиция", "Поставщик / область", "Количество", "Причина"], *review_rows
     ]})
 
     coverage = data.get("coverage", {})
@@ -222,6 +224,8 @@ def build_document_plan(data, query=""):
     return {"title": f"Черновик закупки {day}", "sections": sections, "tables": tables}, {
         "supplier_count": len(grouped),
         "line_count": all_lines,
-        "blocked_count": len(blocked),
+        "blocked_product_count": len(blocked),
+        "supplier_check_count": len(supplier_checks),
+        "review_count": len(review_rows),
         "estimated_total": _fmt_money(grand_total),
     }
