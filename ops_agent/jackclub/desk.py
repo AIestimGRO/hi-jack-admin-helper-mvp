@@ -506,7 +506,7 @@ class ClubDesk:
             verify_publication(read,p["tid"],p["correction_baseline"])
         p["preview_mode"]="live" if live else ("stage" if stage else "read_only")
         p.pop("write_wire",None)
-        if result.ready and not open_rows and writer:
+        if result.publication_ready and not open_rows and writer:
             prefix="" if live else "/stage"
             try:
                 p["preview"]=writer.post(f"{prefix}/tournaments/{p['tid']}/rating/preview/",{"rows":list(import_rows(result))})
@@ -522,7 +522,7 @@ class ClubDesk:
                     p["preview_error"]+="; проверь разрешение на этот турнир и настройки отдельного токена записи"
                 log.warning("JACK CLUB rating preview rejected: %s",p["preview_error"])
         p["top3"]=[]
-        if result.ready:
+        if result.publication_ready:
             try:
                 from .engine import card
                 nicknames={card(x.get("phone")):str(x.get("nickname") or "") for x in read.pages("/users/") if x.get("is_active") is True}
@@ -541,18 +541,25 @@ class ClubDesk:
         writer=p["preview_mode"]!="read_only"
         open_rows=p["open_rows"]
         n=len(result.issues)
-        text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, вопросов {n}, открытых позиций {open_rows}. Версия {p['revision']}."
+        rows=import_rows(result) if result.publication_ready else ()
+        omitted=len(result.omitted_players) if result.publication_ready else 0
+        text=f"{p['title']} #{p['tid']}: игроков {len(result.players)}, банк {result.bank}, замечаний {n}, открытых позиций {open_rows}. Версия {p['revision']}."
+        if omitted:
+            places=", ".join(str(x.place) for x in result.omitted_players if x.place is not None)
+            text+=f"\nЧастичная загрузка: {len(rows)} игроков получат рейтинг в Mini App. Ещё {omitted} участник(ов) останутся в общем расчёте, банке и местах, но будут пропущены при импорте"+(f" (места: {places})" if places else "")+"."
         if p.get("finish_order_summary"):
             self.queue(f"finish-order-summary:{i}:{p['revision']}",self.s.owner_user_id,p["finish_order_summary"])
             text+="\nПорядок вылета исправлен локально; изменения — отдельным сообщением."
             if p.get("correction_baseline"):
                 text+="\nЭто корректировка ранее опубликованного рейтинга. До утверждения прежние очки остаются в Mini App."
-        if result.ready and not open_rows and (not live or p["preview"]):
+        if result.publication_ready and not open_rows and (not live or p["preview"]):
             p["approval_policy"]="owner_only"
             self.reviews().submit_owner(result,fh)
             self.save(i,"owner",p,actor)
-            self.doc(i,p,self.s.owner_user_id,text+" Проверь Excel. Твоего решения достаточно для публикации.",
-                     [("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"])
+            approval_text=("Проверь Excel. Твоего решения достаточно для частичной загрузки: участник без активного профиля останется в банке и местах, но не попадёт в Mini App." if omitted else "Проверь Excel. Твоего решения достаточно для публикации.")
+            approval_label="Утвердить частичную загрузку" if omitted else "Утвердить рейтинг"
+            self.doc(i,p,self.s.owner_user_id,text+" "+approval_text,
+                     [(approval_label,f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"])
             self.doc(i,p,self.artem,text+" Копия для проверки. Утверждает только владелец.",[],p["revision"],informational=True)
         else:
             self.reviews().invalidate(p["tid"],actor)
@@ -560,7 +567,7 @@ class ClubDesk:
             from ..owner_report_context import caption_summary
             summary=caption_summary(result)
             if summary: text+="\n"+summary+"\n"
-            if live and result.ready and not p["preview"]: text+=" Mini App не подтвердил предварительный импорт. "+p.get("preview_error","")
+            if live and result.publication_ready and not p["preview"]: text+=" Mini App не подтвердил предварительный импорт. "+p.get("preview_error","")
             self.doc(i,p,self.artem,text+" Исправь данные в iiko или уточни у руководителя. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
             for reviewer in sorted(self.approvers-{self.artem}):
                 self.doc(i,p,reviewer,text+" Есть вопросы к исходным данным. Импорт заблокирован.",[("Повторить после исправлений",f"jc:refresh:{i}")],p["revision"])
@@ -603,7 +610,7 @@ class ClubDesk:
         events,source_issues=apply_corrections(events,p.get("corrections",[]),result.start,result.end)
         source_issues.extend(integrity_issues)
         current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues)
-        if not current.ready or raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
+        if not current.publication_ready or raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
             if p.get("write_wire"): raise ValueError("Source changed after possible write; verify receipt")
             self.reviews().invalidate(p["tid"],actor)
             self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.s.owner_user_id,"iiko или список игроков изменился после согласования. Нужен новый расчёт и решение владельца.",[("Пересчитать",f"jc:refresh:{i}")]);return
@@ -933,14 +940,18 @@ class ClubDesk:
             raise ValueError("write already attempted; reconcile first")
         result,_=self.archive().load(p["artifact"])
         fh=self.archive().file_hash(p["artifact"])
-        if fh!=p["file_hash"] or not result.ready:
+        if fh!=p["file_hash"] or not result.publication_ready:
             raise ValueError("stale or blocked calculation")
         self.reviews().submit_owner(result,fh)
         p["approval_policy"]="owner_only"
         self.save(i,"owner",p,actor)
-        self.doc(i,p,self.artem,f"{p['title']} #{p['tid']}. Копия для проверки. Утверждает только владелец.",[],p["revision"],informational=True)
-        self.doc(i,p,self.s.owner_user_id,f"{p['title']} #{p['tid']}. Версия {p['revision']}: достаточно решения владельца.",
-                 [("Утвердить рейтинг",f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"],resend=int(time.time()*1000000))
+        rows=import_rows(result)
+        omitted=len(result.omitted_players)
+        label="Утвердить частичную загрузку" if omitted else "Утвердить рейтинг"
+        note=(f" В Mini App отправятся {len(rows)} профилей; {omitted} участник(ов) останутся в банке и местах, но будут пропущены при импорте." if omitted else "")
+        self.doc(i,p,self.artem,f"{p['title']} #{p['tid']}. Копия для проверки. Утверждает только владелец."+note,[],p["revision"],informational=True)
+        self.doc(i,p,self.s.owner_user_id,f"{p['title']} #{p['tid']}. Версия {p['revision']}: достаточно решения владельца."+note,
+                 [(label,f"jc:owner:{i}"),("Есть замечания",f"jc:reject:{i}")],p["revision"],resend=int(time.time()*1000000))
 
     def resend_excel(self,tid,actor,update,*,to_artem=False):
         """Reissue the current immutable artifact without touching calculation or approvals."""
