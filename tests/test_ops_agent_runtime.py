@@ -2750,3 +2750,31 @@ def test_anchored_correction_invalidates_old_unapproved_write_card(env):
     assert status(e,92051)=="wait_approval"
     assert last_step(e,92051)["id"]!=old_step
     assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
+
+
+def test_original_goal_reply_answers_delivered_question(env):
+    e=env
+    msg(e.a,92061,"Проверь ситуацию с продажами")
+    route(e)
+    step(e,action(kind="ask",message="За какой период?"))
+    drain(e)
+    msg(e.a,92062,"За вчера",reply_to_message={"message_id":92061})
+    assert e.a.missions.row(92062) is None
+    assert status(e,92061)=="plan"
+    assert json.loads(e.a.missions.row(92061)["context"])[-1]["owner_answer"]=="За вчера"
+    assert len(_mission_outgoing(e,92061))==1
+
+
+def test_explicit_correction_to_latest_card_requires_new_approval(env):
+    e=env
+    msg(e.a,92071,"Поручи Артёму проверить склад")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    drain(e)
+    old=last_step(e,92071)["id"]
+    msg(e.a,92072,"Поправка: поручить Илье")
+    assert e.a.missions.row(92072) is None
+    assert status(e,92071)=="plan"
+    assert last_step(e,92071)["id"]==old
+    assert last_step(e,92071)["state"]=="superseded"
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals").fetchone()
