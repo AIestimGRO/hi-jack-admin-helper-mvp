@@ -76,5 +76,5 @@ def test_owner_approval_journal_accepts_exact_partial_calculation(tmp_path):
 
     payload = review.owner_payload(result, file_hash)
     assert payload["tournament_id"] == "132"
-    assert payload["rows"] == list(import_rows(result))
+    assert tuple(payload["rows"]) == import_rows(result)
     assert [row["Место"] for row in payload["rows"]] == [2, 3]
