@@ -2265,3 +2265,159 @@ def test_agent_inventory_cancel_preserves_source_and_checks_owner(local_env):
     result=e.tools.invoke("inventory_cancel",{"report_id":7003,"fingerprint":fingerprint},{"actor":e.s.owner_user_id})
     assert result["data"]["status"]=="cancelled" and result["data"]["source_preserved"] is True
     assert ledger.owner_command.call_args.args==("/inventory_cancel 7003",e.s.owner_user_id)
+
+
+def _agent_supply_forecast_fixture():
+    return {
+        "mode": "planning_only",
+        "order_submission": False,
+        "date": "2026-12-14",
+        "items_truncated": False,
+        "items": [
+            {"planning_status": "recommended", "product_id": "water-01", "name": "Вода",
+             "unit": "шт", "balance": "3", "suggested_qty": 12, "supplier": "opttrade",
+             "historical_unit_price": "90.00", "price_date": "2026-12-13", "reasons": []},
+            {"planning_status": "blocked", "product_id": "milk-02", "name": "Молоко",
+             "unit": "шт", "balance": None, "suggested_qty": None, "supplier": None,
+             "historical_unit_price": None, "price_date": None,
+             "reasons": ["поставщик не подтверждён"]},
+        ],
+        "baskets": [{"supplier": "opttrade", "name": "Опттрейд", "status": "draft_only",
+                     "minimum_rub": "5000", "reasons": [], "lines_truncated": False}],
+        "suppliers": {"opttrade": {"name": "Опттрейд", "minimum_rub": "5000"}},
+        "coverage": {"7": 7, "30": 30, "90": 90},
+        "horizon_days": 8,
+        "calendar_available": False,
+        "stock_at": "2026-12-14T10:00:00+00:00",
+        "catalog_at": "2026-12-14T09:00:00+00:00",
+        "method": "Прямые продажи товаров за закрытые дни.",
+        "off_ledger_items": {},
+    }
+
+
+def test_agent_supply_draft_creates_verified_local_xlsx_without_external_write(env,monkeypatch):
+    from io import BytesIO
+    from hashlib import sha256
+    from openpyxl import load_workbook
+
+    e=env
+    monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    step_row={"id":9001,"mission_id":9000,"actor":OWNER}
+    source_id=8999
+    source_result={"state":"done","data":_agent_supply_forecast_fixture()}
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO agent_steps VALUES(?,?,?,?,?,?,?,?)",
+            (source_id,9000,"supply_plan",json.dumps({"query":"Опттрейд"}),"done",
+             json.dumps(source_result,ensure_ascii=False),time.time(),time.time()))
+    e.tools.supply_plan=Mock(side_effect=AssertionError("draft must reuse the exact prior supply_plan result"))
+    result=e.tools.supply_draft({"source_step":source_id},step_row)
+
+    assert result["state"]=="done"
+    data=result["data"]
+    assert data["kind"]=="procurement_draft"
+    assert data["mode"]=="draft_only"
+    assert data["order_submission"] is False
+    assert data["supplier_notified"] is False
+    assert data["payment_performed"] is False
+    assert data["iiko_write"] is False
+    assert data["line_count"]==1 and data["supplier_count"]==1
+    assert data["blocked_product_count"]==1 and data["supplier_check_count"]==1
+    e.tools.supply_plan.assert_not_called()
+    assert data["source_step"]==source_id
+
+    row=e.st.conn.execute("SELECT * FROM agent_artifacts WHERE id=?",(9001,)).fetchone()
+    assert row and row["mission_id"]==9000 and row["actor"]==OWNER
+    assert row["sha"]==data["sha"]==sha256(row["data"]).hexdigest()
+    workbook=load_workbook(BytesIO(row["data"]),data_only=False)
+    try:
+        supplier=next(workbook[name] for name in workbook.sheetnames if "Опттрейд" in name)
+        assert supplier["B2"].value=="Вода"
+        assert supplier["C2"].value==12
+        blockers=next(workbook[name] for name in workbook.sheetnames if "проверки" in name)
+        assert any(blockers.cell(r,2).value=="Молоко" for r in range(2,blockers.max_row+1))
+    finally:
+        workbook.close()
+    assert e.st.conn.execute("SELECT COUNT(*) FROM outgoing WHERE event_key=?",(f"agent-send:{step_row['id']}",)).fetchone()[0]==0
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
+
+
+def test_supply_draft_send_requires_owner_confirmation_and_is_owner_only(env,monkeypatch):
+    import hashlib
+    from ops_agent.filedesk import MIMES,render_document
+
+    e=env
+    monkeypatch.setenv("HJOPS_AGENT_WRITE_ENABLED","false")
+    monkeypatch.setenv("HJOPS_AGENT_LOCAL_WRITE_ENABLED","true")
+    monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    assert agent_models.write_allowed("supply_draft_send") is True
+    assert agent_models.write_allowed("artifact_send") is False
+    with pytest.raises(ToolBlocked):
+        REGISTRY["supply_draft_send"].validate({"artifact_id":9002,"sha":"a"*64,"chat":"-100","caption":"Черновик"})
+
+    mission_id=90
+    artifact_id=9002
+    blob=render_document("xlsx",{"title":"Черновик","sections":[],"tables":[{"name":"Заказ","rows":[["Позиция"],["Вода"]]}]})
+    digest=hashlib.sha256(blob).hexdigest()
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO agent_artifacts VALUES(?,?,?,?,?,?,?,?)",
+            (artifact_id,mission_id,OWNER,"jack_supply_test.xlsx",MIMES["xlsx"],digest,blob,time.time()))
+
+    msg(e.a,mission_id,"Отправь мне черновик закупки")
+    route(e)
+    step(e,action("supply_draft_send",{
+        "artifact_id":artifact_id,"sha":digest,"chat":"owner",
+        "caption":"Черновик закупки — только для проверки",
+    }))
+    assert status(e,mission_id)=="wait_approval"
+    drain(e)
+    assert not any(method=="sendDocument" for method,_ in e.tg.calls)
+
+    msg(e.a,mission_id+1,"Да")
+    assert status(e,mission_id)=="execute"
+    step(e)
+    assert status(e,mission_id)=="waiting_delivery"
+    drain(e)
+
+    documents=[payload for method,payload in e.tg.calls if method=="sendDocument"]
+    assert len(documents)==1
+    assert documents[0]["chat_id"]==OWNER
+    assert documents[0]["name"]=="jack_supply_test.xlsx"
+    delivery=e.st.conn.execute("SELECT status,message_id FROM agent_delivery WHERE step_id=?",
+                               (last_step(e,mission_id)["id"],)).fetchone()
+    assert delivery and delivery["status"]=="delivered" and type(delivery["message_id"]) is int
+    assert e.st.conn.execute("SELECT COUNT(*) FROM outgoing WHERE target_chat_id=? AND event_key LIKE 'agent-send:%'",
+                             (STAFF,)).fetchone()[0]==0
+
+
+def test_agent_supply_draft_rejects_stale_or_cross_mission_source(env,monkeypatch):
+    from ops_agent.agent_tools import ToolBlocked
+
+    e=env
+    monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    source_id=8998
+    source_result={"state":"done","data":_agent_supply_forecast_fixture()}
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO agent_steps VALUES(?,?,?,?,?,?,?,?)",
+            (source_id,9000,"supply_plan",json.dumps({"query":""}),"done",
+             json.dumps(source_result,ensure_ascii=False),time.time()-1000,time.time()-1000))
+    with pytest.raises(ToolBlocked,match="15 минут"):
+        e.tools.supply_draft({"source_step":source_id},{"id":9001,"mission_id":9000,"actor":OWNER})
+    with e.st.conn:
+        e.st.conn.execute("UPDATE agent_steps SET updated=? WHERE id=?",(time.time(),source_id))
+    with pytest.raises(ToolBlocked,match="15 минут"):
+        e.tools.supply_draft({"source_step":source_id},{"id":9002,"mission_id":9001,"actor":OWNER})
+
+
+def test_agent_supply_draft_rejects_older_successful_plan_when_newer_exists(env,monkeypatch):
+    from ops_agent.agent_tools import ToolBlocked
+
+    e=env
+    monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    payload=json.dumps({"state":"done","data":_agent_supply_forecast_fixture()},ensure_ascii=False)
+    now=time.time()
+    with e.st.conn:
+        for sid in (8997,8998):
+            e.st.conn.execute("INSERT INTO agent_steps VALUES(?,?,?,?,?,?,?,?)",
+                (sid,9000,"supply_plan",json.dumps({"query":""}),"done",payload,now,now))
+    with pytest.raises(ToolBlocked,match="последний успешный"):
+        e.tools.supply_draft({"source_step":8997},{"id":9001,"mission_id":9000,"actor":OWNER})

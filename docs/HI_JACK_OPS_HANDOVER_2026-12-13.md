@@ -391,3 +391,25 @@ Production deploy не выполнялся.
 ### Current point / next action
 - Tournament #132 rating issue is complete and verified in Production; no further action on this tournament unless a new source correction is raised.
 - Continue remaining JACK OPS backlog from the approved integration branch. Keep developer/updater timers paused until the owner explicitly resumes development or accepts the relevant automation release.
+
+
+## 14.12.2026 — JACK6 post-deploy read-only preflight and next development block
+
+### Actual Production read-only check
+- Workflow `hj-vps-control` run 49292370203 completed SUCCESS. It ran the existing guarded `status` command and a sanitized read-only Python preflight; it did not send Telegram messages, change configuration, write application data or restart services.
+- Deployed HEAD confirmed as `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`.
+- Active services: `hi-jack-ops-agent-test.service`, `hjops-owner-worker.service`, `hjops-rating-worker.service`, `hjops-agent-worker.service`.
+- Telegram identity GET `getMe` verified the configured `HJackAI_bot` identity. No test message was sent.
+- Effective Agent Core profile is valid: FAST `gpt-6.2-sol/low`, STANDARD `gpt-6.2-sol/medium`, REASONING `gpt-6.2-sol/high`. Mission/daily/monthly ceilings remain 1/1/31 USD.
+- Effective flags: Agent enabled; global agent writes disabled; owner local writes, deterministic workflows, review and auto-reasoning enabled; schedule creation remains under its separate owner-approved gate; rating and stage write flags disabled.
+- Legacy developer, dev-installer and updater timers are all inactive and disabled. Do not re-enable them as part of this work.
+- Foundation ledger readable: 594 monthly calls, $3.214350 settled, $0.090328 reserved across 2 unsettled calls; daily $0.011230 settled. Mission DB contains terminal statuses only at the time of check; no active mission was reported. Aggregate records: 172 completed model calls, 102 completed agent steps, 5 failed steps, 1 expired step, 1 superseded step.
+- The identity check is not a live interaction acceptance test. Real owner/private-chat smoke testing still requires an explicitly authorized test message.
+
+### New Agent Core work — supplier procurement draft
+- PR #108: `feature/jack62-safe-procurement-draft-20261214` → `feature/jack62-deterministic-schedule`.
+- Candidate adds a deterministic XLSX draft from the latest successful same-mission `supply_plan` result (maximum age 15 minutes), with separate supplier sheets and a review sheet for blocked rows/checks.
+- Drafts include only positive calculated quantities with a confirmed supplier route; unknown prices remain unknown; supplier minimums are not padded; truncated/ambiguous inputs fail closed.
+- `supply_draft_send` is restricted to the owner’s private Telegram and requires a separate approval card. It is gated by local-write and files flags; it does not enable general agent writes.
+- No supplier messages, order submission, stock reservation, iiko writes or payments are implemented. Supplier-specific integrations remain future work requiring approved credentials/permissions and a separate approval model.
+- PR #108 is not merged and not deployed. CI is the current gate. Production stays at `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4` until a separately approved release.

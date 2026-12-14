@@ -79,6 +79,8 @@ TOOLS=(
  Tool("inventory_approve","Принять конкретный pending физический пересчёт во внутренний ledger наблюдений. Требует свежий fingerprint из inventory_review; перед записью повторно проверяются возраст, SKU, склад, единица и исходный снимок. Только после отдельного подтверждения владельца. iiko не изменяет.","write",{"report_id":I(2**53-1),"fingerprint":T(64)},"inventory_approve"),
  Tool("inventory_cancel","Отклонить конкретный pending/unresolved физический пересчёт, сохранив исходный отчёт. Требует свежий fingerprint из inventory_review и отдельное подтверждение владельца. iiko не изменяет.","write",{"report_id":I(2**53-1),"fingerprint":T(64)},"inventory_cancel"),
  Tool("supply_plan","Детерминированный прогноз пополнения по проверенным снимкам iiko, покрытию продаж, подтверждённым поставщикам и календарю турниров. Используй для вопросов «что заказать/докупить». Показывает только обоснованные suggested_qty; неизвестный остаток, неполное покрытие, неподтверждённый поставщик, единицы или цена остаются причиной проверки. Только планирование: не создаёт заказ, не отправляет поставщику и не оплачивает.","read",{"query":T(150,True)},"supply_plan"),
+ Tool("supply_draft","Сформировать детерминированный XLSX-черновик из точного успешного supply_plan этой же миссии. Передай source_step из prior_steps; источник должен быть не старше 15 минут. Включает только рассчитанные количества с подтверждённым поставщиком; блокировки отдельно. Только локальный файл, не заказ, не отправка поставщику и не оплата.","local",{"source_step":I(2**53-1)},"supply_draft"),
+ Tool("supply_draft_send","Отправить подготовленный XLSX-черновик только владельцу в личный Telegram. chat всегда owner; отдельное подтверждение обязательно. Никогда не отправляет поставщику.","write",{"artifact_id":I(2**53-1),"sha":T(64),"chat":E("owner"),"caption":T(800)},"supply_draft_send"),
  Tool("sales_period","Детерминированные агрегаты продаж iiko за период, конец исключён; при неполном покрытии только частичные данные","read",{"start":D,"end":D},"sales_period"),
  Tool("jackside_summary","Агрегаты покупок и погашений JC, не подтверждение фактической выдачи","read",{},"jackside_summary"),
  Tool("tournaments","Турниры Mini App за период по фактической дате МСК, конец исключён","read",{"start":D,"end":D,"title":T(64,True)},"tournaments"),
@@ -378,6 +380,52 @@ class DomainTools:
             "off_ledger_items":data.get("off_ledger_items",{}),
             "mode":"planning_only","order_submission":False,"notice":data.get("notice"),
             "coverage_warning":"Смотри coverage и reasons; отсутствие строки не означает нулевой остаток."})
+    def supply_draft(self,a,s):
+        """Create a deterministic XLSX from the exact successful plan step."""
+        if s["actor"]!=self.s.owner_user_id:
+            raise ToolBlocked("Черновик закупки доступен только владельцу")
+        if os.getenv("HJOPS_FILES_ENABLED")!="true":
+            raise ToolBlocked("Создание файлов отключено")
+        source=self.db.execute("""SELECT tool,args,state,result,updated FROM agent_steps
+            WHERE id=? AND mission_id=?""",(a["source_step"],s["mission_id"])).fetchone()
+        age=time.time()-source["updated"] if source else None
+        latest=self.db.execute("""SELECT id FROM agent_steps
+            WHERE mission_id=? AND tool='supply_plan' AND state='done' ORDER BY id DESC LIMIT 1""",
+            (s["mission_id"],)).fetchone()
+        if (not source or source["tool"]!="supply_plan" or source["state"]!="done"
+                or not latest or latest["id"]!=a["source_step"]
+                or age is None or age<0 or age>900):
+            raise ToolBlocked("Нужен последний успешный supply_plan этой миссии не старше 15 минут")
+        try:
+            source_result=json.loads(source["result"] or "")
+            data=source_result["data"]
+            query=json.loads(source["args"] or "{}").get("query","")
+        except (ValueError,TypeError,KeyError):
+            raise ToolBlocked("Результат supply_plan повреждён или неполон") from None
+        from .supply_draft import build_document_plan
+        from .agent_documents import render
+        try:
+            plan,meta=build_document_plan(data,query or "")
+        except (ValueError,TypeError,KeyError) as exc:
+            raise ToolBlocked("Нельзя безопасно сформировать полный черновик: "+str(exc)[:180]) from None
+        day=str(data["date"]).replace("-","")
+        rendered=render(self,{"format":"xlsx","name":f"jack_supply_{day}_{s['id']}",
+                              "plan":json.dumps(plan,ensure_ascii=False)},s)
+        if rendered.get("state")!="done":
+            return rendered
+        return result({**rendered["data"],**meta,"kind":"procurement_draft",
+            "date":data["date"],"mode":"draft_only","order_submission":False,
+            "supplier_notified":False,"payment_performed":False,"iiko_write":False,
+            "source_step":a["source_step"],"owner_review_required":True,
+            "notice":"Локальный XLSX-черновик. Перед заказом вручную проверь фактический остаток, цену, упаковку и доставку. Поставщику ничего не отправлено."})
+
+    def supply_draft_send(self,a,s):
+        """Deliver a prepared draft only to the authenticated owner."""
+        if s["actor"]!=self.s.owner_user_id or a.get("chat")!="owner":
+            raise ToolBlocked("Черновик можно отправить только владельцу")
+        from .agent_documents import send
+        return send(self,a,s)
+
     def sales_period(self,a,s):
         desk=self.domain().iiko
         if not desk.enabled: raise ToolBlocked("iiko отключена")
