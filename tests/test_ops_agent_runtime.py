@@ -2302,9 +2302,15 @@ def test_agent_supply_draft_creates_verified_local_xlsx_without_external_write(e
 
     e=env
     monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
-    e.tools.supply_plan=Mock(return_value={"state":"done","data":_agent_supply_forecast_fixture()})
     step_row={"id":9001,"mission_id":9000,"actor":OWNER}
-    result=e.tools.supply_draft({"query":"Опттрейд"},step_row)
+    source_id=8999
+    source_result={"state":"done","data":_agent_supply_forecast_fixture()}
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO agent_steps VALUES(?,?,?,?,?,?,?,?)",
+            (source_id,9000,"supply_plan",json.dumps({"query":"Опттрейд"}),"done",
+             json.dumps(source_result,ensure_ascii=False),time.time(),time.time()))
+    e.tools.supply_plan=Mock(side_effect=AssertionError("draft must reuse the exact prior supply_plan result"))
+    result=e.tools.supply_draft({"source_step":source_id},step_row)
 
     assert result["state"]=="done"
     data=result["data"]
@@ -2316,7 +2322,8 @@ def test_agent_supply_draft_creates_verified_local_xlsx_without_external_write(e
     assert data["iiko_write"] is False
     assert data["line_count"]==1 and data["supplier_count"]==1
     assert data["blocked_product_count"]==1 and data["supplier_check_count"]==1
-    e.tools.supply_plan.assert_called_once_with({"query":"Опттрейд"},step_row)
+    e.tools.supply_plan.assert_not_called()
+    assert data["source_step"]==source_id
 
     row=e.st.conn.execute("SELECT * FROM agent_artifacts WHERE id=?",(9001,)).fetchone()
     assert row and row["mission_id"]==9000 and row["actor"]==OWNER
@@ -2380,3 +2387,22 @@ def test_supply_draft_send_requires_owner_confirmation_and_is_owner_only(env,mon
     assert delivery and delivery["status"]=="delivered" and type(delivery["message_id"]) is int
     assert e.st.conn.execute("SELECT COUNT(*) FROM outgoing WHERE target_chat_id=? AND event_key LIKE 'agent-send:%'",
                              (STAFF,)).fetchone()[0]==0
+
+
+def test_agent_supply_draft_rejects_stale_or_cross_mission_source(env,monkeypatch):
+    from ops_agent.agent_tools import ToolBlocked
+
+    e=env
+    monkeypatch.setenv("HJOPS_FILES_ENABLED","true")
+    source_id=8998
+    source_result={"state":"done","data":_agent_supply_forecast_fixture()}
+    with e.st.conn:
+        e.st.conn.execute("INSERT INTO agent_steps VALUES(?,?,?,?,?,?,?,?)",
+            (source_id,9000,"supply_plan",json.dumps({"query":""}),"done",
+             json.dumps(source_result,ensure_ascii=False),time.time()-1000,time.time()-1000))
+    with pytest.raises(ToolBlocked,match="15 минут"):
+        e.tools.supply_draft({"source_step":source_id},{"id":9001,"mission_id":9000,"actor":OWNER})
+    with e.st.conn:
+        e.st.conn.execute("UPDATE agent_steps SET updated=? WHERE id=?",(time.time(),source_id))
+    with pytest.raises(ToolBlocked,match="15 минут"):
+        e.tools.supply_draft({"source_step":source_id},{"id":9002,"mission_id":9001,"actor":OWNER})
