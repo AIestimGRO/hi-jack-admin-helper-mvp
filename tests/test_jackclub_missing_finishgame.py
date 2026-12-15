@@ -70,3 +70,45 @@ class MissingFinishgameTests(unittest.TestCase):
         result=calculate(self.events,self.rules,self.start,self.end,self.cards,
                          source_issues=[Issue("manual_missing_finishgame",self.cards[0],"synthetic",False)])
         self.assertFalse(result.publication_ready)
+
+    def test_archived_proposal_and_replay(self):
+        import tempfile
+        from ops_agent.jackclub.archive import Archive
+        from ops_agent.jackclub.finish_order import propose, FinishOrderError
+        old=calculate(self.events,self.rules,self.start,self.end,self.cards)
+        users=[{"id":i+1,"phone":c,"is_active":True,"nickname":"synthetic"+str(i+1)}
+               for i,c in enumerate(self.cards)]
+        with tempfile.TemporaryDirectory() as root:
+            archive=Archive(root)
+            artifact,fh=archive.save(old,{"items":[]},self.events,self.cards)
+            payload={"artifact":artifact,"file_hash":fh,"tid":"synthetic","corrections":[],
+                     "source_events_hash":old.source_hash}
+            _,candidate,patches=propose(archive,payload,users,"id:1","id:2",1)
+            self.assertEqual(candidate.players[0].place,1)
+            self.assertIsNone(candidate.players[0].finish)
+            adjusted,notes=apply_corrections(self.events,patches,self.start,self.end)
+            key,_=archive.save(candidate,{"items":[]},adjusted,self.cards,
+                               source_issues=notes,corrections=patches)
+            replay,snapshot=archive.load(key)
+            self.assertEqual(replay,candidate)
+            self.assertEqual(snapshot["corrections"],patches)
+            with self.assertRaises(FinishOrderError):
+                propose(archive,{**payload,"write_receipt":{"synthetic":True}},users,"id:1","id:2",1)
+            with self.assertRaises(FinishOrderError):
+                propose(archive,payload,[*users,{**users[0],"id":4}],"id:1","id:2",1)
+            with self.assertRaises(FinishOrderError):
+                propose(archive,payload,users,"id:2","id:1",1)
+
+    def test_initial_preview_exact_delta_and_prior_totals(self):
+        from ops_agent.jackclub.finish_order import verify_initial_preview, FinishOrderError
+        preview={"preview_hash":"synthetic",
+                 "rows":[{"user_id":1,"points":10,"knockouts":2,"place":1}],
+                 "delta":[{"user_id":1,"points_delta":10,"knockouts_delta":2}],
+                 "prior_user_totals":[{"user_id":1,"rating":100,"knockouts":5,
+                                      "rating_initial":0,"knockouts_initial":0}]}
+        verify_initial_preview(preview)
+        for invalid in ({**preview,"prior_user_totals":[]},
+                        {**preview,"delta":[{"user_id":1,"points_delta":9,"knockouts_delta":2}]},
+                        {**preview,"delta":[*preview["delta"],{"user_id":2,"points_delta":1,"knockouts_delta":0}]}):
+            with self.assertRaises(FinishOrderError):
+                verify_initial_preview(invalid)
