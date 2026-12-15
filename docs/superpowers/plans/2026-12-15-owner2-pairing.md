@@ -15,7 +15,7 @@
 
 ## Work and evidence
 
-- [ ] In tests/test_owner_pairing.py use synthetic OAuth and Telegram credentials with a file-backed OPS database. Exercise denial, preview, confirm, canonical read, conflict, expiration, concurrent retry, audit failure and revoke. Run the tests on the base first.
-- [ ] Implement ops_agent/owner_pairing.py, wire ops_agent/owner_mcp.py and ops_agent/control_app.py. Keep owner_core.py authoritative. Use BEGIN IMMEDIATE for compare-and-set. Verify with pytest on the owner and CONTROL suites.
-- [ ] Add owner confirmation and revoke UI in ops_agent/control_web/app.js. Render mission id, revision and version. Check the browser using synthetic signed sessions. Keep preview/demo separate.
+- [x] In tests/test_owner_pairing.py use synthetic OAuth and Telegram credentials with a file-backed OPS database. Exercise denial, preview, confirm, canonical read, conflict, expiration, concurrent retry, audit failure and revoke. Run the tests on the base first.
+- [x] Implement ops_agent/owner_pairing.py, wire ops_agent/owner_mcp.py and ops_agent/control_app.py. Keep owner_core.py authoritative. Use BEGIN IMMEDIATE for compare-and-set. Verify with pytest on the owner and CONTROL suites.
+- [x] Add owner confirmation and revoke UI in ops_agent/control_web/app.js. Render mission id, revision and version. Check the browser using synthetic signed sessions. Keep preview/demo separate.
 - [ ] Verify the exact pull request head with isolated MCP, OPS, backend and browser jobs. Stage a pinned installer in private control, check backup and rollback, then read the live service state and verify identical IDs/statuses/versions in both clients. Never treat a green build as a production receipt.

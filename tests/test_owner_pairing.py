@@ -139,6 +139,7 @@ def test_audit_failure_rolls_back_and_concurrent_retry_creates_one_receipt(pair)
     db.commit()
     post(exact, expected=503)
     assert db.execute("SELECT COUNT(*) FROM owner_adapter_bindings").fetchone()[0] == 0
+    assert "pairing_audience" not in {r[1] for r in db.execute("PRAGMA table_info(owner_adapter_bindings)")}
     db.execute("DROP TRIGGER broken")
     db.commit()
     with ThreadPoolExecutor(2) as pool:
@@ -200,3 +201,27 @@ def test_a_failed_revoke_is_atomic_and_scope_inflation_fails_closed(pair):
         core.read_knowledge("fixture", "rule")
     post(revoke, session=other, expected=409)
     assert db.execute("SELECT COUNT(*) FROM owner_link_audit").fetchone()[0] == 1
+
+
+def test_ambiguous_binding_or_missing_receipt_denies_read(pair):
+    db, core, post, issue, user, auth = pair
+    post(confirm(preview(post, issue())))
+    db.execute("""INSERT INTO owner_adapter_bindings(identity_hash,channel,owner_id,scopes,active,version)
+                  VALUES('synthetic-other','chatgpt',?, '[]',1,1)""", (OWNER,))
+    db.commit()
+    with pytest.raises(CoreRejected):
+        core.list_missions("fixture")
+    db.execute("DELETE FROM owner_adapter_bindings WHERE identity_hash='synthetic-other'")
+    db.execute("DELETE FROM owner_link_audit")
+    db.commit()
+    with pytest.raises(CoreRejected):
+        core.list_missions("fixture")
+
+
+def test_an_orphaned_receipt_denies_a_new_challenge(pair):
+    db, core, post, issue, user, auth = pair
+    post(confirm(preview(post, issue())))
+    db.execute("DELETE FROM owner_adapter_bindings")
+    db.commit()
+    with pytest.raises(CoreRejected):
+        issue()

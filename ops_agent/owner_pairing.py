@@ -36,14 +36,14 @@ def audience(identity):
 
 def check_binding(db, row, identity, scope):
     """New links are locked to the exact OAuth client/resource and grant."""
-    receipt = db.execute("""SELECT * FROM owner_link_audit WHERE binding_id=?
-        ORDER BY version DESC LIMIT 1""", (row["id"],)).fetchone()
-    if receipt and (receipt["version"] != row["version"] or receipt["operation"] != "link"
-                    or receipt["identity_hash"] != row["identity_hash"]
-                    or receipt["owner_id"] != row["owner_id"]
-                    or receipt["audience_hash"] != audience(identity)
-                    or receipt["scope"] != SCOPE or scope != SCOPE):
-        raise CoreRejected("scope_denied")
+    # Pre-existing out-of-band bindings retain their contract. A new link
+    # never falls back to that path, even if its audit receipt is lost.
+    managed = "pairing_audience" in row.keys() and row["pairing_audience"] is not None
+    if managed or db.execute("SELECT 1 FROM owner_link_audit WHERE binding_id=?", (row["id"],)).fetchone():
+        current = binding(db, row["owner_id"])
+        if (not current or current["id"] != row["id"] or current["audience_hash"] != audience(identity)
+                or scope != SCOPE):
+            raise CoreRejected("scope_denied")
 
 
 def conflict():
@@ -56,11 +56,14 @@ def binding(db, owner):
     if len(rows) > 1:
         conflict()
     if not rows:
+        if db.execute("SELECT 1 FROM owner_link_audit WHERE owner_id=?", (owner,)).fetchone():
+            conflict()
         return None
     row = rows[0]
     latest = db.execute("""SELECT * FROM owner_link_audit WHERE binding_id=?
         ORDER BY version DESC LIMIT 1""", (row["id"],)).fetchone()
     if (not latest or latest["identity_hash"] != row["identity_hash"]
+            or "pairing_audience" not in row.keys() or row["pairing_audience"] != latest["audience_hash"]
             or latest["owner_id"] != owner or latest["version"] != row["version"]
             or latest["operation"] != ("link" if row["active"] else "revoke")
             or latest["scope"] != SCOPE or row["scopes"] != json.dumps([SCOPE])):
@@ -176,9 +179,14 @@ def decide(db, owner, session, stamp, body):
             if op == "link":
                 if db.execute("SELECT 1 FROM owner_adapter_bindings WHERE identity_hash=?", (key,)).fetchone():
                     conflict()
+                # Serialize the additive migration with the first confirmed link.
+                # A failed receipt rolls back the column and the row together.
+                if "pairing_audience" not in {r[1] for r in db.execute("PRAGMA table_info(owner_adapter_bindings)")}:
+                    db.execute("ALTER TABLE owner_adapter_bindings ADD COLUMN pairing_audience TEXT")
                 bid = db.execute("""INSERT INTO owner_adapter_bindings
-                    (identity_hash,channel,owner_id,scopes,active,version) VALUES(?,'chatgpt',?,?,1,1)""",
-                                 (key, owner, json.dumps([SCOPE]))).lastrowid
+                    (identity_hash,channel,owner_id,scopes,active,version,pairing_audience)
+                    VALUES(?,'chatgpt',?,?,1,1,?)""",
+                                 (key, owner, json.dumps([SCOPE]), row["audience_hash"])).lastrowid
                 version = 1
             else:
                 bid, version = current["id"], 2
