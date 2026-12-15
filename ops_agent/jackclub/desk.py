@@ -12,7 +12,7 @@ import traceback
 from datetime import date,datetime,timedelta,timezone
 from decimal import Decimal
 from pathlib import Path
-from dataclasses import asdict
+from dataclasses import asdict,replace
 from .engine import MSK,Rules,Issue,calculate,digest,import_rows,classify
 from .schedule import ScheduleItem,prepare
 from .transport import clients,history,roster,source,rating_writer
@@ -446,13 +446,19 @@ class ClubDesk:
         if finish_request:
             from .finish_order import propose,verify_publication,verify_previous_receipt
             if (session or finish_request["artifact"]!=p["artifact"] or finish_request["file_hash"]!=p["file_hash"]
-                    or finish_request["revision"]!=p["revision"] or raw_hash!=finish_request["raw_hash"]
-                    or raw_hash!=p["raw_events_hash"] or p["tables"]!=tables):
+                    or finish_request["revision"]!=p["revision"] or p["raw_events_hash"]!=finish_request["raw_hash"]
+                    or p["tables"]!=tables):
                 raise ValueError("finish order source changed")
             prior_state=finish_request["prior_state"]
-            if actor!=self.s.owner_user_id or (finish_request.get("mode")=="missing_winner" and (
-                    prior_state!="blocked" or p.get("write_wire") or p.get("write_receipt") or p.get("correction_baseline"))):
+            if finish_request.get("mode")=="missing_winner" and (
+                    actor!=self.s.owner_user_id or prior_state!="blocked" or p.get("write_wire")
+                    or p.get("write_receipt") or p.get("correction_baseline")):
                 raise ValueError("owner and an unpublished blocked report required")
+            refreshed=raw_hash!=p["raw_events_hash"]
+            if refreshed and (prior_state!="blocked" or p.get("corrections") or p.get("approval_policy")
+                              or p.get("write_wire") or p.get("write_receipt")
+                              or p.get("raw_events_hash")!=p.get("source_events_hash")):
+                raise ValueError("finish order source changed")
             if prior_state=="verified":
                 if p.get("preview_mode")!="live" or not p.get("write_receipt") or not p.get("write_wire"):
                     raise ValueError("verified publication receipt required")
@@ -470,9 +476,21 @@ class ClubDesk:
                                         finish_request["anchor"],actor,
                                         mode=finish_request.get("mode","finish_after"),natural=finish_request.get("natural",False))
             if any(x["kind"]=="missing_finishgame" for x in patches) and (
-                    prior_state!="blocked" or p.get("publication_history") or p.get("open_rows")
+                    actor!=self.s.owner_user_id or prior_state!="blocked" or p.get("publication_history") or p.get("open_rows")
                     or old.rules.version!=f"jc:{i}:{p['revision']}"):
                 raise ValueError("missing finish outside the reviewed report")
+            if refreshed:
+                from .finish_order import verify_non_game_additions
+                if len(patches)!=1 or patches[0]["kind"]!="missing_finishgame":
+                    raise ValueError("finish order source changed")
+                _,snapshot=self.archive().load(p["artifact"])
+                count=verify_non_game_additions(old,snapshot,report,raw_events,cards,
+                    source_integrity_issues(raw_events,start,end,ops_db=self.db))
+                p["source_refresh"]={"added_non_game":count,"prior_hash":p["raw_events_hash"],
+                                     "prior_artifact":p["artifact"],"new_hash":raw_hash}
+                patches[0]["fields"]["events_hash"]=raw_hash
+                # A new report and preview are mandatory. Never inherit a prior decision.
+                old=replace(old,source_hash=raw_hash)
             tables_actor=old.rules.tables_confirmed_by
             if (tables_actor not in self.reviewers or old.rules.tables!=tables
                     or old.rules.bank_base!=p.get("bank_base") or old.rules.prize_places!=p.get("prize_places")
@@ -511,6 +529,8 @@ class ClubDesk:
             if [(x.card,x.place,x.rating,x.kills) for x in result.players]!=[(x.card,x.place,x.rating,x.kills) for x in planned.players]:
                 raise ValueError("finish order outcome changed")
             p["finish_order_summary"]=summarize(old,result)
+            if refreshed:
+                p["finish_order_summary"]+=f"\nНовых неигровых строк в iiko — {count}. Игровые строки совпали."
         p["open_rows"]=len(open_rows)
         p["preview"]=None
         p.pop("preview_error",None)

@@ -416,6 +416,30 @@ def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=Fal
     return old,candidate,patches
 
 
+def verify_non_game_additions(old,snapshot,report,events,cards,issues):
+    """Allow a new draft only if the uncorrected game is completely unchanged."""
+    from dataclasses import replace
+    def indexed(rows):
+        by_id={r["source_id"]:r for r in rows}
+        if len(by_id)!=len(rows) or not all(isinstance(s,str) and s for s in by_id):
+            raise FinishOrderError("Неоднозначные идентификаторы строк iiko.")
+        return by_id
+    before=indexed(snapshot["source"]["items"])
+    current=indexed(report["items"])
+    prior=indexed(snapshot["events"])
+    fresh=indexed([asdict(e) for e in events])
+    extra=current.keys()-before.keys()
+    if (not extra or snapshot.get("corrections") or set(prior)!=set(before) or set(fresh)!=set(current)
+            or any(current.get(k)!=row for k,row in before.items())
+            or any(digest(fresh.get(k))!=digest(row) for k,row in prior.items())
+            or any(classify(current[k]["dish"])[0] or classify(fresh[k]["dish"])[0] for k in extra)):
+        raise FinishOrderError("Исходные строки или игровые позиции изменились. Нужен новый расчёт.")
+    check=calculate(events,old.rules,old.start,old.end,cards,source_issues=issues)
+    if replace(check,source_hash=old.source_hash)!=old:
+        raise FinishOrderError("Изменились состав, замечания или результат исходного расчёта.")
+    return len(extra)
+
+
 def assert_same_outcome(old,new,chronological):
     previous={p.card:p for p in old.players}
     missing=[p for p in old.players if p.place is None and p.finish is None]

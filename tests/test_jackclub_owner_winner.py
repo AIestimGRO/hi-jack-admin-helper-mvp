@@ -107,7 +107,8 @@ def test_only_explicit_owner_statement_can_request_unplaced_winner():
         assert not parse_intent(x)
 
 
-def test_real_desk_prepare_makes_a_fresh_review_never_auto_approves(monkeypatch):
+@pytest.mark.parametrize("extra_rows",[False,True])
+def test_real_desk_prepare_makes_a_fresh_review_never_auto_approves(monkeypatch,extra_rows):
     arch, p, users, events = sample()
     p["finish_recalc"] = dict(moved="Nick1", anchor="", mode="missing_winner", prior_state="blocked",
                               file_hash=p["file_hash"], revision=1, artifact=p["artifact"], raw_hash=p["raw_events_hash"])
@@ -125,7 +126,13 @@ def test_real_desk_prepare_makes_a_fresh_review_never_auto_approves(monkeypatch)
     writer = Mock()
     writer.post.return_value = preview
     monkeypatch.setattr(module, "clients", lambda: (read, None))
-    monkeypatch.setattr(module, "source", lambda *a: ({"items": []}, events))
+    def material(rows):
+        return {"items": [{"source_id": e.source_id, "dish": e.dish, "close_time": END.isoformat()} for e in rows]}
+    arch.load.return_value[1]["source"] = material(events)
+    if extra_rows:
+        events = [*events, Event("a1", "Лимонад", START, Decimal(1), "", source_id="bar1"),
+                  Event("a2", "Вода", START, Decimal(1), "", source_id="bar2")]
+    monkeypatch.setattr(module, "source", lambda *a: (material(events), events))
     monkeypatch.setattr(module, "source_integrity_issues", lambda *a, **k: [])
     monkeypatch.setattr(module, "roster", lambda read: [A, B, C])
     monkeypatch.setattr(module, "rating_writer", lambda: writer)
@@ -141,6 +148,10 @@ def test_real_desk_prepare_makes_a_fresh_review_never_auto_approves(monkeypatch)
     prepared, res = module.ClubDesk.compute_rating(desk, 7, p, OWNER, 2)
     writer.post.assert_called_once_with("/tournaments/51/rating/preview/", {"rows": list(import_rows(res))})
     assert prepared["revision"] == 2 and "finish_recalc" not in prepared and "write_wire" not in prepared
+    assert prepared["raw_events_hash"] == digest([asdict(e) for e in events]) == res.source_hash
+    if extra_rows:
+        assert prepared["source_refresh"]["added_non_game"] == 2
+        assert prepared["source_refresh"]["prior_hash"] != res.source_hash
     assert "5200" in prepared["finish_order_summary"] and "5400" in prepared["finish_order_summary"]
     with pytest.raises(ValueError):
         verify_preview_result({"rows": [dict(expected[0], place=3), *expected[1:]]}, res, users)
@@ -150,6 +161,61 @@ def test_real_desk_prepare_makes_a_fresh_review_never_auto_approves(monkeypatch)
     desk.reviews().submit_owner.assert_called_once()
     desk.reviews().decide_owner.assert_not_called()
     desk.publish_rating.assert_not_called()
+
+    # A local fixture mimics the existing review store and Mini App. Check
+    # the complete path without any real credential, delivery or remote I/O.
+    arch.load.return_value = res, {"corrections": prepared["corrections"], "preview": preview}
+    review = desk.reviews()
+    review.owner_payload.side_effect = ValueError("unapproved")
+    with pytest.raises(ValueError, match="unapproved"):
+        module.ClubDesk.publish_rating(desk, 7, prepared, OWNER)
+    writer.post.assert_called_once()
+    review.owner_payload.side_effect = None
+    review.owner_payload.return_value = {"rows": import_rows(res), "idempotency_key": res.fingerprint()}
+    with pytest.raises(ValueError, match="owner required"):
+        module.ClubDesk.publish_rating(desk, 7, prepared, 456)
+    with pytest.raises(ValueError, match="preview"):
+        module.ClubDesk.publish_rating(desk, 7, dict(prepared, preview={**preview, "preview_hash": "b"*64}), OWNER)
+    writer.post.assert_called_once()
+    monkeypatch.setattr("ops_agent.report_profiles.tournament_summary", lambda *a: "fixture")
+    def apply(path, payload):
+        assert path == "/tournaments/51/rating/apply/"
+        assert payload["rows"] == list(import_rows(res)) and payload["reviewers"] == [OWNER]
+        assert payload["preview_hash"] == preview["preview_hash"]
+        assert payload["calculation_hash"] == res.fingerprint()
+        assert payload["file_hash"] == prepared["file_hash"]
+        read.pages.side_effect = lambda path: [dict(x, rankings_calculated=True) for x in expected]
+        def get_item(path):
+            idx = int(path.strip("/").split("/")[-1])
+            return {"item": dict(expected[idx-1], id=idx, rating_initial=0, knockouts_initial=0)}
+        read.get.side_effect = get_item
+        return dict(staging=False, revision=payload["idempotency_key"], tournament_id=51, rows=3)
+    writer.post.side_effect = apply
+    module.ClubDesk.publish_rating(desk, 7, prepared, OWNER)
+    assert writer.post.call_count == 2  # one preview and one mock application
+    assert desk.save.call_args.args[1] == "verified"
+    assert prepared["write_receipt"]["revision"] == prepared["write_wire"]["idempotency_key"]
+
+
+def test_recompute_rejects_replaced_or_changed_game_events():
+    from ops_agent.jackclub.finish_order import verify_non_game_additions
+    arch, p, users, events = sample()
+    old, snap = arch.load.return_value
+    def rows(ev):
+        return {"items": [{"dish": e.dish, "source_id": e.source_id} for e in ev]}
+    snap["source"] = rows(events)
+    water = Event("bar", "Вода", START, Decimal(1), "", source_id="water")
+    extra = [*events, water]
+    assert verify_non_game_additions(old, snap, rows(extra), extra, [A,B,C], []) == 1
+    for changed in ([*events[:-1], water], [*events, replace(water, dish="Энтри")],
+                    [*events, replace(water, source_id="start2")],
+                    [replace(events[0], name="someone else"), *events[1:], water]):
+        with pytest.raises(ValueError):
+            verify_non_game_additions(old, snap, rows(changed), changed, [A,B,C], [])
+    bad = rows(extra)
+    bad["items"][0]["comment"] = "changed"
+    with pytest.raises(ValueError):
+        verify_non_game_additions(old, snap, bad, extra, [A,B,C], [])
 
 
 def test_iiko_plain_language_and_coverage(tmp_path, monkeypatch):
