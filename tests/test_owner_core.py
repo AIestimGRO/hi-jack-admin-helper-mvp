@@ -149,3 +149,82 @@ class OwnerCoreTests(unittest.TestCase):
             self.core.rating_action("fixture-a", rid, 51, "correct", dict(data, moved="Other"))
         self.assertEqual([x[0] for x in self.db.execute("SELECT kind FROM jc_rating_work")], ["prepare"])
         reader.post.assert_not_called()
+
+    def test_owner_approval_is_bound_to_report_and_worker_verifies_publication(self):
+        from unittest.mock import Mock
+        from ops_agent.jackclub import desk
+        from ops_agent.jackclub.engine import import_rows
+        from ops_agent.jackclub.workflow import ReviewStore
+        from test_jackclub_owner_winner import sample, proposal
+        archive, p, users, _ = sample()
+        _, result, corrections = proposal(archive, p, users)
+        rows = [dict(user_id=i, points=x.rating, knockouts=x.kills, place=x.place)
+                for i, x in enumerate(result.players, 1)]
+        preview = dict(rows=rows, preview_hash="f" * 64,
+                       delta=[dict(user_id=x["user_id"], points_delta=x["points"],
+                                   knockouts_delta=x["knockouts"]) for x in rows],
+                       prior_user_totals=[dict(user_id=i, rating=0, knockouts=0, rating_initial=0,
+                                               knockouts_initial=0) for i in range(1, 4)])
+        p.update(artifact=result.fingerprint(), corrections=corrections, preview=preview, preview_mode="live",
+                 approval_policy="owner_only", revision=2)
+        archive.load.return_value = result, dict(corrections=corrections, preview=preview)
+        reviews = ReviewStore(Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "reviews.sqlite", 2, 1)
+        reviews.submit_owner(result, p["file_hash"])
+        read, write = Mock(), Mock()
+        participants = [dict(user_id=x["user_id"], rankings_calculated=False) for x in rows]
+        read.pages.side_effect = lambda path: users if path == "/users/" else participants
+        self.stack.enter_context(patch.object(desk, "config", return_value=(-1, -2, 2, {1})))
+        self.stack.enter_context(patch.object(desk.ClubDesk, "archive", return_value=archive))
+        self.stack.enter_context(patch.object(desk.ClubDesk, "reviews", return_value=reviews))
+        self.stack.enter_context(patch.object(desk, "rating_writer", return_value=write))
+        self.stack.enter_context(patch("ops_agent.agent_tools.DomainTools.read_client", return_value=read))
+        self.stack.enter_context(patch.dict("os.environ", {"HJOPS_RATING_WORKER_ENABLED": "true"}))
+        jc = desk.ClubDesk(self.settings, self.store, None)
+        with self.db:
+            i = jc.create("rating", "owner", p, 1)
+        report = self.core.rating_report("fixture-a", 51)
+        self.assertTrue(report["preview_verified"])
+        args = dict(version=report["version"], revision=2, confirm=report["publication_confirmation"])
+        call = ("fixture-a", "publish-approval-1234", 51, "publish")
+        for bad in (dict(version="stale"), dict(revision=1), dict(confirm="yes")):
+            with self.assertRaises(CoreRejected):
+                self.core.rating_action(*call, {**args, **bad})
+        participants[0]["rankings_calculated"] = True
+        with self.assertRaises(CoreRejected):
+            self.core.rating_action(*call, args)
+        participants[0]["rankings_calculated"] = False
+        with self.assertRaises(ValueError):
+            reviews.owner_payload(result, p["file_hash"])
+        queued = self.core.rating_action(*call, args)
+        self.assertEqual(queued["state"], "approved_pending")
+        self.assertFalse(queued["publication_verified"])
+        self.assertEqual(self.core.rating_action(*call, args), queued)
+        self.assertEqual(len(reviews.owner_payload(result, p["file_hash"])["rows"]), 3)
+        self.assertEqual([x[0] for x in self.db.execute("SELECT kind FROM jc_rating_work")], ["publish"])
+        write.post.assert_not_called()
+        p["write_wire"] = dict(file_hash=p["file_hash"], calculation_hash=p["artifact"],
+                               preview_hash=preview["preview_hash"], rows=list(import_rows(result)),
+                               idempotency_key="fixture-verified")
+        p["write_receipt"] = dict(revision="fixture-verified", staging=False, tournament_id=51, rows=3)
+        with self.db:
+            jc.save(i, "verified", p, 1)
+        participants[:] = [dict(x, rankings_calculated=True) for x in rows]
+        self.assertTrue(self.core.rating_report("fixture-a", 51)["publication_verified"])
+        participants[0]["points"] += 1
+        with self.assertRaises(ValueError):
+            self.core.rating_report("fixture-a", 51)
+
+    def test_iiko_uses_stock_sync_only_with_idempotent_request(self):
+        import sqlite3
+        from contextlib import closing
+        from types import SimpleNamespace
+        path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "cache.sqlite"
+        path.touch()
+        service = SimpleNamespace(iiko=SimpleNamespace(enabled=True, org="fixture", path=path))
+        self.stack.enter_context(patch("ops_agent.agent_tools.DomainTools.domain", return_value=service))
+        with self.assertRaises(CoreRejected):
+            self.core.refresh_iiko("fixture-staff", "stock-request-0001")
+        self.assertEqual(self.core.refresh_iiko("fixture-a", "stock-request-0001")["status"], "pending")
+        self.assertEqual(self.core.refresh_iiko("fixture-a", "stock-request-0001")["status"], "pending")
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM iiko_manual_refresh").fetchone()[0], 1)

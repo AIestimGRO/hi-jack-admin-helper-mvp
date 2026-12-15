@@ -320,3 +320,57 @@ class OwnerMCPTests(unittest.TestCase):
             assert rpc("jack_get_mission", {"id": ident}) is None
             assert rpc("jack_list_missions") is None
             assert web({"section": "missions"}, path="/api/view")["items"][0]["version"] == mcp["version"]
+
+    def test_operator_challenge_and_signed_owner_consent_then_downgrade(self):
+        from ops_agent.control_app import make_app
+        from ops_agent.owner_pairing import PROFILES
+        from test_ops_control_app import signed, call, ORIGIN, TOKEN
+
+        with closing(Store(self.path).conn) as db:
+            db.execute("DELETE FROM owner_adapter_bindings")
+            db.commit()
+        control = make_app(self.settings, TOKEN, ORIGIN)
+
+        def post(data, session):
+            result, raw, _ = call(control, "/api/owner-link", data, signed(uid=1, extra={"query_id": session}))
+            assert result.startswith("200")
+            return json.loads(raw)["data"]
+
+        def accept(action, session, **extra):
+            view = post(dict(action=action, **extra), session)
+            return post(dict(action="confirm", operation=view["operation"], ticket=view["ticket"]), session)
+
+        low = self.token()
+        full = self.token(scope=" ".join([CONNECT, *PROFILES["operate"]]))
+        for writes in (False, True):
+            with TestClient(build_app(self.settings, replace(self.config, writes=writes)),
+                            base_url="https://jack.example.test") as client:
+                def rpc(name, token, arguments=None):
+                    res = client.post("/mcp", headers={"Authorization": "Bearer " + token,
+                                      "Accept": "application/json, text/event-stream",
+                                      "MCP-Protocol-Version": "2025-11-25"},
+                                      json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                            "params": {"name": name, "arguments": arguments or {}}}).json()
+                    value = res.get("result")
+                    if not value or value.get("isError"):
+                        return None
+                    return value.get("structuredContent") or json.loads(value["content"][0]["text"])
+                if not writes:
+                    assert rpc("jack_request_owner_access", full) is None
+                    proof = rpc("jack_list_missions", low)
+                    assert accept("preview", "link", code=proof["code"])["version"] == 1
+                    continue
+                assert rpc("jack_request_owner_access", low) is None
+                proof = rpc("jack_request_owner_access", full)
+                args = dict(key="sample_rule")
+                assert not rpc("jack_read_knowledge", full, args)
+                assert accept("preview-operate", "operator", code=proof["code"])["version"] == 2
+                assert "Synthetic rule only" in str(rpc("jack_read_knowledge", full, args))
+                with patch("ops_agent.owner_core.OwnerCore.prepare_tournament", return_value={"queued": True}) as handler:
+                    request = dict(request_id="fixture-schedule-00001", day="2026-12-25", title="Fixture")
+                    assert not rpc("jack_prepare_tournament", low, request)
+                    handler.assert_not_called()
+                    assert rpc("jack_prepare_tournament", full, request) == {"queued": True}
+                assert accept("preview-basic", "off")["version"] == 3
+                assert not rpc("jack_read_knowledge", full, args)
+                assert rpc("jack_list_missions", full) == {"missions": []}
