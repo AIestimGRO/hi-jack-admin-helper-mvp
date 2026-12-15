@@ -69,10 +69,20 @@ def _state(conn, start):
     ).fetchall()
     if legacy:
         raise Stale("На эту дату есть выпуск старого формата. Проверь расписание вручную в JACKSIDE.")
-    return {"same_day": same_day, "rules": _digest([dict(r) for r in rules])}
+    from app.jackside_multi_issue import next_issue_campaign_code
+    code = next_issue_campaign_code(conn, issue_date_value=start.date(), starts_at=start)
+    amounts = dict(conn.execute(
+        "SELECT setting_key,amount FROM jackcoin_economy_settings WHERE setting_key LIKE 'jackside_%' "
+        "OR setting_key LIKE 'ref_jackside_%' OR setting_key LIKE 'streak_%'"))
+    amounts.update(dict(conn.execute(
+        "SELECT setting_key,amount FROM jackcoin_economy_snapshots WHERE entity_type='jackside' AND entity_id=?",
+        (code,))))
+    if not {"jackside_correct", "jackside_completion", "jackside_perfect"} <= amounts.keys():
+        raise Stale("Не удалось проверить начисления клуба.")
+    return {"same_day": same_day, "rules": _digest([dict(r) for r in rules]), "code": code, "jc": amounts}
 
 
-def _publish(conn, draft, start, actor, name, revision, insert, normalized):
+def _publish(conn, draft, start, actor, name, revision, insert, normalized, state):
     issue = issues.create_issue(conn, issue_date_value=start.date(), starts_at=start,
                                 title=draft["title"], admin_id=actor, timezone_name=MSK.key)
     campaign = issues.ensure_issue_campaign(conn, issue=issue, timezone_name=MSK.key)
@@ -86,13 +96,15 @@ def _publish(conn, draft, start, actor, name, revision, insert, normalized):
                      (qid, source["why"]))
     published = issues.schedule_issue(conn, issue_id=issue["id"], timezone_name=MSK.key)
     check = conn.execute("SELECT * FROM quiz_campaigns WHERE id=?", (campaign["id"],)).fetchone()
-    if (published["status"] != "scheduled" or not check["is_active"]
+    jc = state["jc"]
+    expected_jc = (jc["jackside_correct"], jc["jackside_completion"], jc["jackside_perfect"])
+    if (code != state["code"] or published["status"] != "scheduled" or not check["is_active"]
             or check["active_from"] != draft["starts_at"] + ":00"
             or check["quiz_time_limit_seconds"] != DAILY_414_TIME_LIMIT_SECONDS
             or (published["main_question_count"], published["final_question_count"]) != (count, 1)
-            or (published["jackcoin_per_correct"], published["jackcoin_completion_bonus"],
-                published["jackcoin_perfect_bonus"], published["final_question_time_seconds"],
-                published["final_prize_type"]) != (5, 10, 20, 30, "none")):
+            or (published["final_question_time_seconds"], published["final_prize_type"]) != (30, "none")
+            or any((row["jackcoin_per_correct"], row["jackcoin_completion_bonus"],
+                    row["jackcoin_perfect_bonus"]) != expected_jc for row in (check, published))):
         raise Stale("Параметры выпуска изменились. Проверь настройки JACKSIDE.")
     visible = load_db_questions(conn, code) + load_final_questions(conn, code)
     for saved, q in zip(visible, draft["questions"], strict=True):
@@ -150,14 +162,16 @@ def install_daily_review(app, templates, context, normalize, insert):
                 proof = [actor, _digest(csrf_token), revision]
                 if not commit:
                     return render(request, draft=draft, payload=payload, same_day=state["same_day"],
-                                  ticket=signer.dumps(proof), version=revision[:12])
+                                  ticket=signer.dumps(proof), version=revision[:12], jc=state["jc"])
                 if (len(ticket) > 1024 or signer.loads(ticket, max_age=REVIEW_TTL) != proof
                         or (state["same_day"] and not extra)):
                     raise Stale("Обнови проверку выпуска и подтверди точную версию.")
                 result = _publish(conn, draft, start, actor, request.session["admin_name"],
-                                  revision, insert, normalized)
+                                  revision, insert, normalized, state)
             return render(request, draft=draft, receipt=result, version=revision[:12])
-        except (BadData, Stale, sqlite3.Error):
+        except Stale as exc:
+            return render(request, 409, payload=payload, error=str(exc))
+        except (BadData, sqlite3.Error):
             return render(request, 409, payload=payload,
                           error="Публикация не подтверждена. Сверь расписание и заново проверь выпуск.")
         except ValueError as exc:

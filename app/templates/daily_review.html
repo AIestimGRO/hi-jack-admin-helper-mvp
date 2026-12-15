@@ -19,7 +19,8 @@
       <a class="button" href="/master/jackside">Открыть расписание</a>
     </article>
   {% elif ticket %}
-    <p class="muted">Основная игра · {{ draft.questions|length - 1 }} за 4:14 &nbsp; / &nbsp; Финал · 1 за 30 с</p>
+    {% set total = draft.questions|length - 1 %}
+    <p class="muted">В финал проходят те, кто набрал {{ total }} из {{ total }} за общие 4:14. Через минуту после основной игры начнётся финал. На ответ даётся 30 секунд.</p>
     <section class="dr-questions">
     {% for q in draft.questions %}
       <article class="card" data-review-question>
@@ -43,7 +44,7 @@
       </article>
     {% endfor %}
     </section>
-    <form method="post" action="/master/jackside/daily/publish" class="card">
+    <form data-no-ajax="true" method="post" action="/master/jackside/daily/publish" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="ticket" value="{{ ticket }}">
       <textarea hidden name="payload">{{ payload }}</textarea>
@@ -52,14 +53,14 @@
         {% for existing in same_day %}<p>{{ existing.time }} МСК · {{ existing.title }}</p>{% endfor %}
         <label><input type="checkbox" name="extra" value="yes" required> Подтверждаю ещё один выпуск в этот день</label>
       {% endif %}
-      <p>За верный ответ 5 JC, за завершение 10 JC, за все верные ещё 20 JC. Без дополнительного приза.</p>
+      <p>За верный ответ {{ jc.jackside_correct }} JC, за завершение {{ jc.jackside_completion }} JC, за все верные ещё {{ jc.jackside_perfect }} JC. Финал по правилам клуба, без дополнительного приза.</p>
       <p class="muted">Версия {{ version }} действует 15 минут. Игроки увидят выпуск в JACKSIDE.</p>
       <button type="submit" class="primary">Запланировать выпуск</button>
     </form>
   {% else %}
     {% if error %}<p class="alert error" role="alert">{{ error }}</p>{% endif %}
-    <p>Вставь выпуск из чата. Последний вопрос пойдёт в финал. Проверка не добавляет игру в расписание.</p>
-    <form method="post" action="/master/jackside/daily/preview" class="card">
+    <p>Ежедневный формат — 4 основных вопроса и 1 финальный. Вставь выпуск из чата. Последний вопрос пойдёт в финал. Проверка не добавляет игру в расписание.</p>
+    <form data-no-ajax="true" method="post" action="/master/jackside/daily/preview" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label for="dr-payload">Текст выпуска в JSON</label>
       <textarea name="payload" id="dr-payload" rows="9" maxlength="40000" spellcheck="false" required placeholder="Вставь сюда весь JSON из чата">{{ payload|default('') }}</textarea>
