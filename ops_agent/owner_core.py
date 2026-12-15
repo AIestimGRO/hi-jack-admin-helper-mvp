@@ -187,7 +187,7 @@ class OwnerCore:
                     raise CoreRejected("request_conflict")
                 # The receipt refers to the same canonical mission, not a replay.
                 return self._view(self._mission(prior["mission_id"]))
-            if not (models.enabled() and cap.enabled() and self.s.ai_enabled):
+            if not (models.enabled() and cap.enabled() and self.s.ai_enabled and self.s.sending_enabled):
                 raise CoreRejected("core_disabled")
             i=perform()
             row=self._mission(i)

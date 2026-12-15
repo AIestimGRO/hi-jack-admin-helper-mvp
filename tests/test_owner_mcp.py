@@ -1,5 +1,6 @@
 """Local HTTP and signed access-token tests; no production data or network IdP."""
-from contextlib import closing
+from contextlib import ExitStack, closing
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -29,7 +30,7 @@ class OwnerMCPTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "ops.sqlite"
-        self.settings = Settings(1, frozenset({-1}), database_path=self.path, sending_enabled=True)
+        self.settings = Settings(1, frozenset({-1}), database_path=self.path, sending_enabled=True, ai_enabled=True)
         store = Store(self.path)
         with closing(store.conn) as db:
             Manager(self.settings, store)
@@ -130,3 +131,78 @@ class OwnerMCPTests(unittest.TestCase):
                     with pytest.raises(CoreRejected):
                         core.read_domain(self.token(), name, args)
                 assert not invoke.called
+
+    def test_http_create_and_exact_approval_share_mission_store(self):
+        from ops_agent import agent_runtime as runtime
+        from ops_agent.agent_runtime import MissionDesk
+
+        app = build_app(self.settings, replace(self.config, writes=True))
+        auth = self.token(scope=f"{CONNECT} mission:read mission:create mission:decide mission:approve")
+        with ExitStack() as stack:
+            for target, name, value in (
+                (runtime.models, "enabled", True), (runtime.cap, "enabled", True),
+                (runtime.models, "catalog", {"fast": {}}), (runtime.models, "limit", 10),
+                (runtime, "config_hash", "fixture"), (runtime.workflows, "enabled", False),
+                (runtime.models, "write_allowed", True),
+            ):
+                stack.enter_context(patch.object(target, name, return_value=value))
+            client = stack.enter_context(TestClient(app, base_url="https://jack.example.test"))
+
+            def call(name, args, token=auth):
+                response = client.post("/mcp", headers={
+                    "Authorization": "Bearer " + token,
+                    "Accept": "application/json, text/event-stream",
+                    "MCP-Protocol-Version": "2025-11-25",
+                }, json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                         "params": {"name": name, "arguments": args}})
+                assert response.status_code == 200
+                return response.json()["result"]
+
+            create = {"request_id": "synthetic-http-create-0001", "goal": "Synthetic owner goal"}
+            a = call("jack_create_mission", create)
+            assert not a.get("isError")
+            card = a["structuredContent"]
+            ident = card["id"]
+            replay = call("jack_create_mission", create)
+            assert replay["structuredContent"]["id"] == ident
+            conflict = call("jack_create_mission", {**create, "goal": "Different goal"})
+            assert conflict.get("isError")
+            store = Store(self.path)
+            with closing(store.conn), store.conn:
+                desk = MissionDesk(self.settings, store)
+                assert desk.row(int(ident))["goal"] == create["goal"]
+                assert store.conn.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0] == 1
+                assert store.conn.execute("SELECT COUNT(*) FROM processed_updates").fetchone()[0] == 0
+                desk.set(int(ident), "plan", tier="fast")
+                desk.propose_tool(desk.row(int(ident)), [], "task_create",
+                                  {"assignee": "Synthetic", "summary": "Synthetic task"})
+                assert desk.delivered(desk.row(int(ident))) is None
+            prompt = call("jack_get_mission", {"id": ident})["structuredContent"]
+            assert prompt["status"] == "wait_approval"
+            action = next(x["action"] for x in prompt["prompt"]["actions"] if ":run:" in x["action"])
+            decision = {"request_id": "synthetic-http-approve-001", "id": ident,
+                        "expected_version": prompt["version"], "binding": prompt["prompt"]["binding"],
+                        "action": action}
+            assert call("jack_decide_mission", decision).get("isError")
+            low_scope = self.token(scope=f"{CONNECT} mission:read mission:decide")
+            assert call("jack_approve_mission", decision, low_scope).get("isError")
+            stale = call("jack_approve_mission", {**decision, "expected_version": "stale"})
+            assert stale.get("isError")
+            approved = call("jack_approve_mission", decision)
+            assert not approved.get("isError")
+            assert approved["structuredContent"]["status"] == "execute"
+            assert not call("jack_approve_mission", decision).get("isError")
+            with closing(Store(self.path).conn) as db:
+                assert db.execute("SELECT COUNT(*) FROM agent_step_approvals").fetchone()[0] == 1
+                assert db.execute("SELECT status FROM agent_missions WHERE id=?", (int(ident),)).fetchone()[0] == "execute"
+
+    def test_global_runtime_gate_is_preserved(self):
+        store = Store(self.path)
+        with closing(store.conn):
+            core = OwnerCore(replace(self.settings, sending_enabled=False), store,
+                             JWTVerifier(self.config).identity)
+            with patch("ops_agent.owner_core.models.enabled", return_value=True), patch(
+                    "ops_agent.owner_core.cap.enabled", return_value=True):
+                with pytest.raises(CoreRejected, match="core_disabled"):
+                    core.create_mission(self.token(), "synthetic-disabled-0001", "Synthetic goal")
+            assert store.conn.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0] == 0

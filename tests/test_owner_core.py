@@ -16,7 +16,7 @@ class OwnerCoreTests(unittest.TestCase):
         directory=self.stack.enter_context(tempfile.TemporaryDirectory())
         self.store=Store(Path(directory)/"ops.sqlite")
         self.addCleanup(self.store.conn.close)
-        self.settings=Settings(1,frozenset({-1}),ai_enabled=True,sending_enabled=False)
+        self.settings=Settings(1,frozenset({-1}),ai_enabled=True,sending_enabled=True)
         self.identities={"fixture-a":VerifiedIdentity("synthetic-issuer","a","chatgpt"),
                          "fixture-b":VerifiedIdentity("synthetic-issuer","b","telegram"),
                          "fixture-staff":VerifiedIdentity("synthetic-issuer","staff","telegram")}
