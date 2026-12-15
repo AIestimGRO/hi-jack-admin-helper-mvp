@@ -213,3 +213,23 @@ class OwnerMCPTests(unittest.TestCase):
                 with pytest.raises(CoreRejected, match="core_disabled"):
                     core.create_mission(self.token(), "synthetic-disabled-0001", "Synthetic goal")
             assert store.conn.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0] == 0
+
+    def test_tunnel_audience_distinct_from_loopback_listener(self):
+        resource = "https://tunnel.example.test/v1/mcp/tunnel_" + "a" * 32
+        config = replace(self.config, resource=resource)
+        app = build_app(self.settings, config, loopback_port=18771)
+        with TestClient(app, base_url="http://127.0.0.1:18771") as client:
+            for path in ("/.well-known/oauth-protected-resource",
+                         "/.well-known/oauth-protected-resource/mcp"):
+                meta = client.get(path)
+                assert meta.status_code == 200
+                assert meta.json()["resource"] == resource
+            request = {"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}}
+            headers = {"Accept": "application/json, text/event-stream",
+                       "MCP-Protocol-Version": "2025-11-25",
+                       "Authorization": "Bearer " + self.token(aud=resource)}
+            assert client.post("/mcp", headers=headers, json=request).status_code == 200
+            assert client.post("/mcp", headers={**headers, "Authorization": "Bearer " + self.token()},
+                               json=request).status_code == 401
+            assert client.post("/mcp", headers={**headers, "Host": "foreign.example.test"},
+                               json=request).status_code >= 400

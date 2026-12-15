@@ -30,3 +30,7 @@ For real acceptance use the same canonical mission from ChatGPT and Telegram,
 verify the worker output and audit, retry with same request ID, reject stale
 prompt and unauthorized identity, and verify operation if either adapter
 is unavailable. A green CI or HTTP fixture is not production acceptance.
+
+## Tunnel transport contract
+
+The OAuth audience must match the exact verified connector-facing HTTPS MCP resource (including the tunnel path when applicable), while the MCP HTTP listener stays on 127.0.0.1. The local PRMD aliases are mapped to the configured resource's metadata. Do not infer the audience from Host/forwarded headers. The public browser authorization endpoint remains the responsibility of the real OAuth issuer. End-to-end OAuth discovery and exact audience must still be verified through the live tunnel before accepting production.
