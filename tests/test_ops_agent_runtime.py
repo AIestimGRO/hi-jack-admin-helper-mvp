@@ -2630,3 +2630,151 @@ def test_quiet_active_mission_does_not_pass_bare_confirmation_to_legacy(env,monk
     legacy.assert_not_called()
     assert e.a.missions.row(91091) is None
     assert status(e,91090)=="route"
+
+
+def test_active_goal_accepts_plain_owner_correction_without_new_mission(env):
+    e=env
+    msg(e.a,92001,"Проверь состояние клуба")
+    route(e)
+    step(e,action("health"))
+    msg(e.a,92002,"Нет, меня интересуют ещё открытые задачи.")
+    assert e.a.missions.row(92002) is None
+    ctx=json.loads(e.a.missions.row(92001)["context"])
+    assert ctx[-1]["inflight_amendment"] is True
+    assert "открытые задачи" in ctx[-1]["owner_answer"]
+    assert not _mission_outgoing(e,92001)
+    step(e)
+    step(e,action("tasks"))
+    step(e)
+    ids=[x["id"] for x in e.a.missions.evidence(92001)]
+    step(e,action(kind="finish",message="Проверены службы и поручения.",evidence=ids))
+    assert status(e,92001)=="answered"
+    assert len(_mission_outgoing(e,92001))==1
+
+
+def test_reply_to_original_goal_selects_exact_active_read(env):
+    e=env
+    msg(e.a,92011,"Проверь состояние клуба")
+    msg(e.a,92012,"Собери данные о складе")
+    msg(e.a,92013,"Нужна также проверка поручений",reply_to_message={"message_id":92011})
+    assert e.a.missions.row(92013) is None
+    assert "поручений" in json.loads(e.a.missions.row(92011)["context"])[-1]["owner_answer"]
+    assert not json.loads(e.a.missions.row(92012)["context"])
+    assert not _mission_outgoing(e,92011)
+
+
+@pytest.mark.parametrize("already_read",[False,True])
+def test_amendment_promotes_deterministic_read_and_preserves_receipt(env,monkeypatch,already_read):
+    e=env
+    monkeypatch.setenv("HJOPS_AGENT_DETERMINISTIC_ENABLED","true")
+    msg(e.a,92021,"Покажи задачи")
+    assert e.a.missions.workflow_definition(92021)["kind"]=="read"
+    if already_read:
+        step(e)
+        step(e)
+        first=last_step(e,92021)["id"]
+    msg(e.a,92022,"И ещё проверь состояние сервисов")
+    assert e.a.missions.row(92022) is None
+    assert not _mission_outgoing(e,92021)
+    step(e)
+    assert e.a.missions.workflow_definition(92021) is None
+    assert e.a.missions.row(92021)["tier"]=="fast"
+    assert not e.model.calls
+    assert json.loads(e.a.missions.row(92021)["context"])[-1]["previous_read_workflow"]["tool"]=="tasks"
+    if not already_read:
+        step(e,action("tasks"))
+        step(e)
+        first=last_step(e,92021)["id"]
+    step(e,action("health"))
+    assert json.loads(e.model.calls[-1]["input"])["prior_steps"][0]["id"]==first
+    step(e)
+    ids=[x["id"] for x in e.a.missions.evidence(92021)]
+    step(e,action(kind="finish",message="Поручения и службы проверены.",evidence=ids))
+    assert status(e,92021)=="answered"
+    assert len(_mission_outgoing(e,92021))==1
+
+
+def test_original_goal_reply_is_not_write_approval_and_card_is_readable(env):
+    e=env
+    msg(e.a,92031,"Поручи Артёму проверить склад")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    rows=_mission_outgoing(e,92031)
+    assert "Создать поручение" in rows[0]["text"]
+    assert "Исполнитель:" in rows[0]["text"]
+    assert "Проверить склад" in rows[0]["text"]
+    assert "task_create" not in rows[0]["text"]
+    drain(e)
+    msg(e.a,92032,"Да",reply_to_message={"message_id":92031})
+    assert status(e,92031)=="wait_approval"
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals").fetchone()
+    click(e,92033,92031,"run")
+    assert status(e,92031)=="execute"
+    step(e)
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==1
+
+
+def test_pure_read_context_does_not_amend_approved_write(env):
+    e=env
+    msg(e.a,92041,"Поручи Артёму проверить склад")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    drain(e)
+    click(e,92042,92041,"run")
+    before=e.a.missions.row(92041)
+    msg(e.a,92043,"Поправка: другой исполнитель",reply_to_message={"message_id":92041})
+    assert status(e,92041)=="execute"
+    assert e.a.missions.row(92041)["context"]==before["context"]
+    assert "Уточнение не применено" in _mission_outgoing(e,92041)[-1]["text"]
+    assert last_step(e,92041)["state"]=="approved"
+
+
+def test_anchored_correction_invalidates_old_unapproved_write_card(env):
+    e=env
+    msg(e.a,92051,"Поручи Артёму проверить склад")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    drain(e)
+    old=e.a.missions.row(92051)
+    old_mid=e.st.conn.execute("SELECT sent_message_id FROM outgoing WHERE id=?",(old["prompt_id"],)).fetchone()[0]
+    old_step=last_step(e,92051)["id"]
+    msg(e.a,92052,"Нужно поручить Илье",reply_to_message={"message_id":92051})
+    assert status(e,92051)=="plan"
+    assert last_step(e,92051)["state"]=="superseded"
+    with e.st.conn:
+        assert not e.a.missions.decide(old,"run")
+    click(e,92053,92051,"run",mid=old_mid,revision=old["revision"])
+    assert status(e,92051)=="plan"
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals WHERE step_id=?",(old_step,)).fetchone()
+    step(e,action("task_create",{"assignee":"Илья","summary":"Проверить склад"}))
+    assert status(e,92051)=="wait_approval"
+    assert last_step(e,92051)["id"]!=old_step
+    assert e.st.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]==0
+
+
+def test_original_goal_reply_answers_delivered_question(env):
+    e=env
+    msg(e.a,92061,"Проверь ситуацию с продажами")
+    route(e)
+    step(e,action(kind="ask",message="За какой период?"))
+    drain(e)
+    msg(e.a,92062,"За вчера",reply_to_message={"message_id":92061})
+    assert e.a.missions.row(92062) is None
+    assert status(e,92061)=="plan"
+    assert json.loads(e.a.missions.row(92061)["context"])[-1]["owner_answer"]=="За вчера"
+    assert len(_mission_outgoing(e,92061))==1
+
+
+def test_explicit_correction_to_latest_card_requires_new_approval(env):
+    e=env
+    msg(e.a,92071,"Поручи Артёму проверить склад")
+    route(e)
+    step(e,action("task_create",{"assignee":"Артём","summary":"Проверить склад"}))
+    drain(e)
+    old=last_step(e,92071)["id"]
+    msg(e.a,92072,"Поправка: поручить Илье")
+    assert e.a.missions.row(92072) is None
+    assert status(e,92071)=="plan"
+    assert last_step(e,92071)["id"]==old
+    assert last_step(e,92071)["state"]=="superseded"
+    assert not e.st.conn.execute("SELECT 1 FROM agent_step_approvals").fetchone()

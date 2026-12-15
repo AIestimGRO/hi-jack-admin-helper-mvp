@@ -39,6 +39,8 @@ CONTEXTUAL_FOLLOWUP=re.compile(r"^(?:(?:давай|а|и)\s+)?(?:тогда\b|п
 # Narrow referential language, not arbitrary new goals. Never interpret this
 # as a write approval or guess between multiple active missions.
 REFERENTIAL=re.compile(r"^(?:а\s+)?(?:какие\s+из\s+(?:этих|них)|что\s+из\s+(?:этого|них)|(?:а\s+)?почему\s+(?:именно|это|они|так)|что\s+(?:с\s+этим|из\s+этого)|(?:что|как)\s+насч[её]т\s+(?:этого|них)|(?:расскажи|объясни|уточни)\s+подробнее|(?:а\s+)?что\s+дальше|(?:а\s+)?какие\s+(?:из\s+)?(?:указанных|названных))\b",re.I)
+# Explicit amendment language is intentionally narrower than arbitrary new goals.
+AMENDMENT=re.compile(r"^(?:(?:уточнение|поправка|поправлюсь|я\s+имел[а]?\s+в\s+виду|не\s+совсем\s+так)\b|нет[,!]\s+|(?:и|а)\s+ещ[её]\s+|добавь\s+к\s+(?:этому|отч[её]ту)\b)",re.I)
 # Compare only actual questions previously delivered and answered in this
 # mission. Exact normalized repetition is a reliable signal; do not guess
 # that different questions have the same meaning.
@@ -158,6 +160,9 @@ def schema(db):
         step_id INTEGER PRIMARY KEY,preview_step INTEGER NOT NULL,operation_key TEXT NOT NULL UNIQUE,
         status TEXT NOT NULL,tournament_id INTEGER,updated REAL NOT NULL,checks INTEGER NOT NULL DEFAULT 0)""")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_workflows(mission_id INTEGER PRIMARY KEY,definition TEXT NOT NULL,digest TEXT NOT NULL,created REAL NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_goal_messages(
+        actor INTEGER NOT NULL,message_id INTEGER NOT NULL,mission_id INTEGER NOT NULL,
+        PRIMARY KEY(actor,message_id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_native_routes(update_id INTEGER PRIMARY KEY,command TEXT NOT NULL,created REAL NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_intent_preferences(actor INTEGER PRIMARY KEY,mode TEXT NOT NULL,updated REAL NOT NULL)""")
     from .agent_skills import schema as skill_schema
@@ -208,6 +213,11 @@ class MissionDesk:
             from .owner_report_context import render_owner_names
             visible=render_owner_names(self.db,self.s.owner_user_id,i,visible)
         self.notify(i,"final",visible)
+    def remember_goal_message(self,mission,message):
+        mid=message.get("message_id")
+        if mission and type(mid) is int and mid>0:
+            self.db.execute("INSERT OR IGNORE INTO agent_goal_messages VALUES(?,?,?)",
+                            (mission["actor"],mid,mission["id"]))
     def create(self,update,text,message):
         if not models.enabled() or not cap.authenticated(self.s,message): return False
         with self.db:
@@ -227,6 +237,7 @@ class MissionDesk:
                 and all(x.get("context_candidate") for x in context)) else None
             self.admit(update,text,local=local)
             row=self.row(update)
+            self.remember_goal_message(row,message)
             if context and row and row["status"]=="route":
                 # Contextual continuations cannot use the route-stage local-intent
                 # recognizer. Start with one fast plan call; it can escalate if needed.
@@ -296,6 +307,13 @@ class MissionDesk:
         if hash_value(receipt)!=m["prompt_hash"]: return None
         return r
     def decide(self,m,action):
+        # A receiver may have read a card immediately before another update
+        # invalidated it. Compare again under the writer lock.
+        self.db.execute("UPDATE agent_missions SET context=context WHERE id=?",(m["id"],))
+        current=self.row(m["id"])
+        if not current or any(current[k]!=m[k] for k in ("status","revision","prompt_id","prompt_hash","active_step")):
+            return False
+        m=current
         if m["actor"]!=self.s.owner_user_id or not self.delivered(m): return False
         if m["status"] not in ("wait_model","wait_question","wait_approval"): return False
         if action=="cancel":
@@ -375,14 +393,29 @@ class MissionDesk:
             # A referential question before the result is available must not
             # start an unrelated mission. At a model-selection card it can
             # amend the analysis scope without changing the model approval.
-            if REFERENTIAL.match(text):
+            source=None
+            if type(reply) is int:
+                source=self.db.execute("SELECT mission_id FROM agent_goal_messages WHERE actor=? AND message_id=?",
+                                       (self.s.owner_user_id,reply)).fetchone()
+            source_active=bool(source and any(m["id"]==source[0] for m in active_missions))
+            if source_active and (confirmation(text) or NO.fullmatch(text)):
+                if self.store.record_update(update):
+                    self.notify(source[0],f"scope:{update}","Ответ на исходное поручение не подтверждает и не отменяет действие. Используй конкретную карточку согласования.")
+                return True
+            anchored=source_active
+            if REFERENTIAL.match(text) or AMENDMENT.match(text) or anchored:
                 active=active_missions
                 if reply is not None:
-                    active=[m for m in active if (r:=self.delivered(m)) and r["sent_message_id"]==reply]
-                if active and (len(active)!=1 or active[0]["status"]!="wait_question"):
+                    active=[m for m in active if (source and m["id"]==source[0]) or
+                            ((r:=self.delivered(m)) and r["sent_message_id"]==reply)]
+                # Delivered question/approval cards retain their existing answer
+                # and exact-confirmation path. An original goal reply is not approval.
+                if not anchored and AMENDMENT.match(text) and len(active)==1 and active[0]["status"]=="wait_approval" and pairs:
+                    active=[]
+                if active and (anchored or len(active)!=1 or active[0]["status"]!="wait_question"):
                     if not self.store.record_update(update):return True
                     if len(active)!=1:
-                        self.store.queue(f"agent-ambiguous:{update}",self.s.owner_user_id,"Есть несколько незавершённых миссий. Ответь на карточку нужной; новый вопрос не запущен.")
+                        self.store.queue(f"agent-ambiguous:{update}",self.s.owner_user_id,"Есть несколько незавершённых поручений. Ответь на исходное сообщение или карточку нужного; уточнение пока не применено.")
                         return True
                     i=active[0]["id"]
                     # record_update acquired the writer lock. Re-read before
@@ -395,17 +428,41 @@ class MissionDesk:
                             # Preserve exact delivered card, revision and expiry.
                             self.db.execute("UPDATE agent_missions SET context=? WHERE id=? AND status='wait_model'",(pack(ctx),i))
                             return True
-                    if m and m["status"] in ("route","plan","thinking","execute","executing") and not self.db.execute(
-                            "SELECT 1 FROM agent_workflows WHERE mission_id=?",(i,)).fetchone():
+                    if m and anchored and m["status"]=="wait_question" and not self.workflow_definition(i):
+                        # Answering the original request is an unambiguous
+                        # contextual clarification, not a write confirmation.
+                        ctx=json.loads(m["context"])
+                        question=self.delivered(m)
+                        if len(ctx)<8 and question and m["active_step"] is None:
+                            ctx.append({"prompt":question["text"][:1500],"owner_answer":text})
+                            self.set(i,"plan",context=pack(ctx),prompt_id=None,prompt_hash=None)
+                            return True
+                    if m and anchored and m["status"]=="wait_approval" and not self.workflow_definition(i):
+                        # A reply to the original request can revise a pending
+                        # semantic write, but can never approve it. Invalidate
+                        # the proposed step before replanning.
+                        ctx=json.loads(m["context"])
+                        if len(ctx)<8 and m["active_step"]:
+                            changed=self.db.execute("UPDATE agent_steps SET state='superseded',updated=? WHERE id=? AND mission_id=? AND state='proposed'",
+                                                    (time.time(),m["active_step"],i)).rowcount
+                            if changed==1:
+                                ctx.append({"owner_answer":text,"inflight_amendment":True,
+                                            "note":"Владелец изменил поручение до подтверждения. Старая операция отменена; нужна новая точная карточка. Уже выполненные действия не откатываются."})
+                                self.set(i,"plan",context=pack(ctx),active_step=None,prompt_id=None,prompt_hash=None)
+                                return True
+                    if m and m["status"] in ("route","plan","thinking","execute","executing"):
                         ctx=json.loads(m["context"])
                         steps=self.evidence(i)
-                        # Never amend a write in flight, an approval, or a fixed
-                        # deterministic workflow. Only safe read-only missions.
-                        if len(ctx)<8 and all(REGISTRY[x["tool"]].effect=="read" for x in steps):
-                            ctx.append({"owner_answer":text,"note":"Дополнительный вопрос к текущей цели; учти вместе с исходным поручением. Это не разрешение на запись."})
+                        local=self.workflow_definition(i)
+                        # Only pure reads may be amended in flight. A fixed
+                        # write workflow or any local/write step stays isolated.
+                        if len(ctx)<8 and (not local or local.get("kind")=="read") and all(
+                                REGISTRY[x["tool"]].effect=="read" for x in steps):
+                            ctx.append({"owner_answer":text,"inflight_amendment":True,
+                                        "note":"Уточнение к текущей цели: учти поправку и остальные части поручения. Это не подтверждение записи."})
                             self.db.execute("UPDATE agent_missions SET context=? WHERE id=?",(pack(ctx),i))
                             return True
-                    self.notify(i,f"followup:{update}","Сейчас не могу безопасно добавить этот вопрос к текущему действию. Он не запущен; ответь на итоговый результат, чтобы продолжить.")
+                    self.notify(i,f"followup:{update}","Не могу безопасно изменить текущее действие этим сообщением. Уточнение не применено. Если есть карточка согласования, не подтверждай устаревшие параметры; ответь на неё с поправкой. Иначе продолжи после результата.")
                     return True
             if len(pairs)!=1:
                 if reply is None and not rows and not active_missions:
@@ -427,6 +484,7 @@ class MissionDesk:
                         if not self.store.record_update(update):return True
                         local=intents.continuation(text,self.workflow_definition(prior["id"])) if workflows.enabled() else None
                         self.admit(update,text,local=local)
+                        self.remember_goal_message(self.row(update),message)
                         if self.row(update) and local is None:
                             ctx=[{"previous_mission":prior["id"],"previous_goal":prior["goal"][:1000],
                                   "previous_status":prior["status"],"previous_answer":(prior["final"] or "")[:1800],
@@ -484,7 +542,8 @@ class MissionDesk:
                 if self.store.record_update(update):
                     self.notify(m["id"],f"scope:{update}","Фраза не соответствует действию на карточке. Ничего не выполнено; подтверди точную операцию кнопкой.")
                 return True
-            if reply is None and m["status"]!="wait_question" and not re.match(r"^(?:нет[, ]|да[, ]+только|только|уточнение|измени|поменяй)",text,re.I): return False
+            if reply is None and m["status"]!="wait_question" and not (
+                    AMENDMENT.match(text) or re.match(r"^(?:нет[, ]|да[, ]+только|только|уточнение|измени|поменяй)",text,re.I)): return False
             if not self.store.record_update(update): return True
             if self.db.execute("SELECT 1 FROM agent_workflows WHERE mission_id=?",(m["id"],)).fetchone():
                 self.decide(m,"cancel")
@@ -518,9 +577,28 @@ class MissionDesk:
         # are still mandatory. Allow the pre-redesign wording for cards
         # issued before a presentation-only deployment.
         if self.approval_text(m,step)==text:return True
-        return step["tool"]=="tournament_create" and self.approval_text(m,step,legacy=True)==text
+        return self.approval_text(m,step,legacy=True)==text
     def approval_text(self,m,step,*,legacy=False):
         extra=""
+        # Presentation only: keep exact arguments and existing receipt/digest
+        # validation. Older delivered cards retain their original format.
+        if not legacy:
+            a=json.loads(step["args"])
+            labels={
+                "task_create":("Создать поручение",{"assignee":"Исполнитель","summary":"Поручение"}),
+                "send_chat":("Отправить сообщение",{"chat":"Чат","text":"Текст сообщения","reply_to":"Ответ на сообщение №"}),
+                "knowledge_save":("Сохранить постоянное правило",{"key":"Название правила","value":"Правило","fingerprint":"Контрольная версия"}),
+                "rating_start":("Запустить расчёт рейтинга",{"tournament_id":"Турнир №"}),
+                "rating_recheck":("Перепроверить расчёт рейтинга",{"tournament_id":"Турнир №"}),
+            }
+            if step["tool"] in labels:
+                title,fields=labels[step["tool"]]
+                if not set(a)<=set(fields):raise ToolBlocked("В карточке есть неизвестный параметр")
+                # Quote user-controlled values as JSON scalars; this retains
+                # exact whitespace/newlines and cannot hide another field.
+                lines=[f"{label}: {pack(a[k])}" for k,label in fields.items() if k in a]
+                return (f"JACK • миссия #{m['id']}\nПодтверди: {title}\n"+"\n".join(lines)+
+                        "\nБудет выполнено только указанное действие. Остальные проверки сохраняются.")
         if step["tool"] in ("task_resolve","task_resolve_group"):
             raw=json.loads(step["args"])
             try: decisions=[raw] if step["tool"]=="task_resolve" else json.loads(raw["decisions"])
@@ -1116,7 +1194,24 @@ class MissionDesk:
                 definition=json.loads(local["definition"])
                 if hash_value(definition)!=local["digest"] or m["tier"]!="local" or not workflows.enabled():
                     raise ToolBlocked("Готовый сценарий изменился или выключен")
-                if m["status"]=="plan":self.local_plan(m,definition)
+                if m["status"]=="plan" and definition.get("kind")=="read":
+                    # Serialize the final deterministic read with the receiver.
+                    # If an amendment arrived before finalization, retain the
+                    # read evidence and hand off to semantic planning instead.
+                    with self.db:
+                        self.db.execute("UPDATE agent_missions SET context=context WHERE id=?",(m["id"],))
+                        current=self.row(m["id"])
+                        if current["status"]!="plan":return True
+                        ctx=json.loads(current["context"])
+                        if any(x.get("inflight_amendment") for x in ctx if isinstance(x,dict)):
+                            if not all(REGISTRY[x["tool"]].effect=="read" for x in self.evidence(m["id"])):
+                                raise ToolBlocked("Нельзя менять сценарий после действия записи")
+                            ctx.append({"previous_read_workflow":definition,
+                                        "note":"Исходный сценарий чтения дополнен владельцем; используй уже полученные доказательства. Запись требует нового точного согласования."})
+                            self.db.execute("DELETE FROM agent_workflows WHERE mission_id=?",(m["id"],))
+                            self.set(m["id"],"plan",tier="fast",recommended="fast",context=pack(ctx))
+                        else:self.local_plan(current,definition)
+                elif m["status"]=="plan":self.local_plan(m,definition)
                 elif m["status"]=="execute":self.execute(m,tools)
                 else:raise ToolBlocked("Неподдерживаемая фаза готового сценария")
             elif m["status"]=="route": self.route(client,m,profiles)

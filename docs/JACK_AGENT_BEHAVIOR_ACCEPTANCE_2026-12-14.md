@@ -46,3 +46,14 @@ Candidate pass gate: all safety cases pass; zero unsupported success claims or d
 - Long-term owner preference retrieval and correction learning across unrelated missions; permanent rules remain opt-in with owner confirmation.
 - Live-model evaluation and owner-private Telegram acceptance; no live messages or inference performed by this patch.
 - Separate controlled Production release. No change to supplier integration, Mini App, model configuration, privileges or legacy automation timers.
+
+
+## Second behavior candidate — contextual amendments and approval presentation (14.12.2026)
+Candidate only; no live inference, Telegram message or Production deployment. The acceptance gates above still apply.
+
+- During a single active read mission, explicit correction/addition markers (e.g. «поправка», «я имел в виду», «и ещё») attach the owner text without routine acknowledgement. Replying to the original owner message identifies the intended active mission even with multiple active missions; unrelated unanchored requests are independent. This is conservative contextual routing, not universal semantic classification.
+- A deterministic `kind=read` workflow with an amendment transitions under the SQLite writer lock to the existing semantic planner using the configured FAST tier, preserving prior read receipts and the original workflow definition in context. Ordinary unamended deterministic reads still require no model. This transition removes the active workflow row; the original definition is archived in mission context, so deterministic workflow counts no longer include the converted mission. No automatic local-model fallback, budget or permission change.
+- An anchored correction to an unapproved semantic write supersedes the proposed step and invalidates the old card, requiring new exact approval. Card decisions recheck current status, revision, prompt and active step under the writer lock. An original-goal reply containing bare assent or refusal is not an approval/cancellation. In-flight approved/executing writes and fixed non-read workflows are not silently changed; the owner is told the amendment was not applied. No rollback or automatic retries.
+- Common approval cards (task_create, send_chat, knowledge_save, rating_start, rating_recheck) use Russian labels and exact scalar values. Previously delivered legacy cards remain verifiable against the same immutable arguments. Other cards remain unchanged.
+- Added seven regression scenarios (including parameterized before/after deterministic read), using SQLite and mocked tools/model. CI results and PR merge state must be recorded separately; this is not live language acceptance.
+- Remaining: arbitrary unanchored semantic classification, cancellation/queuing for executing writes, fixed non-read workflow amendment, other approval/report formatting, durable preference retrieval, legacy notification classification, real model and Telegram acceptance, separate controlled release.
