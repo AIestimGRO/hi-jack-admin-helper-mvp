@@ -88,6 +88,7 @@ class BindingAdministration:
         if operation.action == "register":
             data, scopes = self.verifier.decode(credential)
             if (data["client_id"] != operation.client
+                    or not 0 <= int(time.time()) - data["iat"] <= 300
                     or SCOPE not in scopes
                     or identity_hash(self.verifier.identity(credential)) != operation.identity):
                 raise CoreRejected("owner_proof_mismatch")
