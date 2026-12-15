@@ -242,6 +242,8 @@ class BindingAdministrationTests(unittest.TestCase):
                 "request_id": rid, "signature": signature, "credential": self.credential}).status_code, 409)
             operator = AdminClient(admin)
             self.assertEqual(operator.preview(rid), p)
+            with self.assertRaises(ValueError):
+                checked_preview({**p, "fingerprint": "0"*64}, rid)
             independently_known = identity_hash(self.verifier.identity(self.credential))
             with self.assertRaises(ValueError):
                 operator.submit(rid, request["fingerprint"], "0"*64, self.admin.sign(msg))
