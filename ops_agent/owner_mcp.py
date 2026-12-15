@@ -102,10 +102,10 @@ class JWTVerifier:
                     not 1 <= len(values) <= 64
                     or any(not isinstance(v, str) or not re.fullmatch(r"[\x21\x23-\x5b\x5d-\x7e]{1,128}", v)
                            for v in values)
-                    or len(values) \x21= len(set(values)) for values in scope_sets):
+                    or len(values) != len(set(values)) for values in scope_sets):
                 raise ValueError("invalid scope claims")
             scopes = frozenset(scope_sets[0])
-            if any(frozenset(v) \x21= scopes for v in scope_sets[1:]):
+            if any(frozenset(v) != scopes for v in scope_sets[1:]):
                 raise ValueError("conflicting scope claims")
             if CONNECT not in scopes:
                 raise ValueError("connect scope missing")
