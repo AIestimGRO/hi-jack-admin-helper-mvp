@@ -1,0 +1,2 @@
+# Isolated optional adapter; do not install into production before review.
+mcp==2.3.0
