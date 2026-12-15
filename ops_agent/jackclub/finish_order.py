@@ -315,6 +315,37 @@ def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=Fal
     events=snapshot_events(snapshot)
     if digest([asdict(e) for e in events])!=p.get("source_events_hash"):
         raise FinishOrderError("Изменились исходные события.")
+    if not old.ready:
+        blockers=[x for x in old.issues if x.blocking]
+        if (len(blockers)==1 and blockers[0].code=="finish_count"
+                and old.rules.bank_base is not None and old.rules.prize_places is not None
+                and mode in {"finish_after","rank_after"} and not p.get("write_wire")
+                and not p.get("write_receipt") and not p.get("correction_baseline")):
+            users=list(users)
+            a=resolve_player(old,users,moved)
+            b=resolve_player(old,users,anchor,inflection=natural)
+            players,profiles=_participant_profiles(old,users)
+            if (a!=blockers[0].subject or a==b or a not in profiles or b not in profiles
+                    or players[a].finish is not None or players[b].finish is None
+                    or set(players)!=set(profiles)
+                    or any(type(u.get("id")) is not int or u["id"]<=0 for u in profiles.values())):
+                raise FinishOrderError("Нужны однозначные активные профили и один отсутствующий Finishgame.")
+            session=[e for e in _session_events(events,a,old.start,old.end) if classify(e.dish)[0]]
+            anchors=[e for e in _session_events(events,b,old.start,old.end) if classify(e.dish)[0]==FINISH]
+            if len(anchors)!=1:
+                raise FinishOrderError("Не удалось однозначно определить опорный Finishgame.")
+            patch={"kind":"missing_finishgame","target":a,"actor":actor,
+                   "reason":"Владелец подтвердил относительное место при отсутствующем Finishgame.",
+                   "fields":{"source_ids":[e.source_id for e in session],"anchor":b,
+                             "anchor_finish_id":anchors[0].source_id,"mode":mode}}
+            adjusted,notes=apply_corrections(events,[patch],old.start,old.end)
+            candidate=calculate(adjusted,old.rules,old.start,old.end,snapshot["roster"],
+                source_issues=[Issue(**x) for x in snapshot.get("source_issues",[])]+notes,
+                corrections=[*p.get("corrections",[]),patch])
+            order=[x.card for x in old.players if x.place is not None]
+            order.insert(order.index(b)+(mode=="rank_after"),a)
+            assert_same_outcome(old,candidate,list(reversed(order)))
+            return old,candidate,[patch]
     if not old.ready or any(not card(x.card) or x.finish is None for x in old.players):
         raise FinishOrderError("Сначала нужно разрешить блокирующие вопросы и подтвердить всех участников.")
     if old.rules.bank_base is None or old.rules.prize_places is None:
@@ -362,9 +393,16 @@ def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=Fal
 
 
 def assert_same_outcome(old,new,chronological):
-    if not new.ready or old.bank!=new.bank or list(reversed(chronological))!=[x.card for x in new.players]:
-        raise FinishOrderError("Нарушена ожидаемая последовательность или банк.")
     previous={p.card:p for p in old.players}
+    missing=[p for p in old.players if p.place is None and p.finish is None]
+    logical=bool(missing) and len(missing)==1 and any(
+        x.code=="manual_missing_finishgame" and x.subject==missing[0].card and not x.blocking
+        for x in new.issues)
+    expected_bank=old.bank+100*int(sum(missing[0].quantities)) if logical else old.bank
+    if (not new.ready or expected_bank!=new.bank or set(previous)!={x.card for x in new.players}
+            or list(reversed(chronological))!=[x.card for x in new.players]
+            or (logical and any(x.finish!=previous[x.card].finish for x in new.players))):
+        raise FinishOrderError("Нарушена ожидаемая последовательность, банк или исходное время.")
     for player in new.players:
         base=previous[player.card]
         if (player.quantities,player.bounty,player.ko,player.kills)!=(base.quantities,base.bounty,base.ko,base.kills):
@@ -474,7 +512,10 @@ def verify_replacement_preview(preview,baseline):
 def summarize(old,new):
     from ..owner_report_context import clean
     previous={p.card:p for p in old.players}
-    lines=["Порядок вылета исправлен локально. Время в расчёте — слоты порядка, не новое время iiko. Банк и килы сохранены."]
+    lines=[("Отсутствующий Finishgame: подтверждённое расчётное место, без нового события или времени iiko. "
+            f"Банк {old.bank} → {new.bank}; игровые позиции и килы сохранены.")
+           if any(x.code=="manual_missing_finishgame" and not x.blocking for x in new.issues)
+           else "Порядок вылета исправлен локально. Время в расчёте — слоты порядка, не новое время iiko. Банк и килы сохранены."]
     for p in new.players:
         before=previous[p.card]
         if (before.place,before.rating)==(p.place,p.rating):
