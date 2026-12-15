@@ -283,10 +283,11 @@ class MissionDesk:
     def list(self):
         rows=self.db.execute("SELECT id,status,tier,goal FROM agent_missions WHERE actor=? ORDER BY id DESC LIMIT 12",(self.s.owner_user_id,)).fetchall()
         return "Миссии JACK:\n"+("\n".join(f"#{r[0]} · {r[1]} · {r[2] or 'подбор модели'} — {r[3][:100]}" for r in rows) or "Пока нет миссий.")
-    def delivered(self,m):
+    def prompt_record(self,m):
+        """Canonical unexpired prompt, independent of Telegram transport delivery."""
         if m["prompt_id"] is None: return None
         r=self.db.execute("SELECT * FROM outgoing WHERE id=? AND target_chat_id=?",(m["prompt_id"],self.s.owner_user_id)).fetchone()
-        if not r or type(r["sent_message_id"]) is not int or time.time()-m["updated"]>APPROVAL_TTL: return None
+        if not r or time.time()-m["updated"]>APPROVAL_TTL: return None
         markup=json.loads(r["reply_markup_json"]) if r["reply_markup_json"] else None
         receipt={"text":r["text"],"markup":markup}
         if r["text"].startswith("JACK • ТУРНИРЫ\n"):
@@ -299,8 +300,23 @@ class MissionDesk:
             except (ToolBlocked,KeyError,ValueError,TypeError):return None
         if hash_value(receipt)!=m["prompt_hash"]: return None
         return r
+
+    def delivered(self,m):
+        r=self.prompt_record(m)
+        return r if r and type(r["sent_message_id"]) is int else None
     def decide(self,m,action):
-        if m["actor"]!=self.s.owner_user_id or not self.delivered(m): return False
+        return self._decide_bound(m,action)
+
+    def _decide_bound(self,m,action,*,surface_binding=None):
+        """Recheck exact state under writer lock; preserve Telegram delivery requirements."""
+        self.db.execute("UPDATE agent_missions SET context=context WHERE id=?",(m["id"],))
+        current=self.row(m["id"])
+        if not current or any(current[k]!=m[k] for k in ("status","revision","prompt_id","prompt_hash","active_step")):
+            return False
+        m=current
+        receipt=self.delivered(m) if surface_binding is None else (
+            self.prompt_record(m) if surface_binding==m["prompt_hash"] else None)
+        if m["actor"]!=self.s.owner_user_id or not receipt: return False
         if m["status"] not in ("wait_model","wait_question","wait_approval"): return False
         if action=="cancel":
             if m["active_step"]:
@@ -331,7 +347,7 @@ class MissionDesk:
         if m["status"]=="wait_approval" and action=="run":
             step=self.db.execute("SELECT * FROM agent_steps WHERE id=? AND mission_id=? AND state='proposed'",(m["active_step"],m["id"])).fetchone()
             if not step or not models.write_allowed(step["tool"]): return False
-            if not self.approval_text_matches(m,step,self.delivered(m)["text"]): return False
+            if not self.approval_text_matches(m,step,receipt["text"]): return False
             self.db.execute("INSERT INTO agent_step_approvals VALUES(?,?,?,?)",(step["id"],m["actor"],self.approval_digest(m,step),time.time()))
             self.db.execute("UPDATE agent_steps SET state='approved',updated=? WHERE id=?",(time.time(),step["id"]))
             self.set(m["id"],"execute",prompt_id=None,prompt_hash=None)
@@ -474,15 +490,27 @@ class MissionDesk:
                 self.decide(m,"cancel")
                 self.notify(m["id"],f"local-change:{update}","Старое согласование отменено. Для изменения параметров пришли новый точный запрос. Ничего не записано.")
                 return True
-            context=json.loads(m["context"])
-            if len(context)>=8:
-                self.terminal(m["id"],"blocked","Лимит уточнений. Нужна новая итоговая цель.");return True
-            context.append({"prompt":r["text"][:1500],"owner_answer":text})
-            if m["active_step"]:
-                self.db.execute("UPDATE agent_steps SET state='superseded',updated=? WHERE id=? AND state='proposed'",(time.time(),m["active_step"]))
-            self.set(m["id"],"plan" if m["tier"] else "route",context=pack(context),active_step=None,prompt_id=None,prompt_hash=None)
-            self.notify(m["id"],f"clarify:{update}","Уточнение принято. Прежняя карточка больше не действует.")
-            return True
+            # Re-read after record_update acquired the writer lock.
+            current=self.row(m["id"])
+            if not current or any(current[k]!=m[k] for k in ("status","revision","prompt_id","prompt_hash","active_step")):
+                return True
+            r=self.delivered(current)
+            if not r:return True
+            applied=self._append_bound_clarification(current,r,text)
+            if applied and self.row(m["id"])["status"]!="blocked":
+                self.notify(m["id"],f"clarify:{update}","Уточнение принято. Прежняя карточка больше не действует.")
+            return applied
+
+    def _append_bound_clarification(self,m,r,text):
+        """Shared final clarification transition. Caller owns auth and transaction."""
+        context=json.loads(m["context"])
+        if len(context)>=8:
+            self.terminal(m["id"],"blocked","Лимит уточнений. Нужна новая итоговая цель.");return True
+        context.append({"prompt":r["text"][:1500],"owner_answer":text})
+        if m["active_step"]:
+            self.db.execute("UPDATE agent_steps SET state='superseded',updated=? WHERE id=? AND state='proposed'",(time.time(),m["active_step"]))
+        self.set(m["id"],"plan" if m["tier"] else "route",context=pack(context),active_step=None,prompt_id=None,prompt_hash=None)
+        return True
     def approval_digest(self,m,step):
         value={"tool":step["tool"],"args":step["args"],"mission":m["id"]}
         if step["tool"]=="rating_resolution_apply":

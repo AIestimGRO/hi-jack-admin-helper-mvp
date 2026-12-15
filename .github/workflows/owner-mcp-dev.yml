@@ -1,0 +1,22 @@
+name: Owner MCP isolated tests
+on:
+  pull_request:
+    paths:
+      - 'ops_agent/owner_*.py'
+      - 'tests/test_owner_*.py'
+      - 'requirements-owner-mcp.txt'
+      - '.github/workflows/owner-mcp-dev.yml'
+permissions:
+  contents: read
+jobs:
+  owner-mcp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-dev.txt -r requirements-jackclub.txt -r requirements-files.txt -r requirements-owner-mcp.txt
+      - run: python -m compileall ops_agent/owner_mcp.py
+      - run: pytest -q tests/test_owner_core.py tests/test_owner_mcp.py
+      - run: pip-audit -r requirements-owner-mcp.txt
