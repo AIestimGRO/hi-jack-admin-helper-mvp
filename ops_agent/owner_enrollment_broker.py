@@ -6,17 +6,17 @@ signature over its exact canonical operation. No bearer token leaves memory.
 No production trust anchor or automatic enrollment is configured here.
 """
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import base64
 import hashlib
 import re
 import secrets
+import sqlite3
 import threading
 import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from .core import Store
 from .owner_core import CoreRejected, identity_hash
 from .owner_enrollment import BindingAdministration, BindingOperation, SCOPE, MAX_TTL
 from .owner_mcp import JWTVerifier
@@ -28,7 +28,7 @@ REQUEST_PATTERN = re.compile(r"[A-Za-z0-9_-]{32}")
 @dataclass(frozen=True)
 class Pending:
     operation: BindingOperation
-    credential: str | None
+    credential: str | None = field(repr=False)
 
 
 class EnrollmentBroker:
@@ -44,6 +44,12 @@ class EnrollmentBroker:
         self.admin_key = administrator_public_key
         self.pending = {}
         self.lock = threading.RLock()
+
+    def _connect(self):
+        # Never create a new OPS database or perform unrelated Store migrations.
+        db = sqlite3.connect(self.settings.database_path.resolve().as_uri() + '?mode=rw', uri=True)
+        db.execute('PRAGMA foreign_keys=ON')
+        return db
 
     def _prune(self, now):
         for key in list(self.pending):
@@ -82,7 +88,7 @@ class EnrollmentBroker:
         identity = identity_hash(self.verifier.identity(credential))
         with self.lock:
             self._prune(now)
-            with closing(Store(self.settings.database_path).conn) as db:
+            with closing(self._connect()) as db:
                 if db.execute("SELECT 1 FROM owner_adapter_bindings WHERE identity_hash=? "
                               "OR (channel='chatgpt' AND active=1)", (identity,)).fetchone():
                     raise CoreRejected("enrollment_binding_conflict")
@@ -108,7 +114,7 @@ class EnrollmentBroker:
         if type(binding_id) is not int or not 0 < binding_id < 2**63:
             raise CoreRejected("enrollment_binding_invalid")
         with self.lock:
-            with closing(Store(self.settings.database_path).conn) as db:
+            with closing(self._connect()) as db:
                 row = db.execute(
                     "SELECT identity_hash,owner_id,channel,scopes,active,version "
                     "FROM owner_adapter_bindings WHERE id=?", (binding_id,)).fetchone()
@@ -137,7 +143,7 @@ class EnrollmentBroker:
             raise CoreRejected("administrative_authorization_invalid")
         with self.lock:
             pending = self._lookup(request_id)
-            with closing(Store(self.settings.database_path).conn) as db:
+            with closing(self._connect()) as db:
                 service = BindingAdministration(db, self.settings.owner_user_id,
                                                 self.verifier, self.admin_key)
                 result = service.apply(pending.operation, signature, credential=pending.credential)
@@ -150,7 +156,7 @@ class EnrollmentBroker:
         """Private status/reconciliation after uncertain response or restart."""
         if not isinstance(request_id, str) or not REQUEST_PATTERN.fullmatch(request_id):
             raise CoreRejected("enrollment_request_invalid")
-        with closing(Store(self.settings.database_path).conn) as db:
+        with closing(self._connect()) as db:
             row = db.execute(
                 "SELECT r.operation_hash,r.binding_id,r.binding_version,r.action,r.created,"
                 "b.active,b.version FROM owner_binding_admin_receipts r "
