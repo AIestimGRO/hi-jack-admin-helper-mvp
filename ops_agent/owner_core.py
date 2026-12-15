@@ -1,8 +1,8 @@
 """Internal owner adapter service for the existing OPS database.
 
 Not an HTTP/MCP endpoint. The adapter MUST verify signature, issuer, audience,
-expiry and authenticated subject before supplying VerifiedIdentity. Provision
-bindings out of band after explicit owner identity proof; never auto-enrol from
+expiry and authenticated subject before supplying VerifiedIdentity. Only signed
+owner confirmation in CONTROL may complete a pairing. Never auto-enrol from
 a chat or request. No Telegram update, fake delivery or external write is made.
 """
 from dataclasses import dataclass
@@ -36,6 +36,11 @@ class VerifiedIdentity:
     issuer: str
     subject: str
     channel: str
+    client: str = ""
+    resource: str = ""
+    issued: int = 0
+    expires: int = 0
+    scopes: frozenset[str] = frozenset()
 
 def identity_hash(identity):
     if (not isinstance(identity,VerifiedIdentity) or identity.channel not in CHANNELS
@@ -59,6 +64,9 @@ def schema(db):
         mission_id INTEGER NOT NULL,revision INTEGER NOT NULL,
         created REAL NOT NULL,PRIMARY KEY(owner_id,request_id),
         FOREIGN KEY(mission_id) REFERENCES agent_missions(id))""")
+
+    from .owner_pairing import schema as pairing_schema
+    pairing_schema(db)
 
 def mission_id(value):
     if not isinstance(value,str) or not MISSION_ID.fullmatch(value) or int(value)>=2**63:
@@ -98,6 +106,9 @@ class OwnerCore:
                 raise ValueError
         except (ValueError,TypeError):
             raise CoreRejected("scope_denied") from None
+        if identity.channel == "chatgpt":
+            from .owner_pairing import check_binding
+            check_binding(self.db, row, identity, scope)
         return row
 
     def _mission(self,i):

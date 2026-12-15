@@ -6,7 +6,7 @@ const sections=[
  ["home","⌂","Главная"],["missions","◉","Решения"],["tournaments","♠","Турниры"],["stock","▣","Склад"],
  ["tasks","☷","Поручения"],["staff","♧","Команда"],["rating","♜","Рейтинг"],["supply","◫","Закупки"],
  ["reports","▤","Отчёты"],["finance","₽","Финансы"],["jackside","◈","JackSide"],["knowledge","▧","Правила"],
- ["health","◌","Состояние"],["stream","▶","Трансляции"]
+ ["health","◌","Состояние"],["stream","▶","Трансляции"],["owner-link","◎","JACK OWNER2"]
 ];
 const bottom=[...sections.slice(0,4),["more","•••","Ещё"]];
 const state={section:"home",data:null,seq:0,filter:"all",query:"",busy:false,connected:false,demoMissions:[],demoCounter:0,submission:null};
@@ -55,7 +55,7 @@ async function navigate(section,{keep=false}={}){
  state.section=section;if(!keep){state.filter="all";state.query=""}navRender();const seq=++state.seq;
  if(section==="more"){renderMore();return}
  app.replaceChildren(hero("JACK / CONTROL",sections.find(x=>x[0]===section)?.[2]||"JACK","Загрузка…"),e("div","skeleton"));
- try{const data=await api("view",{section,query:state.query});if(seq!==state.seq)return;state.data=data;connection(true,DEMO?"ДЕМО":"ПОДКЛЮЧЕНО");render()}catch(err){if(seq!==state.seq)return;state.data=null;connection(false,"НЕТ СВЯЗИ");app.replaceChildren(hero("JACK / CONTROL","Не удалось загрузить",err.message),button("Повторить",()=>navigate(section,{keep:true}),"btn primary"),button("Открыть чат с Джеком",openBot,"btn"))}
+ try{const data=section==="owner-link"?await api("owner-link",{action:"status"}):await api("view",{section,query:state.query});if(seq!==state.seq)return;state.data=data;connection(true,DEMO?"ДЕМО":"ПОДКЛЮЧЕНО");render()}catch(err){if(seq!==state.seq)return;state.data=null;connection(false,"НЕТ СВЯЗИ");app.replaceChildren(hero("JACK / CONTROL","Не удалось загрузить",err.message),button("Повторить",()=>navigate(section,{keep:true}),"btn primary"),button("Открыть чат с Джеком",openBot,"btn"))}
 }
 function setFilter(f){state.filter=f;render()}
 function filters(items){return e("div","filters",items.map(([id,n])=>button(n,()=>setFilter(id),"filter"+(state.filter===id?" selected":""))))}
@@ -64,6 +64,7 @@ function matches(v){return text(v).toLocaleLowerCase("ru").includes(state.query.
 function missionCard(m,compact=false){
  const el=e("article","card"+(waiting.has(m.status)?" alert":m.status==="verified"?" ok":""));
  el.append(e("div","card-header",e("h3","",m.goal||"Поручение"),tag(m.status)),e("div","meta",when(m.updated)+" МСК"+(m.tier?" · "+(m.tier==="local"?"готовый сценарий":m.tier):"")));
+ if(m.id&&m.version)el.append(e("div","meta","ID "+m.id+" · "+m.status+" · ред. "+m.revision+" · "+m.version.slice(0,12)));
  if(m.prompt){
   const p=e("div","body-text",m.prompt.text);el.append(p);
   const buttons=m.prompt.buttons||[];
@@ -312,15 +313,81 @@ function renderData(d){
  if(d.report)app.append(e("article","card",e("div","body-text",d.report)));
  const entries=Object.entries(d).filter(([k])=>k!=="report");if(entries.length){const c=e("article","card");for(const [k,v] of entries)c.append(row(k,v));app.append(c)}
 }
+function renderOwnerLink(d){
+ app.append(hero("JACK / ДОСТУП","JACK OWNER2","ChatGPT · HI, JACK CLUB"));
+ if(DEMO){app.append(notice("Управление доступом доступно только владельцу в Telegram."));return}
+ const feedback=e("div","");
+ feedback.setAttribute("role","status");
+ const details=e("article","card");
+ app.append(details,feedback);
+ if(d.fingerprint)details.append(kv("Отпечаток",d.fingerprint));
+ if(d.state==="revoked"){
+  details.append(heading("Доступ отозван"),notice("Повторное подключение автоматически не выполняется. История поручений сохранена."));
+  return;
+ }
+ if(!["active","unlinked"].includes(d.state)){details.append(notice("Статус доступа не получен.",true));return}
+ const linked=d.state==="active";
+ const field=e("input","search");
+ field.type="text";field.maxLength=24;field.placeholder="Код из своего чата";
+ field.setAttribute("aria-label","Код подключения JACK OWNER2");
+ field.autocomplete="off";field.spellcheck=false;field.autocapitalize="characters";
+ const preview=button(linked?"Отозвать доступ":"Сверить код",async()=>{
+  const code=field.value.replace(/[\s-]/g,"").toUpperCase();
+  if(!linked&&!/^[A-F0-9]{16}$/.test(code)){
+   feedback.replaceChildren(notice("Вставь 16 символов кода из своего запроса в ChatGPT.",true));return;
+  }
+  preview.disabled=true;
+  const seq=state.seq;
+  try{
+   const v=await api("owner-link",linked?{action:"preview-revoke"}:{action:"preview",code});
+   if(state.seq!==seq)return;
+   if(v.operation!==(linked?"revoke":"link")||v.scope!=="mission:read"||!v.ticket||!v.fingerprint||
+      (linked&&v.fingerprint!==d.fingerprint))throw new Error("Запрос изменился. Обнови статус.");
+   field.value="";
+   const message=linked?"ChatGPT потеряет доступ к поручениям. Telegram продолжит работать.":
+    "Сверь отпечаток с ответом на свой запрос в ChatGPT. Приложение сможет читать все твои поручения, их текст, статусы и результаты. Изменять данные оно не сможет.";
+   const content=document.querySelector("#dialog-content");
+   const warning=e("div","");
+   warning.setAttribute("role","alert");
+   const yes=button(linked?"Подтвердить отзыв":"Разрешить чтение",async()=>{
+    yes.disabled=true;
+    try{
+     if(Date.now()>=v.expires*1000)throw new Error("Срок подтверждения истёк. Обнови статус.");
+     const receipt=await api("owner-link",{action:"confirm",operation:v.operation,ticket:v.ticket});
+     if(receipt.state!==(linked?"revoked":"active")||receipt.fingerprint!==v.fingerprint)
+      throw new Error("Обнови статус подключения.");
+     dialog.close();
+     if(state.seq===seq)await navigate("owner-link");
+     toast(linked?"Доступ отозван":"Чтение разрешено. Повтори запрос в ChatGPT.");
+    }catch(err){warning.replaceChildren(notice(err.message,true));yes.disabled=false}
+   },linked?"btn danger":"btn primary");
+   content.replaceChildren(e("h2","",linked?"Отозвать доступ JACK OWNER2?":"Подключить JACK OWNER2?"),
+    e("div","body-text",message),kv("Отпечаток",v.fingerprint),kv("Право","mission:read"),
+    kv("Подтвердить до",when(v.expires)+" МСК"),warning,
+    e("div","actions",button("Отмена",()=>dialog.close()),yes));
+   dialog.showModal();
+  }catch(err){feedback.replaceChildren(notice(err.message,true))}
+  finally{preview.disabled=false}
+ },linked?"btn danger":"btn primary");
+ if(linked){
+  details.append(heading("Чтение разрешено"),kv("Право","mission:read"),
+   notice("Для отзыва заново открой JACK CONTROL в Telegram. У каждого действия своя сессия."),
+   e("div","actions",button("Сверить поручения",()=>navigate("missions")),preview));
+ }else{
+  details.append(heading("Подключить ChatGPT"),e("p","body-text","В своём чате попроси JACK OWNER2 показать поручения. Скопируй код из ответа и вставь сюда. Он действует до 5 минут."),
+   notice("Не используй коды из чужих сообщений. Пароль и токены не нужны.",true),field,e("div","actions",preview));
+ }
+}
 function renderMore(){
  app.replaceChildren(hero("JACK / МОДУЛИ","Все разделы","Единый центр управления клубом."));
- for(const [id,icon,label] of sections.slice(4))app.append(navrow(label,({tasks:"Задачи, согласования",staff:"Смена, явка, команда",rating:"Расчёт и проверка",supply:"Поставщики и потребность",reports:"История отчётов",finance:"iiko и финансовая аналитика",jackside:"JC и погашения",knowledge:"Утверждённые правила",health:"Очереди, состояние агента",stream:"Будущий модуль OBS / RTMP"})[id],icon,()=>navigate(id)));
+ for(const [id,icon,label] of sections.slice(4))app.append(navrow(label,({"owner-link":"Доступ ChatGPT к поручениям",tasks:"Задачи, согласования",staff:"Смена, явка, команда",rating:"Расчёт и проверка",supply:"Поставщики и потребность",reports:"История отчётов",finance:"iiko и финансовая аналитика",jackside:"JC и погашения",knowledge:"Утверждённые правила",health:"Очереди, состояние агента",stream:"Будущий модуль OBS / RTMP"})[id],icon,()=>navigate(id)));
  app.append(navrow("Чат с JACK","Открыть личку Telegram","J",openBot));
 }
 function render(){
  app.replaceChildren();if(DEMO)app.append(e("div","notice demo-banner","ДЕМО · Вымышленные данные. Операции не отправляются в клуб."));
  const d=state.data||{};
  switch(state.section){
+ case"owner-link":renderOwnerLink(d);break;
  case"home":renderHome(d);break;
  case"missions":renderMissions(d);break;
  case"tasks":renderTasks(d);break;

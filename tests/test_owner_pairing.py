@@ -41,7 +41,8 @@ def pair(tmp_path):
         app = make_app(s, TOKEN, ORIGIN)
         now = int(time.time())
         user = VerifiedIdentity("https://id.test", "synthetic-oauth-subject", "chatgpt",
-                                "fixture-client", "https://jack.test/mcp", now, now + 800)
+                                "fixture-client", "https://jack.test/mcp", now, now + 800,
+                                frozenset({"jack:connect", "mission:read"}))
         auth = signed(extra={"query_id": "first"})
         def post(data, session=auth, expected=200):
             result, raw, _ = call(app, "/api/owner-link", data, session)
@@ -166,3 +167,36 @@ def test_same_mission_version_from_control_and_core(pair, monkeypatch):
     assert read["id"] == item["id"] and read["status"] == item["status"]
     assert read["version"] == item["version"] and read["revision"] == item["revision"]
     assert db.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0] == 1
+
+
+def test_changed_proof_or_binding_never_confirms_a_stale_preview(pair):
+    db, core, post, issue, user, auth = pair
+    with pytest.raises(CoreRejected):
+        issue(replace(user, scopes=frozenset({"jack:connect"})))
+    with pytest.raises(CoreRejected):
+        issue(replace(user, issued=int(time.time()) + 500))
+    with pytest.raises(CoreRejected):
+        issue(replace(user, expires=int(time.time()) + 4000))
+    view = preview(post, issue())
+    db.execute("UPDATE owner_link_pending SET identity_hash='different'")
+    db.commit()
+    post(confirm(view), expected=409)
+    assert db.execute("SELECT COUNT(*) FROM owner_adapter_bindings").fetchone()[0] == 0
+
+
+def test_a_failed_revoke_is_atomic_and_scope_inflation_fails_closed(pair):
+    db, core, post, issue, user, auth = pair
+    post(confirm(preview(post, issue())))
+    other = signed(extra={"query_id": "revoke-fail"})
+    revoke = confirm(post({"action": "preview-revoke"}, session=other))
+    db.execute("CREATE TRIGGER broken BEFORE INSERT ON owner_link_audit BEGIN SELECT RAISE(ABORT,'audit'); END")
+    db.commit()
+    post(revoke, session=other, expected=503)
+    assert core.list_missions("fixture") == []
+    db.execute("DROP TRIGGER broken")
+    db.execute("UPDATE owner_adapter_bindings SET scopes=?", (json.dumps(["mission:read","knowledge:read"]),))
+    db.commit()
+    with pytest.raises(CoreRejected):
+        core.read_knowledge("fixture", "rule")
+    post(revoke, session=other, expected=409)
+    assert db.execute("SELECT COUNT(*) FROM owner_link_audit").fetchone()[0] == 1

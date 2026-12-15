@@ -123,8 +123,9 @@ class JWTVerifier:
                            resource=self.config.resource, subject=data["sub"])
 
     def identity(self, token):
-        data, _ = self.decode(token)
-        return VerifiedIdentity(self.config.issuer, data["sub"], "chatgpt")
+        data, scopes = self.decode(token)
+        return VerifiedIdentity(self.config.issuer, data["sub"], "chatgpt",
+                                data["client_id"], self.config.resource, data["iat"], data["exp"], scopes)
 
 
 def build_server(settings, config):
@@ -159,7 +160,14 @@ def build_server(settings, config):
             store = Store(settings.database_path)
             with closing(store.conn):
                 core = OwnerCore(settings, store, verifier.identity)
-                return getattr(core, method)(token.token, *args)
+                try:
+                    return getattr(core, method)(token.token, *args)
+                except CoreRejected as denied:
+                    if (method != "list_missions" or scope != "mission:read" or config.writes
+                            or str(denied) != "owner_binding_required"):
+                        raise
+                    from .owner_pairing import challenge
+                    return challenge(core, token.token)
         except CoreRejected:
             raise
         except Exception as exc:
@@ -176,8 +184,9 @@ def build_server(settings, config):
 
     @tool("mission:read", read=True)
     def jack_list_missions() -> dict:
-        """List existing owner missions. A queued or approved mission is not a completed result."""
-        return {"missions": invoke("mission:read", "list_missions")}
+        """List existing owner missions. If unlinked, show only the login code and fingerprint for owner confirmation in JACK CONTROL. Queued work is incomplete."""
+        result = invoke("mission:read", "list_missions")
+        return {"missions": result} if isinstance(result, list) else result
 
     @tool("mission:read", read=True)
     def jack_get_mission(id: str) -> dict:
