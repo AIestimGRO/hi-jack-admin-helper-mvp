@@ -1,7 +1,9 @@
 """Real OwnerCore schema and real signed test credentials; no network or production."""
+import asyncio
 import base64
 import json
 import stat
+import socket
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -15,6 +17,7 @@ import pytest
 
 pytest.importorskip("mcp")
 import jwt
+import httpx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 
@@ -25,7 +28,7 @@ from starlette.testclient import TestClient
 from ops_agent.owner_enrollment import BindingAdministration, BindingOperation, install_audit_schema
 from ops_agent.owner_enrollment_broker import EnrollmentBroker
 from ops_agent.owner_enrollment_admin import build_admin_app
-from ops_agent.owner_enrollment_runtime import private_socket, prepare_schema, load_admin_public_key
+from ops_agent.owner_enrollment_runtime import private_socket, prepare_schema, load_admin_public_key, serve_pair
 from ops_agent.owner_enrollment_client import AdminClient, checked_preview, transport
 
 
@@ -327,3 +330,60 @@ class BindingAdministrationTests(unittest.TestCase):
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
         with self.assertRaises(ValueError):
             load_admin_public_key(public_key)
+
+
+    def test_real_dual_listener_isolation(self):
+        broker = EnrollmentBroker(self.settings, self.verifier, self.admin.public_key())
+        directory = self.path.parent / "runtime"
+        directory.mkdir(mode=0o700)
+        path = directory / "admin.sock"
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+        public = build_app(self.settings, self.verifier.config, loopback_port=port,
+                           enrollment_broker=broker)
+        private = build_admin_app(broker)
+
+        async def run(sock):
+            task = asyncio.create_task(serve_pair(public, private, broker, port, sock))
+            try:
+                async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",
+                                             trust_env=False, timeout=1.0) as tcp:
+                    async with httpx.AsyncClient(base_url="http://localhost",
+                                                 transport=httpx.AsyncHTTPTransport(uds=str(path)),
+                                                 trust_env=False, timeout=1.0) as uds:
+                        for _ in range(100):
+                            if task.done():
+                                await task
+                            try:
+                                a = await tcp.post("/v1/enrollment/preview", json={"request_id":"x"})
+                                b = await uds.post("/v1/enrollment/preview", json={"request_id":"x"})
+                                break
+                            except (httpx.ConnectError, httpx.ReadError):
+                                await asyncio.sleep(.05)
+                        else:
+                            self.fail("both isolated listeners did not become ready")
+                        self.assertEqual(a.status_code, 404)
+                        self.assertEqual(b.status_code, 409)
+                        self.assertEqual((await uds.post("/mcp", json={})).status_code, 404)
+                        response = await tcp.post("/mcp", headers={
+                            "Authorization": "Bearer " + self.credential,
+                            "Accept": "application/json, text/event-stream",
+                            "MCP-Protocol-Version": "2025-11-25",
+                        }, json={"jsonrpc":"2.0","id":1,"method":"tools/call",
+                                 "params":{"name":"jack_request_enrollment","arguments":{}}})
+                        self.assertEqual(response.status_code, 200)
+                        result = response.json()["result"]
+                        self.assertFalse(result.get("isError", False))
+                        self.assertIn("awaiting_independent_approval", json.dumps(result))
+                        self.assertEqual(self.count("owner_adapter_bindings"), 0)
+            finally:
+                task.cancel()
+                try:
+                    await asyncio.wait_for(task, timeout=12)
+                except asyncio.CancelledError:
+                    pass
+
+        with private_socket(path) as sock:
+            asyncio.run(run(sock))
+        self.assertFalse(path.exists())
