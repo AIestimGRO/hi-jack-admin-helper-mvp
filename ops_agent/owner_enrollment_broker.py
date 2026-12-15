@@ -51,6 +51,10 @@ class EnrollmentBroker:
         db.execute('PRAGMA foreign_keys=ON')
         return db
 
+    def discard_expired(self):
+        with self.lock:
+            self._prune(int(time.time()))
+
     def _prune(self, now):
         for key in list(self.pending):
             if self.pending[key].operation.expires <= now:
