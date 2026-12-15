@@ -71,6 +71,6 @@ class Archive:
         for row in data["events"]:
             row["time"]=datetime.fromisoformat(row["time"]);row["quantity"]=Decimal(str(row["quantity"]))
             events.append(Event(**row))
-        result=calculate(events,Rules(**r),datetime.fromisoformat(data["start"]),datetime.fromisoformat(data["end"]),data["roster"],source_issues=[Issue(**x) for x in data.get("source_issues",[])])
+        result=calculate(events,Rules(**r),datetime.fromisoformat(data["start"]),datetime.fromisoformat(data["end"]),data["roster"],source_issues=[Issue(**x) for x in data.get("source_issues",[])],corrections=data.get("corrections",[]))
         if result.fingerprint()!=key: raise ValueError("archive fingerprint mismatch")
         return result,data
