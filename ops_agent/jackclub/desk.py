@@ -493,7 +493,7 @@ class ClubDesk:
         open_rows=[x for x in report["items"] if x.get("source_id") in current_ids and not x.get("close_time")]
         for x in open_rows:
             source_issues.append(Issue("open_order",x["order"],"Нет времени закрытия игрового счета"))
-        result=calculate(events,rules,start,end,cards,source_issues=source_issues)
+        result=calculate(events,rules,start,end,cards,source_issues=source_issues,corrections=p.get("corrections",[]))
         if finish_request:
             from .finish_order import assert_same_outcome,summarize
             assert_same_outcome(old,result,list(reversed([x.card for x in planned.players])))
@@ -520,6 +520,10 @@ class ClubDesk:
                     from .finish_order import verify_replacement_preview,verify_preview_result
                     verify_replacement_preview(p["preview"],p["correction_baseline"])
                     verify_preview_result(p["preview"],result,list(read.pages("/users/")))
+                elif any(x.code=="manual_missing_finishgame" and not x.blocking for x in result.issues):
+                    from .finish_order import verify_initial_preview,verify_preview_result
+                    verify_preview_result(p["preview"],result,list(read.pages("/users/")))
+                    verify_initial_preview(p["preview"])
             except Exception as exc:
                 p["preview"]=None
                 from .client import ApiError
@@ -625,6 +629,13 @@ class ClubDesk:
         read,stage=clients()
         live=rating_writer()
         writer=live or stage
+        logical_finish=any(x.code=="manual_missing_finishgame" and not x.blocking for x in result.issues)
+        if logical_finish:
+            from .finish_order import verify_initial_preview,verify_preview_result
+            if not live or snapshot.get("preview")!=p.get("preview") or p.get("preview_mode")!="live":
+                raise ValueError("exact archived production preview required")
+            verify_preview_result(p["preview"],result,list(read.pages("/users/")))
+            verify_initial_preview(p["preview"])
         if p.get("correction_baseline"):
             from .finish_order import verify_publication,verify_replacement_preview,verify_preview_result
             if not live or snapshot.get("preview")!=p.get("preview"):
@@ -640,11 +651,19 @@ class ClubDesk:
             self.queue(f"rating-rule-stale:{i}:{p['revision']}",self.s.owner_user_id,"Правила турнира изменились. Старое согласование отменено. /jc_recheck "+str(p["tid"]));return
         report,events=source(read,p["tid"],result.start,result.end)
         raw_hash=digest([asdict(e) for e in events])
+        if any(c.get("kind")=="missing_finishgame" for c in p.get("corrections",[])):
+            if not p.get("write_wire") and (raw_hash!=p["raw_events_hash"] or any(
+                    x.get("rankings_calculated") is not False for x in read.pages(f"/tournaments/{p['tid']}/participants/"))):
+                self.reviews().invalidate(p["tid"],actor)
+                self.save(i,"blocked",p,actor)
+                self.queue(f"rating-source-or-publication-changed:{i}:{p['revision']}",self.s.owner_user_id,
+                           "Источник или состояние публикации изменились. Нужна сверка; импорт не выполнялся.")
+                return
         current_ids={e.source_id for e in events if result.start<=e.time<result.end and classify(e.dish)[0]}
         integrity_issues=source_integrity_issues(events,result.start,result.end,ops_db=self.db)
         events,source_issues=apply_corrections(events,p.get("corrections",[]),result.start,result.end)
         source_issues.extend(integrity_issues)
-        current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues)
+        current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues,corrections=p.get("corrections",[]))
         if not current.publication_ready or raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
             if p.get("write_wire"): raise ValueError("Source changed after possible write; verify receipt")
             self.reviews().invalidate(p["tid"],actor)
@@ -685,6 +704,13 @@ class ClubDesk:
             for d in p["preview"]["delta"]:
                 before=prior[d["user_id"]];actual=read.get(f"/users/{d['user_id']}/")["item"]
                 ok=ok and Decimal(actual["points"])==before["rating"]+d["points_delta"] and Decimal(actual["knockouts"])==before["knockouts"]+d["knockouts_delta"] and actual.get("rating_initial")==before["rating_initial"] and actual.get("knockouts_initial")==before["knockouts_initial"]
+        if logical_finish and ok:
+            from .finish_order import FinishOrderError,verify_initial_totals,verify_publication
+            try:
+                verify_publication(read,p["tid"],p["preview"]["rows"])
+                verify_initial_totals(read,p["preview"])
+            except FinishOrderError:
+                ok=False
         if ok:
             p.pop("correction_baseline",None)
         self.save(i,"verified" if ok else "published",p,actor)
