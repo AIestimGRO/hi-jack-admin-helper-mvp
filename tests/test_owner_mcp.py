@@ -1,0 +1,235 @@
+"""Local HTTP and signed access-token tests; no production data or network IdP."""
+from contextlib import ExitStack, closing
+from dataclasses import replace
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from starlette.testclient import TestClient
+
+pytest.importorskip("mcp")
+from ops_agent.core import Settings, Store  # noqa: E402
+from ops_agent.owner_core import SCOPES, VerifiedIdentity, identity_hash, OwnerCore, CoreRejected  # noqa: E402
+from ops_agent.manager import Manager  # noqa: E402
+from ops_agent.owner_mcp import CONNECT, OAuthConfig, JWTVerifier, build_app  # noqa: E402
+
+ISSUER = "https://issuer.example.test"
+RESOURCE = "https://jack.example.test/mcp"
+CLIENT = "synthetic-client"
+
+
+class OwnerMCPTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "ops.sqlite"
+        self.settings = Settings(1, frozenset({-1}), database_path=self.path, sending_enabled=True, ai_enabled=True)
+        store = Store(self.path)
+        with closing(store.conn) as db:
+            Manager(self.settings, store)
+            OwnerCore(self.settings, store, lambda _: None)
+            db.execute("INSERT INTO owner_adapter_bindings(identity_hash,channel,owner_id,scopes,active,version) VALUES(?,?,?,?,1,1)",
+                       (identity_hash(VerifiedIdentity(ISSUER, "owner", "chatgpt")), "chatgpt", 1,
+                        json.dumps(sorted(SCOPES))))
+            db.execute("INSERT INTO knowledge(key,value,approved_by) VALUES(?,?,?)",
+                       ("sample_rule", "Synthetic rule only", 1))
+            db.commit()
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public = self.key.public_key().public_bytes(serialization.Encoding.PEM,
+                                                    serialization.PublicFormat.SubjectPublicKeyInfo)
+        self.config = OAuthConfig(ISSUER, RESOURCE, public, frozenset({CLIENT}))
+
+    def token(self, *, typ="at+jwt", signing_key=None, **changes):
+        now = int(time.time())
+        payload = {"iss": ISSUER, "aud": RESOURCE, "sub": "owner", "client_id": CLIENT,
+                   "iat": now, "exp": now + 300, "jti": "synthetic-token",
+                   "scope": f"{CONNECT} mission:read knowledge:read"}
+        payload.update(changes)
+        return jwt.encode(payload, signing_key or self.key, algorithm="RS256", headers={"typ": typ})
+
+    def test_strict_access_token_verification(self):
+        v = JWTVerifier(self.config)
+        assert v.identity(self.token()).subject == "owner"
+        for token in (self.token(aud="https://other.example.test"), self.token(aud=[RESOURCE, "https://other.example.test"]),
+                      self.token(iss="https://other.example.test"),
+                      self.token(exp=int(time.time()) - 1), self.token(nbf=int(time.time()) + 600),
+                      self.token(client_id="foreign-client"), self.token(typ="JWT"),
+                      self.token(scope="mission:read"), self.token(signing_key=rsa.generate_private_key(
+                          public_exponent=65537, key_size=2048))):
+            with pytest.raises(ValueError):
+                v.identity(token)
+
+    def test_http_discovery_and_owner_only_read(self):
+        app = build_app(self.settings, self.config)
+        with TestClient(app, base_url="https://jack.example.test") as client:
+            metadata = client.get("/.well-known/oauth-protected-resource/mcp")
+            assert metadata.status_code == 200
+            assert metadata.json()["resource"] == RESOURCE
+            headers = {"Accept": "application/json, text/event-stream",
+                       "MCP-Protocol-Version": "2025-11-25"}
+
+            def rpc(method, params=None, token=None):
+                h = dict(headers)
+                if token:
+                    h["Authorization"] = "Bearer " + token
+                return client.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1,
+                                                           "method": method, "params": params or {}})
+
+            init = {"protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": {"name": "fixture", "version": "1"}}
+            assert rpc("initialize", init).status_code == 401
+            token = self.token()
+            assert rpc("initialize", init, token).status_code == 200
+            listed = rpc("tools/list", token=token)
+            assert listed.status_code == 200
+            names = {t["name"] for t in listed.json()["result"]["tools"]}
+            assert names == {"jack_list_missions", "jack_get_mission", "jack_read_knowledge",
+                             "jack_search_knowledge", "jack_open_tasks", "jack_task_snapshot",
+                             "jack_tournaments", "jack_tournament_details", "jack_rating_jobs",
+                             "jack_rating_publication", "jack_iiko_stock", "jack_supply_plan",
+                             "jack_sales_period"}
+            args = {"name": "jack_read_knowledge", "arguments": {"key": "sample_rule"}}
+            result = rpc("tools/call", args, token).json()["result"]
+            assert not result.get("isError")
+            assert "Synthetic rule only" in json.dumps(result)
+            for unauthorized in (self.token(sub="staff"), self.token(scope=f"{CONNECT} mission:read")):
+                blocked = rpc("tools/call", args, unauthorized).json()["result"]
+                assert blocked.get("isError")
+                assert "Synthetic rule only" not in json.dumps(blocked)
+            stock_args = {"name": "jack_iiko_stock", "arguments": {"kind": "finance"}}
+            supply_token = self.token(scope=f"{CONNECT} supply:read")
+            denied = rpc("tools/call", stock_args, supply_token).json()["result"]
+            assert denied.get("isError")
+            with patch("ops_agent.owner_core.DomainTools.invoke", return_value={"state": "done", "data": {"fixture": True}}) as invoke:
+                plan_args = {"name": "jack_supply_plan", "arguments": {}}
+                denied = rpc("tools/call", plan_args, token).json()["result"]
+                assert denied.get("isError")
+                assert not invoke.called
+                plan = rpc("tools/call", plan_args, supply_token).json()["result"]
+                assert not plan.get("isError")
+                invoke.assert_called_once_with("supply_plan", {}, {"actor": 1})
+            with closing(Store(self.path).conn) as db:
+                db.execute("UPDATE owner_adapter_bindings SET active=0")
+                db.commit()
+            blocked = rpc("tools/call", args, token).json()["result"]
+            assert blocked.get("isError")
+
+    def test_domain_allowlist_rejects_writes_before_invocation(self):
+        store = Store(self.path)
+        with closing(store.conn):
+            core = OwnerCore(self.settings, store, JWTVerifier(self.config).identity)
+            with patch("ops_agent.owner_core.DomainTools.invoke") as invoke:
+                for name, args in (("task_create", {}), ("chat_history", {}),
+                                   ("iiko_summary", {"kind": "finance"})):
+                    with pytest.raises(CoreRejected):
+                        core.read_domain(self.token(), name, args)
+                assert not invoke.called
+
+    def test_http_create_and_exact_approval_share_mission_store(self):
+        from ops_agent import agent_runtime as runtime
+        from ops_agent.agent_runtime import MissionDesk
+
+        app = build_app(self.settings, replace(self.config, writes=True))
+        auth = self.token(scope=f"{CONNECT} mission:read mission:create mission:decide mission:approve")
+        with ExitStack() as stack:
+            for target, name, value in (
+                (runtime.models, "enabled", True), (runtime.cap, "enabled", True),
+                (runtime.models, "catalog", {"fast": {}}), (runtime.models, "limit", 10),
+                (runtime, "config_hash", "fixture"), (runtime.workflows, "enabled", False),
+                (runtime.models, "write_allowed", True),
+            ):
+                stack.enter_context(patch.object(target, name, return_value=value))
+            client = stack.enter_context(TestClient(app, base_url="https://jack.example.test"))
+
+            def call(name, args, token=auth):
+                response = client.post("/mcp", headers={
+                    "Authorization": "Bearer " + token,
+                    "Accept": "application/json, text/event-stream",
+                    "MCP-Protocol-Version": "2025-11-25",
+                }, json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                         "params": {"name": name, "arguments": args}})
+                assert response.status_code == 200
+                return response.json()["result"]
+
+            def payload(result):
+                assert not result.get("isError")
+                if "structuredContent" in result:
+                    return result["structuredContent"]
+                assert len(result["content"]) == 1 and result["content"][0]["type"] == "text"
+                return json.loads(result["content"][0]["text"])
+
+            create = {"request_id": "synthetic-http-create-0001", "goal": "Synthetic owner goal"}
+            a = call("jack_create_mission", create)
+            assert not a.get("isError")
+            card = payload(a)
+            ident = card["id"]
+            replay = call("jack_create_mission", create)
+            assert payload(replay)["id"] == ident
+            conflict = call("jack_create_mission", {**create, "goal": "Different goal"})
+            assert conflict.get("isError")
+            store = Store(self.path)
+            with closing(store.conn), store.conn:
+                desk = MissionDesk(self.settings, store)
+                assert desk.row(int(ident))["goal"] == create["goal"]
+                assert store.conn.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0] == 1
+                assert store.conn.execute("SELECT COUNT(*) FROM processed_updates").fetchone()[0] == 0
+                desk.set(int(ident), "plan", tier="fast")
+                desk.propose_tool(desk.row(int(ident)), [], "task_create",
+                                  {"assignee": "Synthetic", "summary": "Synthetic task"})
+                assert desk.delivered(desk.row(int(ident))) is None
+            prompt = payload(call("jack_get_mission", {"id": ident}))
+            assert prompt["status"] == "wait_approval"
+            action = next(x["action"] for x in prompt["prompt"]["actions"] if ":run:" in x["action"])
+            decision = {"request_id": "synthetic-http-approve-001", "id": ident,
+                        "expected_version": prompt["version"], "binding": prompt["prompt"]["binding"],
+                        "action": action}
+            assert call("jack_decide_mission", decision).get("isError")
+            low_scope = self.token(scope=f"{CONNECT} mission:read mission:decide")
+            assert call("jack_approve_mission", decision, low_scope).get("isError")
+            stale = call("jack_approve_mission", {**decision, "expected_version": "stale"})
+            assert stale.get("isError")
+            approved = call("jack_approve_mission", decision)
+            assert not approved.get("isError")
+            assert payload(approved)["status"] == "execute"
+            assert not call("jack_approve_mission", decision).get("isError")
+            with closing(Store(self.path).conn) as db:
+                assert db.execute("SELECT COUNT(*) FROM agent_step_approvals").fetchone()[0] == 1
+                assert db.execute("SELECT status FROM agent_missions WHERE id=?", (int(ident),)).fetchone()[0] == "execute"
+
+    def test_global_runtime_gate_is_preserved(self):
+        store = Store(self.path)
+        with closing(store.conn):
+            core = OwnerCore(replace(self.settings, sending_enabled=False), store,
+                             JWTVerifier(self.config).identity)
+            with patch("ops_agent.owner_core.models.enabled", return_value=True), patch(
+                    "ops_agent.owner_core.cap.enabled", return_value=True):
+                with pytest.raises(CoreRejected, match="core_disabled"):
+                    core.create_mission(self.token(), "synthetic-disabled-0001", "Synthetic goal")
+            assert store.conn.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0] == 0
+
+    def test_tunnel_audience_distinct_from_loopback_listener(self):
+        resource = "https://tunnel.example.test/v1/mcp/tunnel_" + "a" * 32
+        config = replace(self.config, resource=resource)
+        app = build_app(self.settings, config, loopback_port=18771)
+        with TestClient(app, base_url="http://127.0.0.1:18771") as client:
+            for path in ("/.well-known/oauth-protected-resource",
+                         "/.well-known/oauth-protected-resource/mcp"):
+                meta = client.get(path)
+                assert meta.status_code == 200
+                assert meta.json()["resource"] == resource
+            request = {"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}}
+            headers = {"Accept": "application/json, text/event-stream",
+                       "MCP-Protocol-Version": "2025-11-25",
+                       "Authorization": "Bearer " + self.token(aud=resource)}
+            assert client.post("/mcp", headers=headers, json=request).status_code == 200
+            assert client.post("/mcp", headers={**headers, "Authorization": "Bearer " + self.token()},
+                               json=request).status_code == 401
+            assert client.post("/mcp", headers={**headers, "Host": "foreign.example.test"},
+                               json=request).status_code >= 400
