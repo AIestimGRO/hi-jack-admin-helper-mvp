@@ -26,6 +26,7 @@ from ops_agent.owner_enrollment import BindingAdministration, BindingOperation, 
 from ops_agent.owner_enrollment_broker import EnrollmentBroker
 from ops_agent.owner_enrollment_admin import build_admin_app
 from ops_agent.owner_enrollment_runtime import private_socket, prepare_schema, load_admin_public_key
+from ops_agent.owner_enrollment_client import AdminClient, checked_preview, transport
 
 
 class BindingAdministrationTests(unittest.TestCase):
@@ -239,9 +240,13 @@ class BindingAdministrationTests(unittest.TestCase):
                 "request_id": rid, "signature": signature}, headers={"Origin": "https://example.test"}).status_code, 409)
             self.assertEqual(admin.post("/v1/enrollment/approve", json={
                 "request_id": rid, "signature": signature, "credential": self.credential}).status_code, 409)
-            result = admin.post("/v1/enrollment/approve", json={"request_id": rid, "signature": signature})
-            self.assertEqual(result.status_code, 200, result.text)
-            receipt = result.json()
+            operator = AdminClient(admin)
+            self.assertEqual(operator.preview(rid), p)
+            independently_known = identity_hash(self.verifier.identity(self.credential))
+            with self.assertRaises(ValueError):
+                operator.submit(rid, request["fingerprint"], "0"*64, self.admin.sign(msg))
+            self.assertEqual(self.count("owner_adapter_bindings"), 0)
+            receipt = operator.submit(rid, request["fingerprint"], independently_known, self.admin.sign(msg))
             self.assertEqual(receipt["version"], 1)
             self.assertEqual(receipt["fingerprint"], request["fingerprint"])
             self.assertEqual(len(broker.pending), 0)
@@ -255,6 +260,8 @@ class BindingAdministrationTests(unittest.TestCase):
             fresh = EnrollmentBroker(self.settings, self.verifier, self.admin.public_key())
             self.assertEqual(fresh.receipt(rid)["fingerprint"], receipt["fingerprint"])
             self.assertEqual(fresh.receipt(rid)["status"], "committed")
+            self.assertEqual(operator.receipt(rid), fresh.receipt(rid))
+            self.assertEqual(mcp.post('/v1/enrollment/preview', json={'request_id': rid}).status_code, 404)
             self.assertTrue(fresh.receipt(rid)["current_active"])
             revoke = admin.post("/v1/enrollment/revoke-preview", json={"binding_id": receipt["binding_id"]})
             self.assertEqual(revoke.status_code, 200)
@@ -291,6 +298,8 @@ class BindingAdministrationTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertTrue(stat.S_ISSOCK(path.stat().st_mode))
             self.assertEqual(sock.getsockname(), str(path))
+            with transport(path):
+                pass
             with self.assertRaises(OSError):
                 with private_socket(path):
                     pass
