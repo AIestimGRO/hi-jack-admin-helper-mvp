@@ -9,13 +9,14 @@ from test_jackside_welcome import jackside_server as _server
 jackside_server = _server
 
 
-@pytest.fixture(autouse=True)
-def enable_daily(monkeypatch):
+@pytest.fixture
+def daily_server(monkeypatch, request):
     monkeypatch.setenv("HJC_DAILY_REVIEW_ENABLED", "true")
+    return request.getfixturevalue("jackside_server")
 
 
-def test_mobile_review_and_publish(page, jackside_server):
-    root = jackside_server["base_url"]
+def test_mobile_review_and_publish(page, daily_server):
+    root = daily_server["base_url"]
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(root + "/login")
     page.locator("input[name=username]").fill("master")

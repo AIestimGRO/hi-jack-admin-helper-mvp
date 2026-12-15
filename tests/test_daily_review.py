@@ -171,3 +171,43 @@ def test_schedule_race_and_failed_insert_leave_no_partial_quiz(tmp_path, monkeyp
 def test_holdem_best_five_checks_kicker_wheel_full_house_and_tie(cards, answer):
     from app.daily_questions import question
     assert question({"deal": cards.split()})["correct"] == answer
+
+def test_confirm_never_reprices_a_reviewed_quiz(tmp_path, monkeypatch, clients):
+    client, db = setup_client(tmp_path, monkeypatch, clients)
+    login(client)
+    with transaction(db) as conn:
+        conn.execute("UPDATE jackcoin_economy_settings SET amount=17 WHERE setting_key='jackside_correct'")
+    data = form(client, draft())
+    first = client.post(PAGE + "/preview", data=data)
+    assert "17 JC" in first.text
+    data["ticket"] = hidden(first, "ticket")
+    with transaction(db) as conn:
+        conn.execute("UPDATE jackcoin_economy_settings SET amount=19 WHERE setting_key='jackside_correct'")
+    assert client.post(PAGE + "/publish", data=data).status_code == 409
+    with transaction(db) as conn:
+        assert not conn.execute("SELECT id FROM jackside_issues").fetchone()
+    second = client.post(PAGE + "/preview", data=data)
+    assert "19 JC" in second.text
+    data["ticket"] = hidden(second, "ticket")
+    assert client.post(PAGE + "/publish", data=data).status_code == 200
+    with transaction(db) as conn:
+        assert conn.execute("SELECT jackcoin_per_correct FROM jackside_issues").fetchone()[0] == 19
+
+
+def test_second_issue_same_day_requires_explicit_choice(tmp_path, monkeypatch, clients):
+    client, db = setup_client(tmp_path, monkeypatch, clients)
+    login(client)
+    original = draft()
+    first = form(client, original)
+    first["ticket"] = hidden(client.post(PAGE + "/preview", data=first), "ticket")
+    assert client.post(PAGE + "/publish", data=first).status_code == 200
+    original["starts_at"] = original["starts_at"][:11] + "21:45"
+    original["title"] = "Поздний выпуск"
+    later = form(client, original)
+    review = client.post(PAGE + "/preview", data=later)
+    assert "Вечерний стол" in review.text and 'name="extra"' in review.text
+    later["ticket"] = hidden(review, "ticket")
+    assert client.post(PAGE + "/publish", data=later).status_code == 409
+    assert client.post(PAGE + "/publish", data=dict(later, extra="yes")).status_code == 200
+    with transaction(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM jackside_issues").fetchone()[0] == 2
