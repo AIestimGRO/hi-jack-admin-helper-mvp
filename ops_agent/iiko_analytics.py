@@ -47,7 +47,7 @@ def latest(conn, org, job):
     return (json.loads(row[0]), row[1], row[2]) if row else ({}, None, None)
 
 
-def day_rows(conn, org, job, start, end):
+def day_rows(conn, org, job, start, end, *, captures=None):
     """Return records and coverage for [start,end), excluding ambiguous end-day."""
     candidates = []
     for payload, captured in conn.execute(
@@ -79,6 +79,8 @@ def day_rows(conn, org, job, start, end):
         if valid:
             chosen = max(valid, key=lambda p: p[2])
             records.extend((chosen[2], row) for row in chosen[3].get(day, []))
+            if captures is not None:
+                captures.append(chosen[2])
             covered += 1
         day += timedelta(days=1)
     if job != "sales":

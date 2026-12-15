@@ -2,7 +2,7 @@
 Telegram command interpreter is exposed to the model. Writes require runtime
 approval and return a concrete domain receipt or a waiting dependency."""
 from dataclasses import dataclass
-from datetime import date,datetime,timedelta,timezone
+from datetime import date,datetime,timedelta
 import json
 import re
 import os
@@ -385,8 +385,18 @@ class DomainTools:
         from contextlib import closing
         start,end=period(a)
         if end>datetime.now(MSK).date(): raise ToolBlocked("Только завершённые дни")
-        with closing(open_readonly(desk.path)) as db: rows,covered=day_rows(db,desk.org,"sales",start,end)
+        captures=[]
+        with closing(open_readonly(desk.path)) as db:
+            rows,covered=day_rows(db,desk.org,"sales",start,end,captures=captures)
+        def captured(v):
+            instant=datetime.fromisoformat(v)
+            if instant.tzinfo is None:
+                raise ToolBlocked("Неизвестен часовой пояс выгрузки iiko")
+            return instant.astimezone(MSK)
+        stamps=[captured(v) for v in captures]
         return result({"source":"iiko OLAP","start":str(start),"end_exclusive":str(end),"covered_days":covered,
+                       "as_of_moscow":min(stamps).isoformat() if stamps else None,
+                       "latest_capture_moscow":max(stamps).isoformat() if stamps else None,
                        "expected_days":(end-start).days,"complete":covered==(end-start).days,
                        "totals":sales_metrics(rows) if covered else None,"net_profit":None})
     def jackside_summary(self,a,s):

@@ -139,7 +139,7 @@ class Result:
         return tuple(p for p in self.players if p.card not in imported)
 
 
-def calculate(events, rules, start, end, registered_cards=None, *, source_issues=()):
+def calculate(events, rules, start, end, registered_cards=None, *, source_issues=(), corrections=()):
     """Produce a provisional calculation; unknown Mini App profiles may be omitted from an owner-approved partial upload.
     registered_cards: authoritative normalized Mini App card list; None blocks publish.
     All event rows must already be scoped to the correct club and tournament.
@@ -234,13 +234,27 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
         if ties[t]>1: issue('finish_tie',c,'Equal finish time; confirm order')
     ranking=sorted(finish,key=lambda c:(finish[c],c),reverse=True)
     if not ranking: issue('no_finish','tournament','No ranked players')
+    # Logical placement is intentionally independent of real finish timestamps.
+    # Preserve the absent Player.finish and the original source hash.
+    if any(p.get("kind")=="missing_finishgame" for p in corrections):
+        from .corrections import missing_finish_slot
+        target,anchor,mode=missing_finish_slot(raw,corrections,start,end)
+        blockers=[i for i in issues if i.blocking]
+        patch=next(p for p in corrections if p.get("kind")=="missing_finishgame")
+        if (len(blockers)!=1 or blockers[0].code!="finish_count" or blockers[0].subject!=target
+                or target not in known or anchor not in known or target in finish or anchor not in finish
+                or not any(i.code=="manual_missing_finishgame" and i.subject==target
+                    and not i.blocking and i.detail.endswith(digest(patch)) for i in issues)):
+            raise ValueError("missing Finishgame overlay cannot resolve other blockers")
+        issues.remove(blockers[0])
+        ranking.insert(ranking.index(anchor)+(mode=="rank_after"),target)
     # Match the VBA bank basis (players with Finishgame); excluded cases block release.
     base=rules.bank_base if rules.bank_base is not None else (5000 if rules.tables==2 else 10000)
     prize_places=rules.prize_places if rules.prize_places is not None else (10 if rules.tables==2 else 15)
     bank=base+100*int(sum(sum(quantities[c]) for c in ranking))
     players=[]; grid=GRID[2 if prize_places==10 else 3]
     for ix,c in enumerate(ranking+sorted(set(by_card)-set(ranking))):
-        place=ix+1 if c in finish else None
+        place=ix+1 if c in ranking else None
         share=grid[place-1] if place and place<=len(grid) else D(0)
         pp=D(50) if prize_places==15 and place==15 else D(bank)*share/100
         bounty=sum(q*v for q,v in zip(bounties[c],VALUES))*rules.bounty_multiplier

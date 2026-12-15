@@ -3,7 +3,6 @@ Trusted Telegram envelope, immutable review versions, explicit human decisions.
 No player data is sent to the language model or to broad group chats.
 """
 import base64
-import hashlib
 import json
 import logging
 import os
@@ -13,8 +12,7 @@ import traceback
 from datetime import date,datetime,timedelta,timezone
 from decimal import Decimal
 from pathlib import Path
-from dataclasses import replace,asdict
-from collections import Counter
+from dataclasses import asdict
 from .engine import MSK,Rules,Issue,calculate,digest,import_rows,classify
 from .schedule import ScheduleItem,prepare
 from .transport import clients,history,roster,source,rating_writer
@@ -364,6 +362,8 @@ class ClubDesk:
             if (not p.get("artifact") or not p.get("file_hash") or not p.get("raw_events_hash")
                     or p.get("tables") not in (2,3) or (p.get("write_wire") and job["state"]!="verified")):
                 raise ValueError("Нужна сверка исходного расчёта или предыдущего импорта.")
+            if mode=="missing_winner" and job["state"]!="blocked":
+                raise ValueError("Нужен заблокированный расчёт.")
             req={"moved":moved,"anchor":anchor,"mode":mode,
                  "natural":not text.strip().startswith("/"),"prior_state":job["state"],"artifact":p["artifact"],
                  "file_hash":p["file_hash"],"revision":p["revision"],"raw_hash":p["raw_events_hash"]}
@@ -373,7 +373,8 @@ class ClubDesk:
             self.audit(job["id"],sender,"finish_order_requested")
             direction={"finish_after":"позже по вылету (лучше место)",
                        "rank_after":"сразу ниже в итоговом рейтинге (хуже место)",
-                       "rank_swap":"обмен соседних мест в итоговом рейтинге"}[mode]
+                       "rank_swap":"обмен соседних мест в итоговом рейтинге",
+                       "missing_winner":"первое место при пропущенном Finish Game"}[mode]
             reply=f"#{p['tid']}, версия {p['revision']}: {direction}. Проверю участников и подготовлю новый расчёт. Уже опубликованные очки не изменятся до отдельного утверждения."
         except (ValueError,KeyError,TypeError,OSError):
             reply="Не удалось безопасно привязать исправление к актуальному расчёту. Рейтинг не изменён. "+usage
@@ -449,6 +450,9 @@ class ClubDesk:
                     or raw_hash!=p["raw_events_hash"] or p["tables"]!=tables):
                 raise ValueError("finish order source changed")
             prior_state=finish_request["prior_state"]
+            if actor!=self.s.owner_user_id or (finish_request.get("mode")=="missing_winner" and (
+                    prior_state!="blocked" or p.get("write_wire") or p.get("write_receipt") or p.get("correction_baseline"))):
+                raise ValueError("owner and an unpublished blocked report required")
             if prior_state=="verified":
                 if p.get("preview_mode")!="live" or not p.get("write_receipt") or not p.get("write_wire"):
                     raise ValueError("verified publication receipt required")
@@ -465,6 +469,10 @@ class ClubDesk:
             old,planned,patches=propose(self.archive(),p,list(read.pages("/users/")),finish_request["moved"],
                                         finish_request["anchor"],actor,
                                         mode=finish_request.get("mode","finish_after"),natural=finish_request.get("natural",False))
+            if any(x["kind"]=="missing_finishgame" for x in patches) and (
+                    prior_state!="blocked" or p.get("publication_history") or p.get("open_rows")
+                    or old.rules.version!=f"jc:{i}:{p['revision']}"):
+                raise ValueError("missing finish outside the reviewed report")
             tables_actor=old.rules.tables_confirmed_by
             if (tables_actor not in self.reviewers or old.rules.tables!=tables
                     or old.rules.bank_base!=p.get("bank_base") or old.rules.prize_places!=p.get("prize_places")
@@ -486,6 +494,9 @@ class ClubDesk:
         # The approved rule snapshot is independent of historical mutable settings.
         rules=Rules(str(p["tid"]),p["title"],p["description"] or p["title"],f"jc:{i}:{p['revision']}",f"miniapp:{p['source_rule_hash']}; tables:telegram:{tables_actor}; rules:{p.get('mechanics_evidence','description')}",tables,tables_actor,m["knockout_mode"],m["bounty_multiplier"],Decimal(m["rating_multiplier"]),p.get("bank_base"),p.get("prize_places"))
         p["raw_events_hash"]=raw_hash
+        logical=[x for x in p.get("corrections",[]) if x.get("kind")=="missing_finishgame"]
+        if any(x["actor"]!=self.s.owner_user_id for x in logical):
+            raise ValueError("unverified placement")
         events,source_issues=apply_corrections(raw_events,p.get("corrections",[]),start,end)
         source_issues.extend(source_integrity_issues(raw_events,start,end,ops_db=self.db))
         # Keep the canonical raw report; close time is checked independently of event time.
@@ -493,7 +504,7 @@ class ClubDesk:
         open_rows=[x for x in report["items"] if x.get("source_id") in current_ids and not x.get("close_time")]
         for x in open_rows:
             source_issues.append(Issue("open_order",x["order"],"Нет времени закрытия игрового счета"))
-        result=calculate(events,rules,start,end,cards,source_issues=source_issues)
+        result=calculate(events,rules,start,end,cards,source_issues=source_issues,corrections=p.get("corrections",[]))
         if finish_request:
             from .finish_order import assert_same_outcome,summarize
             assert_same_outcome(old,result,list(reversed([x.card for x in planned.players])))
@@ -520,6 +531,10 @@ class ClubDesk:
                     from .finish_order import verify_replacement_preview,verify_preview_result
                     verify_replacement_preview(p["preview"],p["correction_baseline"])
                     verify_preview_result(p["preview"],result,list(read.pages("/users/")))
+                elif any(x.code=="manual_missing_finishgame" and not x.blocking for x in result.issues):
+                    from .finish_order import verify_initial_preview,verify_preview_result
+                    verify_preview_result(p["preview"],result,list(read.pages("/users/")))
+                    verify_initial_preview(p["preview"])
             except Exception as exc:
                 p["preview"]=None
                 from .client import ApiError
@@ -544,7 +559,6 @@ class ClubDesk:
         fh=p["file_hash"]
         if self.archive().file_hash(p["artifact"])!=fh: raise ValueError("Changed review attachment")
         live=p["preview_mode"]=="live"
-        writer=p["preview_mode"]!="read_only"
         open_rows=p["open_rows"]
         n=len(result.issues)
         rows=import_rows(result) if result.publication_ready else ()
@@ -555,7 +569,10 @@ class ClubDesk:
             text+=f"\nЧастичная загрузка: {len(rows)} игроков получат рейтинг в Mini App. Ещё {omitted} участник(ов) без доступного профиля/номера останутся в общем расчёте, банке и местах, но не получат запись в Mini App"+(f" (места: {places})" if places else "")+"."
         if p.get("finish_order_summary"):
             self.queue(f"finish-order-summary:{i}:{p['revision']}",self.s.owner_user_id,p["finish_order_summary"])
-            text+="\nПорядок вылета исправлен локально; изменения — отдельным сообщением."
+            if any(x.code=="manual_missing_finishgame" for x in result.issues):
+                text+="\nПропущенный финиш учтён только в расчёте. Проверь новый банк и места."
+            else:
+                text+="\nПорядок вылета исправлен локально; изменения — отдельным сообщением."
             if p.get("correction_baseline"):
                 text+="\nЭто корректировка ранее опубликованного рейтинга. До утверждения прежние очки остаются в Mini App."
         if result.publication_ready and not open_rows and (not live or p["preview"]):
@@ -625,6 +642,16 @@ class ClubDesk:
         read,stage=clients()
         live=rating_writer()
         writer=live or stage
+        logical_finish=any(x.code=="manual_missing_finishgame" and not x.blocking for x in result.issues)
+        if logical_finish:
+            from .finish_order import verify_initial_preview,verify_preview_result
+            logical=[x for x in p.get("corrections",[]) if x.get("kind")=="missing_finishgame"]
+            if (not owner_policy or len(logical)!=1 or logical[0]["actor"]!=actor
+                    or snapshot.get("corrections")!=p.get("corrections") or not p.get("preview")
+                    or not live or snapshot.get("preview")!=p.get("preview") or p.get("preview_mode")!="live"):
+                raise ValueError("exact archived production preview required")
+            verify_preview_result(p["preview"],result,list(read.pages("/users/")))
+            verify_initial_preview(p["preview"])
         if p.get("correction_baseline"):
             from .finish_order import verify_publication,verify_replacement_preview,verify_preview_result
             if not live or snapshot.get("preview")!=p.get("preview"):
@@ -640,11 +667,19 @@ class ClubDesk:
             self.queue(f"rating-rule-stale:{i}:{p['revision']}",self.s.owner_user_id,"Правила турнира изменились. Старое согласование отменено. /jc_recheck "+str(p["tid"]));return
         report,events=source(read,p["tid"],result.start,result.end)
         raw_hash=digest([asdict(e) for e in events])
+        if any(c.get("kind")=="missing_finishgame" for c in p.get("corrections",[])):
+            if not p.get("write_wire") and (raw_hash!=p["raw_events_hash"] or any(
+                    x.get("rankings_calculated") is not False for x in read.pages(f"/tournaments/{p['tid']}/participants/"))):
+                self.reviews().invalidate(p["tid"],actor)
+                self.save(i,"blocked",p,actor)
+                self.queue(f"rating-source-or-publication-changed:{i}:{p['revision']}",self.s.owner_user_id,
+                           "Источник или состояние публикации изменились. Нужна сверка; импорт не выполнялся.")
+                return
         current_ids={e.source_id for e in events if result.start<=e.time<result.end and classify(e.dish)[0]}
         integrity_issues=source_integrity_issues(events,result.start,result.end,ops_db=self.db)
         events,source_issues=apply_corrections(events,p.get("corrections",[]),result.start,result.end)
         source_issues.extend(integrity_issues)
-        current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues)
+        current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues,corrections=p.get("corrections",[]))
         if not current.publication_ready or raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
             if p.get("write_wire"): raise ValueError("Source changed after possible write; verify receipt")
             self.reviews().invalidate(p["tid"],actor)
@@ -680,11 +715,18 @@ class ClubDesk:
         ok=all(u["user_id"] in regs and Decimal(regs[u["user_id"]]["points"])==u["points"] and Decimal(regs[u["user_id"]]["knockouts"])==u["knockouts"] and ("place" not in u or regs[u["user_id"]].get("place")==u["place"]) for u in p["preview"]["rows"])
         new_ids={x["user_id"] for x in p["preview"]["rows"]}
         ok=ok and all(d["user_id"] in new_ids or (d["user_id"] in regs and Decimal(regs[d["user_id"]]["points"])==0 and Decimal(regs[d["user_id"]]["knockouts"])==0 and not regs[d["user_id"]]["rankings_calculated"]) for d in p["preview"]["delta"])
-        if p["preview"].get("prior_user_totals"):
+        if not logical_finish and p["preview"].get("prior_user_totals"):
             prior={x["user_id"]:x for x in p["preview"]["prior_user_totals"]}
             for d in p["preview"]["delta"]:
                 before=prior[d["user_id"]];actual=read.get(f"/users/{d['user_id']}/")["item"]
                 ok=ok and Decimal(actual["points"])==before["rating"]+d["points_delta"] and Decimal(actual["knockouts"])==before["knockouts"]+d["knockouts_delta"] and actual.get("rating_initial")==before["rating_initial"] and actual.get("knockouts_initial")==before["knockouts_initial"]
+        if logical_finish and ok:
+            from .finish_order import FinishOrderError,verify_initial_totals,verify_publication
+            try:
+                verify_publication(read,p["tid"],p["preview"]["rows"])
+                verify_initial_totals(read,p["preview"])
+            except FinishOrderError:
+                ok=False
         if ok:
             p.pop("correction_baseline",None)
         self.save(i,"verified" if ok else "published",p,actor)

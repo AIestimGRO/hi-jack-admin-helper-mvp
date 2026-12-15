@@ -72,6 +72,27 @@ def resolve_workflow(text,now=None):
         return {"version":VERSION,"kind":"staff_brief","args":{"employee":employee,"day":(now or datetime.now(MSK)).date().isoformat()}}
     intent=classify(x,now)
     if intent:return {"version":VERSION,"kind":"review",**intent}
+    # Resolve only the full request. Keep compound questions with the planner.
+    sales=re.fullmatch(
+        r"(?:(?:покажи|сколько|посчитай|какая|какие)\s+)?(?:продаж[и]?|выручк[аиу])"
+        r"(?:\s+(?:(?:в|по|из)\s+)?(?:iiko|айко|иико))?\s+(?:за\s+)?"
+        r"(вчера|позавчера|последние\s+([1-9]\d?)\s+(?:дня|дней)|\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})"
+        r"(?:\s+(?:в|по|из)\s+(?:iiko|айко|иико))?",x,re.I)
+    if sales:
+        today=(now or datetime.now(MSK)).astimezone(MSK).date()
+        if sales[2]:
+            if int(sales[2])>93:return None
+            start,end=today-timedelta(days=int(sales[2])),today
+        else:
+            raw=sales[1].casefold()
+            try:
+                start=(today-timedelta(days=1 if raw=="вчера" else 2)
+                       if raw in ("вчера","позавчера") else parse_day(raw,today))
+            except ValueError:return None
+            if start>=today:return None
+            end=start+timedelta(days=1)
+        return {"version":VERSION,"kind":"read","tool":"sales_period",
+                "args":{"start":start.isoformat(),"end":end.isoformat()}}
     for pattern,tool,args in READS:
         if re.fullmatch(pattern,x,re.I):
             return {"version":VERSION,"kind":"read","tool":tool,"args":dict(args)}
@@ -110,6 +131,24 @@ def native_record(db,update,command,now):
     db.execute("INSERT OR IGNORE INTO agent_native_routes(update_id,command,created) VALUES(?,?,?)",(update,command.split()[0],now))
 
 def text_data(tool,data):
+    if tool=="sales_period":
+        from .iiko_analytics import fmt,number
+        first=date.fromisoformat(data["start"])
+        last=date.fromisoformat(data["end_exclusive"])-timedelta(days=1)
+        period=first.strftime("%d.%m.%Y") if first==last else f"{first:%d.%m.%Y} – {last:%d.%m.%Y}"
+        if not data["complete"]:
+            return f"iiko за {period}. Есть данные за {data['covered_days']} из {data['expected_days']} дней. Полный итог пока недоступен."
+        totals=data.get("totals") or {}
+        lines=[f"iiko за {period}"]
+        for label,key in [("Продажи после скидок","DishDiscountSumInt"),("Возвраты","DishReturnSum"),
+                          ("Себестоимость","ProductCostBase.ProductCost")]:
+            value=number(totals.get(key))
+            lines.append(label+" — "+(fmt(value)+" ₽" if value is not None else "нет данных"))
+        if data.get("as_of_moscow"):
+            when=datetime.fromisoformat(data["as_of_moscow"])
+            label="Самая ранняя выгрузка" if data.get("latest_capture_moscow")!=data["as_of_moscow"] else "Выгрузка"
+            lines.append(f"{label} {when:%d.%m.%Y в %H:%M} МСК.")
+        return "\n".join(lines)
     if tool=="tasks":
         rows=data["items"]
         body="Открытые поручения:\n"+"\n".join(f"#{r['id']} — {r['summary']} · {r['operational_status']} · {r.get('assignee') or 'исполнитель не указан'}" for r in rows) if rows else "Открытых реальных поручений в локальном списке нет."
