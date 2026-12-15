@@ -521,8 +521,9 @@ class ClubDesk:
                     verify_replacement_preview(p["preview"],p["correction_baseline"])
                     verify_preview_result(p["preview"],result,list(read.pages("/users/")))
                 elif any(x.code=="manual_missing_finishgame" and not x.blocking for x in result.issues):
-                    from .finish_order import verify_preview_result
+                    from .finish_order import verify_initial_preview,verify_preview_result
                     verify_preview_result(p["preview"],result,list(read.pages("/users/")))
+                    verify_initial_preview(p["preview"])
             except Exception as exc:
                 p["preview"]=None
                 from .client import ApiError
@@ -628,6 +629,13 @@ class ClubDesk:
         read,stage=clients()
         live=rating_writer()
         writer=live or stage
+        logical_finish=any(x.code=="manual_missing_finishgame" and not x.blocking for x in result.issues)
+        if logical_finish:
+            from .finish_order import verify_initial_preview,verify_preview_result
+            if not live or snapshot.get("preview")!=p.get("preview") or p.get("preview_mode")!="live":
+                raise ValueError("exact archived production preview required")
+            verify_preview_result(p["preview"],result,list(read.pages("/users/")))
+            verify_initial_preview(p["preview"])
         if p.get("correction_baseline"):
             from .finish_order import verify_publication,verify_replacement_preview,verify_preview_result
             if not live or snapshot.get("preview")!=p.get("preview"):
@@ -696,6 +704,13 @@ class ClubDesk:
             for d in p["preview"]["delta"]:
                 before=prior[d["user_id"]];actual=read.get(f"/users/{d['user_id']}/")["item"]
                 ok=ok and Decimal(actual["points"])==before["rating"]+d["points_delta"] and Decimal(actual["knockouts"])==before["knockouts"]+d["knockouts_delta"] and actual.get("rating_initial")==before["rating_initial"] and actual.get("knockouts_initial")==before["knockouts_initial"]
+        if logical_finish and ok:
+            from .finish_order import FinishOrderError,verify_initial_totals,verify_publication
+            try:
+                verify_publication(read,p["tid"],p["preview"]["rows"])
+                verify_initial_totals(read,p["preview"])
+            except FinishOrderError:
+                ok=False
         if ok:
             p.pop("correction_baseline",None)
         self.save(i,"verified" if ok else "published",p,actor)
