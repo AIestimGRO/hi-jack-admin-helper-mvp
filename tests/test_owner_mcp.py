@@ -116,7 +116,7 @@ class OwnerMCPTests(unittest.TestCase):
                              "jack_rating_publication", "jack_iiko_stock", "jack_supply_plan",
                              "jack_sales_period", "jack_rating_period", "jack_rating_report",
                              "jack_rating_issues", "jack_rating_player", "jack_preview_resolution",
-                             "jack_jackside_summary"}
+                             "jack_jackside_summary", "jack_iiko_report"}
             assert all(t["annotations"]["readOnlyHint"] for t in listed.json()["result"]["tools"])
             args = {"name": "jack_read_knowledge", "arguments": {"key": "sample_rule"}}
             result = rpc("tools/call", args, token).json()["result"]
@@ -138,6 +138,15 @@ class OwnerMCPTests(unittest.TestCase):
                 plan = rpc("tools/call", plan_args, supply_token).json()["result"]
                 assert not plan.get("isError")
                 invoke.assert_called_once_with("supply_plan", {}, {"actor": 1})
+                invoke.reset_mock()
+                combined = {"name": "jack_iiko_report", "arguments": {"kind": "finance"}}
+                for claim in ("supply:read", "finance:read"):
+                    denied = rpc("tools/call", combined, self.token(scope=f"{CONNECT} {claim}")).json()["result"]
+                    assert denied.get("isError")
+                    assert not invoke.called
+                enough = self.token(scope=f"{CONNECT} supply:read finance:read")
+                assert not rpc("tools/call", combined, enough).json()["result"].get("isError")
+                invoke.assert_called_once_with("iiko_summary", {"kind": "finance"}, {"actor": 1})
             with closing(Store(self.path).conn) as db:
                 db.execute("UPDATE owner_adapter_bindings SET active=0")
                 db.commit()

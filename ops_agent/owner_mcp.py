@@ -156,6 +156,8 @@ def build_server(settings, config):
         _, scopes = verifier.decode(token.token)
         if scope not in scopes:
             raise CoreRejected("scope_denied")
+        if method == "read_domain" and args[0] == "iiko_report" and "supply:read" not in scopes:
+            raise CoreRejected("scope_denied")
         if scope not in READ_SCOPES and not config.writes:
             raise CoreRejected("writes_disabled")
         # Each tool gets its own SQLite connection in its own thread.
@@ -297,6 +299,13 @@ def build_server(settings, config):
         """
         return invoke("club:read", "read_domain", "rating_resolution_preview",
                       {"tournament_id": tournament_id, "revision": revision, "selections": selections})
+
+    @tool("finance:read", read=True, extra_scopes=("supply:read",))
+    def jack_iiko_report(kind: str = "daily") -> dict:
+        """Read cached daily operations or finance (account movements). Check timestamps and gaps.
+        Do not add together different accounts or report net profit from sales alone.
+        """
+        return invoke("finance:read", "read_domain", "iiko_report", {"kind": kind})
 
     @tool("finance:read", read=True)
     def jack_jackside_summary() -> dict:

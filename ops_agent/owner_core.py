@@ -21,7 +21,7 @@ DOMAIN_READS={
     "rating_jobs": "club:read", "rating_publication": "club:read",
     "rating_period": "club:read", "rating_issues": "club:read",
     "rating_identity_lookup": "club:read", "rating_resolution_preview": "club:read",
-    "jackside_summary": "finance:read",
+    "jackside_summary": "finance:read", "iiko_report": "finance:read",
     "iiko_summary": "supply:read", "supply_plan": "supply:read",
     "sales_period": "finance:read", "knowledge": "knowledge:read",
 }
@@ -232,18 +232,25 @@ class OwnerCore:
 
     def read_domain(self,credential,name,args):
         scope=DOMAIN_READS.get(name) if isinstance(name,str) else None
+        combined = name == "iiko_report"
+        if combined:
+            if not isinstance(args, dict) or set(args) != {"kind"} or args["kind"] not in ("daily", "finance"):
+                raise CoreRejected("tool_unavailable")
+            name = "iiko_summary"
         tool=REGISTRY.get(name) if scope else None
         if not tool or tool.effect!="read":
             raise CoreRejected("tool_unavailable")
         # Financial summaries require a distinct scope; stock/price access does
         # not imply permission to read finance or turnover.
-        if name=="iiko_summary":
+        if name=="iiko_summary" and not combined:
             if not isinstance(args,dict) or args.get("kind") not in ("stock","stock_raw","prices"):
                 raise CoreRejected("tool_unavailable")
         verified=self._identity(credential)
         with self.db:
             self.db.execute("BEGIN")
             binding=self._binding(verified,scope)
+            if combined:
+                self._binding(verified, "supply:read")
         try:
             # Do not keep a SQLite transaction open during external API reads.
             # DomainTools uses the existing validation, read client and limits.
@@ -253,7 +260,10 @@ class OwnerCore:
         # A revoked or changed binding must not disclose a just-fetched result.
         with self.db:
             self.db.execute("BEGIN")
-            current=self._binding(self._identity(credential),scope)
+            refreshed = self._identity(credential)
+            current=self._binding(refreshed,scope)
+            if combined:
+                self._binding(refreshed, "supply:read")
             if (current["id"],current["version"],current["scopes"])!=(binding["id"],binding["version"],binding["scopes"]):
                 raise CoreRejected("binding_changed")
         return value
