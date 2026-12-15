@@ -84,9 +84,9 @@ class JWTVerifier:
                     or type(data["iat"]) is not int or type(data["exp"]) is not int
                     or not 0 < data["exp"] - data["iat"] <= 3600):
                 raise ValueError("invalid claims")
-            \x23 The configured issuer may use the signed Authelia-style scp
-            \x23 array instead of scope (space-delimited). Never union claims
-            \x23 or infer permissions: if both exist, they must agree exactly.
+            # The configured issuer may use the signed Authelia-style scp
+            # array instead of scope (space-delimited). Never union claims
+            # or infer permissions: if both exist, they must agree exactly.
             scope_sets = []
             if "scope" in data:
                 raw = data["scope"]
