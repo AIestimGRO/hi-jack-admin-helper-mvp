@@ -225,3 +225,72 @@ def test_an_orphaned_receipt_denies_a_new_challenge(pair):
     db.commit()
     with pytest.raises(CoreRejected):
         issue()
+
+
+def test_club_consent_intersects_oauth_and_allows_downgrade_and_revoke(pair, monkeypatch):
+    from ops_agent.owner_core import DomainTools
+    db, core, post, issue, user, auth = pair
+    post(confirm(preview(post, issue())))
+    monkeypatch.setattr(DomainTools, "invoke", lambda self, name, args, step: {"name": name})
+    full = replace(user, scopes=user.scopes | {"finance:read", "mission:create"})
+    reader = OwnerCore(core.s, core.store, lambda _: full)
+    with pytest.raises(CoreRejected):
+        reader.read_domain("token", "sales_period", {})
+    post({"action": "preview-club"}, expected=409)
+    session = signed(extra={"query_id": "read-club"})
+    view = post({"action": "preview-club"}, session)
+    assert view["operation"] == "club"
+    assert set(view["scope"].split()) == {"mission:read", "tasks:read", "club:read",
+                                         "supply:read", "finance:read", "knowledge:read"}
+    post({**confirm(view), "operation": "operate"}, session, 409)
+    post({**confirm(view), "scope": "mission:create"}, session, 409)
+    post(confirm(view), signed(extra={"query_id": "other"}), 409)
+    assert post(confirm(view), session)["version"] == 2
+    assert post(confirm(view), session)["version"] == 2
+    assert reader.read_domain("token", "sales_period", {}) == {"name": "sales_period"}
+    with pytest.raises(CoreRejected):
+        core.read_domain("token", "sales_period", {})
+    with pytest.raises(CoreRejected):
+        reader._binding(reader._identity("token"), "mission:create")
+    down = signed(extra={"query_id": "downgrade"})
+    v = post({"action": "preview-basic"}, down)
+    assert post(confirm(v), down)["scope"] == "mission:read"
+    post(confirm(view), session, 409)
+    assert core.list_missions("fixture") == []
+    with pytest.raises(CoreRejected):
+        reader.read_domain("token", "sales_period", {})
+    off = signed(extra={"query_id": "revoke"})
+    assert post(confirm(post({"action": "preview-revoke"}, off)), off)["state"] == "revoked"
+    with pytest.raises(CoreRejected):
+        core.list_missions("fixture")
+    assert [r[0] for r in db.execute("SELECT operation FROM owner_link_audit ORDER BY version")] == [
+        "link", "club", "basic", "revoke"]
+
+
+def test_operator_requires_fresh_matching_oauth_and_separate_signed_receipt(pair):
+    from ops_agent import owner_pairing as p
+    db, core, post, issue, user, auth = pair
+    post(confirm(preview(post, issue())))
+    session = signed(extra={"query_id": "operator"})
+    post({"action": "preview-operate"}, session, 409)
+    with pytest.raises(CoreRejected):
+        p.challenge(core, "token", operation="operate")
+    full = replace(user, scopes=user.scopes | set(p.PROFILES["operate"]))
+    for who in (replace(full, subject="other"), replace(full, client="other"),
+                replace(full, expires=int(time.time()) - 1)):
+        with pytest.raises(CoreRejected):
+            p.challenge(OwnerCore(core.s, core.store, lambda _: who), "token", operation="operate")
+    writer = OwnerCore(core.s, core.store, lambda _: full)
+    proof = p.challenge(writer, "write-token", operation="operate")
+    post({"action": "preview", "code": proof["code"]}, session, 409)
+    view = post({"action": "preview-operate", "code": proof["code"]}, session)
+    with pytest.raises(CoreRejected):
+        writer._binding(writer._identity("token"), "mission:create")
+    assert post(confirm(view), session)["version"] == 2
+    writer._binding(writer._identity("token"), "mission:create")
+    with pytest.raises(CoreRejected):
+        core._binding(core._identity("token"), "mission:create")
+    db.execute("UPDATE owner_link_audit SET scope='mission:read' WHERE version=2")
+    db.commit()
+    with pytest.raises(CoreRejected):
+        writer.list_missions("token")
