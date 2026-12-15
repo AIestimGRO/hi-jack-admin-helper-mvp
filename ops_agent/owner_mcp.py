@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass
 import logging
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -50,8 +51,9 @@ class OAuthConfig:
     def __post_init__(self):
         https_url(self.issuer)
         resource = https_url(self.resource)
-        if resource.path != "/mcp":
-            raise ValueError("resource must end in /mcp")
+        if resource.path != "/mcp" and not re.fullmatch(
+                r"/v1/mcp/tunnel_(?:[a-z0-9]{4}_)?[a-z0-9]{32}", resource.path):
+            raise ValueError("explicit MCP resource path required")
         if not self.clients or any(not isinstance(c, str) or not c or len(c) > 500 for c in self.clients):
             raise ValueError("explicit OAuth client allowlist required")
         key = serialization.load_pem_public_key(self.public_key)
@@ -263,14 +265,38 @@ def build_server(settings, config):
     return mcp
 
 
-def build_app(settings, config):
-    host = https_url(config.resource).netloc
+def build_app(settings, config, *, loopback_port=None):
+    """Keep the upstream audience distinct from the private HTTP hop.
+
+    Secure MCP Tunnel rewrites protected-resource discovery to the tunnel
+    endpoint. Configure its exact verified HTTPS resource, never infer an
+    audience from forwarded headers. Private listener accepts only its own host.
+    """
+    parsed = https_url(config.resource)
+    if loopback_port is not None and (type(loopback_port) is not int
+                                      or not 1024 <= loopback_port <= 65535):
+        raise ValueError("invalid private listener port")
+    host = parsed.netloc if loopback_port is None else f"127.0.0.1:{loopback_port}"
     security = TransportSecuritySettings(allowed_hosts=[host], allowed_origins=[])
-    return build_server(settings, config).streamable_http_app(
+    app = build_server(settings, config).streamable_http_app(
         stateless_http=True, json_response=True, transport_security=security,
         max_request_body_size=32768,
     )
+    if loopback_port is None:
+        return app
+    # The SDK mounts PRMD at the advertised resource path. The tunnel probes
+    # the configured private /mcp URL and root well-known route. Map exactly
+    # those GET aliases, without changing token claims or RPC routes.
+    prefix = "/.well-known/oauth-protected-resource"
+    metadata = prefix + parsed.path
 
+    async def private_app(scope, receive, send):
+        if scope["type"] == "http" and scope.get("method") == "GET" and scope.get("path") in (
+                prefix, prefix + "/mcp"):
+            scope = {**scope, "path": metadata, "raw_path": metadata.encode("ascii")}
+        await app(scope, receive, send)
+
+    return private_app
 
 def main():
     if os.getenv("HJOPS_OWNER_MCP_ENABLED") != "true":
@@ -282,8 +308,9 @@ def main():
         writes=os.getenv("HJOPS_OWNER_MCP_WRITES") == "true",
     )
     import uvicorn
-    uvicorn.run(build_app(Settings.from_env(), config), host="127.0.0.1",
-                port=int(os.environ["HJOPS_OWNER_MCP_PORT"]), access_log=False)
+    port = int(os.environ["HJOPS_OWNER_MCP_PORT"])
+    uvicorn.run(build_app(Settings.from_env(), config, loopback_port=port), host="127.0.0.1",
+                port=port, access_log=False)
 
 
 if __name__ == "__main__":
