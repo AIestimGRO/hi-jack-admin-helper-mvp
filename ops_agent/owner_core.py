@@ -19,10 +19,13 @@ DOMAIN_READS={
     "tasks": "tasks:read", "task_snapshot": "tasks:read",
     "tournaments": "club:read", "tournament_details": "club:read",
     "rating_jobs": "club:read", "rating_publication": "club:read",
+    "rating_period": "club:read", "rating_issues": "club:read",
+    "rating_identity_lookup": "club:read", "rating_resolution_preview": "club:read",
+    "jackside_summary": "finance:read", "iiko_report": "finance:read",
     "iiko_summary": "supply:read", "supply_plan": "supply:read",
     "sales_period": "finance:read", "knowledge": "knowledge:read",
 }
-SCOPES=frozenset({"mission:read","mission:create","mission:clarify","mission:decide",
+SCOPES=frozenset({"rating:prepare","rating:publish","supply:refresh","mission:read","mission:create","mission:clarify","mission:decide",
                   "mission:approve","knowledge:read",*DOMAIN_READS.values()})
 CHANNELS=frozenset({"telegram","chatgpt","control"})
 REQUEST_ID=re.compile(r"[A-Za-z0-9_-]{16,128}")
@@ -65,6 +68,10 @@ def schema(db):
         created REAL NOT NULL,PRIMARY KEY(owner_id,request_id),
         FOREIGN KEY(mission_id) REFERENCES agent_missions(id))""")
 
+    db.execute("""CREATE TABLE IF NOT EXISTS owner_rating_requests(
+        owner_id INTEGER NOT NULL,request_id TEXT NOT NULL,binding_id INTEGER NOT NULL,
+        binding_version INTEGER NOT NULL,action TEXT NOT NULL,payload_hash TEXT NOT NULL,
+        response TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(owner_id,request_id))""")
     from .owner_pairing import schema as pairing_schema
     pairing_schema(db)
 
@@ -132,6 +139,74 @@ class OwnerCore:
             value["prompt"]={"text":prompt["text"],"binding":row["prompt_hash"],"actions":actions}
         return value
 
+    def effective_access(self, credential, allow_writes):
+        from .owner_pairing import READ
+        identity = self._identity(credential)
+        with self.db:
+            self.db.execute("BEGIN")
+            row = self._binding(identity, "mission:read")
+            approved = set(json.loads(row["scopes"]))
+            actual = sorted(scope for scope in approved & identity[0].scopes
+                            if scope in READ or (allow_writes and identity[0].expires - identity[0].issued <= 900))
+            return {"version": row["version"], "owner_permissions": sorted(approved),
+                    "effective_permissions": actual, "server_writes": bool(allow_writes),
+                    "missing_oauth_permissions": sorted(approved - identity[0].scopes),
+                    "business_actions_require_confirmation": True}
+
+    def request_operator_access(self, credential):
+        from .owner_pairing import challenge
+        return challenge(self, credential, operation="operate")
+
+    def rating_report(self, credential, tournament_id):
+        from .owner_ratings import report
+        return report(self, credential, tournament_id)
+
+    def rating_action(self, credential, request_id, tournament_id, action, args):
+        from .owner_ratings import action_request
+        return action_request(self, credential, request_id, tournament_id, action, args)
+
+    def refresh_iiko(self, credential, request_id):
+        import sqlite3
+        from contextlib import closing
+        from .iiko_scheduler import request_refresh
+        initial = self._binding(self._identity(credential), "supply:refresh")
+        if not (isinstance(request_id, str) and REQUEST_ID.fullmatch(request_id) and self.s.sending_enabled):
+            raise CoreRejected("request_id_invalid")
+        desk = DomainTools(self.s, self.store).domain().iiko
+        if not desk.enabled or not desk.path.is_file():
+            raise CoreRejected("iiko_unavailable")
+        key = "owner-" + hash_value([self.s.owner_user_id, initial["id"], request_id])
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            current = self._binding(self._identity(credential), "supply:refresh")
+            if (initial["id"], initial["version"]) != (current["id"], current["version"]):
+                raise CoreRejected("binding_changed")
+            with closing(sqlite3.connect(desk.path.as_uri()+"?mode=rw", uri=True, timeout=5)) as db:
+                request_refresh(db, desk.org, key)
+                row = db.execute("""SELECT status,requested_at,finished_at FROM iiko_manual_refresh
+                    WHERE organization_id=? AND request_id=?""", (desk.org, key)).fetchone()
+            return {"status": row[0] if row else "another_refresh_pending",
+                    "requested_at": row[1] if row else None, "finished_at": row[2] if row else None,
+                    "coverage": "stock_and_catalog_only"}
+
+    def prepare_tournament(self, credential, request_id, title, day, start_moscow):
+        from datetime import date, datetime, timedelta
+        from .jackclub.engine import MSK
+        try:
+            target = date.fromisoformat(day)
+        except (ValueError, TypeError):
+            raise CoreRejected("tournament_day_invalid") from None
+        today = datetime.now(MSK).date()
+        if (not today <= target <= today + timedelta(days=60) or day != target.isoformat()
+                or not safe_text(title, 64) or not re.fullmatch(r"[\w.,!? +()/'&-]+", title)
+                or not isinstance(start_moscow, str)
+                or start_moscow and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", start_moscow)):
+            raise CoreRejected("tournament_parameters_invalid")
+        at = (" в " + start_moscow + " МСК") if start_moscow else ""
+        goal = (f"Создай турнир {title.strip()} на {day}{at}. Проверь дубли в расписании. "
+                "Покажи образец и все изменения для моего подтверждения перед созданием.")
+        return self.create_mission(credential, request_id, goal)
+
     def get_mission(self,credential,id):
         verified=self._identity(credential)
         with self.db:
@@ -157,18 +232,25 @@ class OwnerCore:
 
     def read_domain(self,credential,name,args):
         scope=DOMAIN_READS.get(name) if isinstance(name,str) else None
+        combined = name == "iiko_report"
+        if combined:
+            if not isinstance(args, dict) or set(args) != {"kind"} or args["kind"] not in ("daily", "finance"):
+                raise CoreRejected("tool_unavailable")
+            name = "iiko_summary"
         tool=REGISTRY.get(name) if scope else None
         if not tool or tool.effect!="read":
             raise CoreRejected("tool_unavailable")
         # Financial summaries require a distinct scope; stock/price access does
         # not imply permission to read finance or turnover.
-        if name=="iiko_summary":
+        if name=="iiko_summary" and not combined:
             if not isinstance(args,dict) or args.get("kind") not in ("stock","stock_raw","prices"):
                 raise CoreRejected("tool_unavailable")
         verified=self._identity(credential)
         with self.db:
             self.db.execute("BEGIN")
             binding=self._binding(verified,scope)
+            if combined:
+                self._binding(verified, "supply:read")
         try:
             # Do not keep a SQLite transaction open during external API reads.
             # DomainTools uses the existing validation, read client and limits.
@@ -178,7 +260,10 @@ class OwnerCore:
         # A revoked or changed binding must not disclose a just-fetched result.
         with self.db:
             self.db.execute("BEGIN")
-            current=self._binding(self._identity(credential),scope)
+            refreshed = self._identity(credential)
+            current=self._binding(refreshed,scope)
+            if combined:
+                self._binding(refreshed, "supply:read")
             if (current["id"],current["version"],current["scopes"])!=(binding["id"],binding["version"],binding["scopes"]):
                 raise CoreRejected("binding_changed")
         return value

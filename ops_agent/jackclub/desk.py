@@ -123,6 +123,12 @@ def mechanics(title,description):
     avangard=bool(re.search(r"авангард|avangard|(?:рейтинг\w*\s*)?\+\s*20\s*%",s))
     return {"knockout_mode":"ko" if ko else "bounty","bounty_multiplier":2 if double else 1,"rating_multiplier":"1.2" if avangard else "1"}
 
+def rating_input(tid,start,end,t):
+    """Common Mini App rules snapshot for both owner interfaces."""
+    if t["status"]!="INACTIVE": raise ValueError("Tournament not finished")
+    description=t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))
+    return {"tid":tid,"title":t["title"],"description":description.strip(),"start":start.isoformat(),"end":end.isoformat(),"source_rule_hash":digest({"title":t["title"],"description":description.strip()}),"mechanics":mechanics(t["title"],description),"revision":0}
+
 class ClubDesk:
     def __init__(self,settings,store,analyzer):
         self.s,self.store,self.db,self.analyzer=settings,store,store.conn,analyzer
@@ -215,9 +221,7 @@ class ClubDesk:
     def begin_rating(self,tid,start,end,actor):
         if start.tzinfo is None or end.tzinfo is None or end<=start or end>datetime.now(MSK): raise ValueError("invalid review window")
         read,_=clients();t=read.get(f"/tournaments/{tid}/")["item"]
-        if t["status"]!="INACTIVE": raise ValueError("Tournament not finished")
-        description=t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))
-        p={"tid":tid,"title":t["title"],"description":description.strip(),"start":start.isoformat(),"end":end.isoformat(),"source_rule_hash":digest({"title":t["title"],"description":description.strip()}),"mechanics":mechanics(t["title"],description),"revision":0}
+        p=rating_input(tid,start,end,t)
         for old in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating' ORDER BY id DESC").fetchall():
             previous=json.loads(old[1])
             if previous.get("tid")!=tid or old[2]=="superseded": continue
