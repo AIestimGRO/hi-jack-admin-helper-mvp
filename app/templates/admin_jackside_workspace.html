@@ -9,6 +9,9 @@
       <p class="muted">Квизы, выпуски и повторный запуск — в одном месте. В один день можно запланировать несколько независимых выпусков.</p>
     </div>
     <div class="ia-page-actions">
+      {% if request.app.state.daily_review_enabled and request.session.get("admin_access_role") == "master" %}
+      <a class="ia-quiet-link" href="/master/jackside/daily">Квиз из ChatGPT</a>
+      {% endif %}
       <a class="ia-quiet-link" href="/master/jackside-issues">Расширенный режим</a>
       <button class="primary ia-primary-action" type="button" data-open-release>Новый выпуск</button>
     </div>
