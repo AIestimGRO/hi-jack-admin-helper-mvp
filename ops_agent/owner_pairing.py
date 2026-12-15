@@ -14,6 +14,22 @@ from .owner_core import CoreRejected
 
 SCOPE = "mission:read"
 WINDOW = 300
+READ = (SCOPE, "knowledge:read", "tasks:read", "club:read", "supply:read", "finance:read")
+WRITE = ("mission:create", "mission:clarify", "mission:decide", "mission:approve",
+         "rating:prepare", "rating:publish", "supply:refresh")
+PROFILES = {"link": (SCOPE,), "basic": (SCOPE,), "club": READ,
+            "operate": READ + WRITE, "revoke": (SCOPE,)}
+
+
+def grant(op):
+    if op not in PROFILES:
+        conflict()
+    return " ".join(PROFILES[op])
+
+
+def prior_hash(current, operation):
+    return hash_value([current["id"], current["version"], current["scopes"], operation, grant(operation)])
+
 
 
 def schema(db):
@@ -42,7 +58,8 @@ def check_binding(db, row, identity, scope):
     if managed or db.execute("SELECT 1 FROM owner_link_audit WHERE binding_id=?", (row["id"],)).fetchone():
         current = binding(db, row["owner_id"])
         if (not current or current["id"] != row["id"] or current["audience_hash"] != audience(identity)
-                or scope != SCOPE):
+                or scope not in identity.scopes or "jack:connect" not in identity.scopes
+                or not identity.issued <= time.time() < identity.expires):
             raise CoreRejected("scope_denied")
 
 
@@ -62,11 +79,17 @@ def binding(db, owner):
     row = rows[0]
     latest = db.execute("""SELECT * FROM owner_link_audit WHERE binding_id=?
         ORDER BY version DESC LIMIT 1""", (row["id"],)).fetchone()
-    if (not latest or latest["identity_hash"] != row["identity_hash"]
+    first = db.execute("SELECT * FROM owner_link_audit WHERE binding_id=? AND version=1",
+                       (row["id"],)).fetchone()
+    if (not latest or not first or first["operation"] != "link" or first["scope"] != SCOPE
+            or first["identity_hash"] != row["identity_hash"] or first["owner_id"] != owner
+            or first["audience_hash"] != latest["audience_hash"] or latest["identity_hash"] != row["identity_hash"]
             or "pairing_audience" not in row.keys() or row["pairing_audience"] != latest["audience_hash"]
             or latest["owner_id"] != owner or latest["version"] != row["version"]
-            or latest["operation"] != ("link" if row["active"] else "revoke")
-            or latest["scope"] != SCOPE or row["scopes"] != json.dumps([SCOPE])):
+            or bool(row["active"]) != (latest["operation"] != "revoke")
+            or (row["version"] == 1) != (latest["operation"] == "link")
+            or latest["scope"] != grant(latest["operation"])
+            or row["scopes"] != json.dumps(PROFILES[latest["operation"]])):
         conflict()
     return dict(row, audience_hash=latest["audience_hash"])
 
@@ -80,14 +103,14 @@ def status(row):
         return {"state": "unlinked"}
     return {"state": "active" if row["active"] else "revoked",
             "fingerprint": fingerprint(row["identity_hash"], row["audience_hash"]),
-            "scope": SCOPE, "version": row["version"]}
+            "scope": " ".join(json.loads(row["scopes"])), "version": row["version"]}
 
 
 def pending(db, owner):
     return db.execute("SELECT * FROM owner_link_pending WHERE owner_id=?", (owner,)).fetchone()
 
 
-def challenge(core, credential):
+def challenge(core, credential, *, operation="link"):
     """Record a verified login attempt only. Never grant, renew or replace a binding."""
     identity, key = core._identity(credential)
     owner, db = core.s.owner_user_id, core.db
@@ -99,18 +122,29 @@ def challenge(core, credential):
                 or SCOPE not in identity.scopes or "jack:connect" not in identity.scopes
                 or not identity.issued <= now < identity.expires
                 or identity.expires - identity.issued > 900
-                or binding(db, owner) or db.execute(
-                    "SELECT 1 FROM owner_adapter_bindings WHERE identity_hash=?", (key,)).fetchone()):
+                or operation not in ("link", "operate")):
             conflict()
+        current = binding(db, owner)
+        if operation == "link":
+            if current or db.execute(
+                    "SELECT 1 FROM owner_adapter_bindings WHERE identity_hash=?", (key,)).fetchone():
+                conflict()
+            proof = hash_value(["owner-link", credential])
+        else:
+            if (not current or not current["active"] or current["identity_hash"] != key
+                    or current["audience_hash"] != target
+                    or not set(PROFILES[operation]) <= identity.scopes
+                    or current["scopes"] == json.dumps(PROFILES[operation])):
+                conflict()
+            proof = hash_value(["owner-operate", credential, prior_hash(current, operation)])
         row = pending(db, owner)
-        proof = hash_value(["owner-link", credential])
         if row and row["expires"] <= now:
             if row["proof_hash"] == proof:
                 conflict()  # A timed-out proof cannot mint another request.
             db.execute("DELETE FROM owner_link_pending WHERE owner_id=?", (owner,))
             row = None
         if row and (row["identity_hash"] != key or row["audience_hash"] != target
-                    or row["operation"] != "link" or row["proof_hash"] != proof or row["issued"] > now):
+                    or row["operation"] != operation or row["proof_hash"] != proof or row["issued"] > now):
             conflict()
         nonce = row["nonce"] if row else secrets.token_hex(24)
         # Repeated delivery of the same verified login returns the same comparison
@@ -120,16 +154,16 @@ def challenge(core, credential):
         if not row:
             db.execute("""INSERT INTO owner_link_pending
                 (owner_id,operation,identity_hash,audience_hash,nonce,proof_hash,code_hash,issued,expires,proof_end)
-                VALUES(?,'link',?,?,?,?,?,?,?,?)""",
-                       (owner, key, target, nonce, proof, hash_value(code), now, expires, identity.expires))
-        return {"state": "owner_confirmation_required", "code": code, "scope": SCOPE,
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                       (owner, operation, key, target, nonce, proof, hash_value(code), now, expires, identity.expires))
+        return {"state": "owner_confirmation_required", "code": code, "scope": grant(operation),
                 "fingerprint": fingerprint(key, target), "expires": row["expires"] if row else expires}
 
 
 def preview_digest(row, session, ticket):
     return hash_value([row[k] for k in ("owner_id", "operation", "identity_hash", "audience_hash",
                                         "nonce", "proof_hash", "issued", "expires", "proof_end")]
-                      + [session, SCOPE, ticket])
+                      + [session, grant(row["operation"]), ticket])
 
 
 def valid_request(row, current, now):
@@ -138,8 +172,9 @@ def valid_request(row, current, now):
     if row["operation"] == "link":
         if current:
             conflict()
-    elif (row["operation"] != "revoke" or not current or current["active"] != 1
-          or current["version"] != 1 or current["identity_hash"] != row["identity_hash"]
+    elif (row["operation"] not in PROFILES or not current or current["active"] != 1
+          or current["identity_hash"] != row["identity_hash"]
+          or (row["operation"] != "operate" and row["proof_hash"] != prior_hash(current, row["operation"]))
           or current["audience_hash"] != row["audience_hash"]):
         conflict()
 
@@ -154,14 +189,18 @@ def decide(db, owner, session, stamp, body):
         if not 0 <= now - stamp < WINDOW:
             conflict()
         current = binding(db, owner)
-        if body == {"action": "status"}:
-            return status(current)
         row = pending(db, owner)
+        if body == {"action": "status"}:
+            state = status(current)
+            if (row and current and current["active"] and row["operation"] == "operate"
+                    and row["issued"] <= now < min(row["expires"], row["proof_end"])):
+                state["operator_pending"] = True
+            return state
         prior = db.execute("SELECT * FROM owner_link_audit WHERE session_hash=?", (session,)).fetchone()
         if body.get("action") == "confirm":
             ticket = body.get("ticket")
             op = body.get("operation")
-            if (set(body) != {"action", "operation", "ticket"} or op not in ("link", "revoke")
+            if (set(body) != {"action", "operation", "ticket"} or not isinstance(op, str) or op not in PROFILES
                     or not isinstance(ticket, str) or not re.fullmatch("[0-9a-f]{64}", ticket)):
                 conflict()
             digest = hash_value([op, ticket])
@@ -189,38 +228,43 @@ def decide(db, owner, session, stamp, body):
                                  (key, owner, json.dumps([SCOPE]), row["audience_hash"])).lastrowid
                 version = 1
             else:
-                bid, version = current["id"], 2
-                if db.execute("""UPDATE owner_adapter_bindings SET active=0,version=2
-                    WHERE id=? AND owner_id=? AND active=1 AND version=1 AND identity_hash=?""",
-                              (bid, owner, key)).rowcount != 1:
+                bid, version = current["id"], current["version"] + 1
+                if db.execute("""UPDATE owner_adapter_bindings SET active=?,version=?,scopes=?
+                    WHERE id=? AND owner_id=? AND active=1 AND version=? AND identity_hash=?""",
+                              (int(op != "revoke"), version, json.dumps(PROFILES[op]),
+                               bid, owner, current["version"], key)).rowcount != 1:
                     conflict()
             db.execute("""INSERT INTO owner_link_audit
                 (binding_id,version,owner_id,operation,scope,identity_hash,audience_hash,session_hash,ticket_hash,confirmed)
                 VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                       (bid, version, owner, op, SCOPE, key, row["audience_hash"], session, digest, now))
+                       (bid, version, owner, op, grant(op), key, row["audience_hash"], session, digest, now))
             db.execute("DELETE FROM owner_link_pending WHERE owner_id=?", (owner,))
             return status(binding(db, owner))
 
         if prior:
             conflict()
-        if body == {"action": "preview-revoke"}:
-            if not current or current["active"] != 1 or current["version"] != 1:
+        action = body.get("action")
+        if set(body) == {"action"} and action in ("preview-revoke", "preview-club", "preview-basic"):
+            op = action.removeprefix("preview-")
+            if (not current or current["active"] != 1
+                    or (op != "revoke" and current["scopes"] == json.dumps(PROFILES[op]))):
                 conflict()
-            if not row or row["expires"] <= now:
-                db.execute("DELETE FROM owner_link_pending WHERE owner_id=?", (owner,))
-                db.execute("""INSERT INTO owner_link_pending
-                    (owner_id,operation,identity_hash,audience_hash,nonce,proof_hash,code_hash,issued,expires,proof_end)
-                    VALUES(?,'revoke',?,?,?,'','',?,?,?)""",
-                           (owner, current["identity_hash"], current["audience_hash"],
-                            secrets.token_hex(24), now, stamp + WINDOW, stamp + WINDOW))
-                row = pending(db, owner)
-            if row["operation"] != "revoke":
+            # Revocation must always be possible, even with an outstanding upgrade.
+            # The same session can also cancel its own unconfirmed preview.
+            if row and row["expires"] > now and op != "revoke" and row["session_hash"] != session:
                 conflict()
+            db.execute("DELETE FROM owner_link_pending WHERE owner_id=?", (owner,))
+            db.execute("""INSERT INTO owner_link_pending
+                (owner_id,operation,identity_hash,audience_hash,nonce,proof_hash,code_hash,issued,expires,proof_end)
+                VALUES(?,?,?,?,?,?,'',?,?,?)""",
+                       (owner, op, current["identity_hash"], current["audience_hash"],
+                        secrets.token_hex(24), prior_hash(current, op), now, stamp + WINDOW, stamp + WINDOW))
+            row = pending(db, owner)
         else:
             code = body.get("code")
-            if (set(body) != {"action", "code"} or body["action"] != "preview"
+            if (set(body) != {"action", "code"} or action not in ("preview", "preview-operate")
                     or not isinstance(code, str) or not re.fullmatch("[A-F0-9]{16}", code)
-                    or not row or row["operation"] != "link"
+                    or not row or row["operation"] != ("link" if action == "preview" else "operate")
                     or not hmac.compare_digest(hash_value(code), row["code_hash"])):
                 conflict()
         valid_request(row, current, now)
@@ -229,6 +273,6 @@ def decide(db, owner, session, stamp, body):
         ticket = secrets.token_hex(32)
         db.execute("""UPDATE owner_link_pending SET session_hash=?, ticket_hash=? WHERE owner_id=?""",
                    (session, preview_digest(row, session, ticket), owner))
-        return {"operation": row["operation"], "scope": SCOPE, "ticket": ticket,
+        return {"operation": row["operation"], "scope": grant(row["operation"]), "ticket": ticket,
                 "fingerprint": fingerprint(row["identity_hash"], row["audience_hash"]),
                 "expires": min(row["expires"], stamp + WINDOW)}

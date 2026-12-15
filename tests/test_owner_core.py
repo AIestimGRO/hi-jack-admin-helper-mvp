@@ -98,3 +98,54 @@ class OwnerCoreTests(unittest.TestCase):
             self.db.execute("UPDATE owner_adapter_bindings SET active=0 WHERE channel='telegram'")
         with self.assertRaises(CoreRejected):
             self.core.get_mission("fixture-b",a["id"])
+
+    def test_schedule_is_one_mission_with_shared_id_and_duplicate_check(self):
+        from datetime import datetime, timedelta
+        from ops_agent.jackclub.engine import MSK
+        day = (datetime.now(MSK).date() + timedelta(days=5)).isoformat()
+        args = ("fixture-a", "owner-schedule-test-1", "FREE ROLL!", day, "19:10")
+        a = self.core.prepare_tournament(*args)
+        self.assertIn("19:10", a["goal"])
+        self.assertIn(day, a["goal"])
+        self.assertEqual(self.core.prepare_tournament(*args)["id"], a["id"])
+        self.assertEqual(self.core.get_mission("fixture-b", a["id"])["version"], a["version"])
+        with self.assertRaises(CoreRejected):
+            self.core.prepare_tournament(*args[:-1], "35:00")
+
+    def test_rating_version_and_owner_queue_have_no_customer_contacts_or_implicit_publish(self):
+        from unittest.mock import Mock
+        from ops_agent.jackclub import desk
+        from test_jackclub_owner_winner import sample
+        archive, payload, users, _ = sample()
+        reader = Mock()
+        reader.pages.return_value = users
+        self.stack.enter_context(patch.object(desk, "config", return_value=(-1, -2, 2, {1})))
+        self.stack.enter_context(patch.object(desk.ClubDesk, "archive", return_value=archive))
+        self.stack.enter_context(patch("ops_agent.agent_tools.DomainTools.read_client", return_value=reader))
+        self.stack.enter_context(patch.dict("os.environ", {"HJOPS_RATING_WORKER_ENABLED": "true"}))
+        jc = desk.ClubDesk(self.settings, self.store, None)
+        with self.db:
+            jc.create("rating", "blocked", payload, 1)
+        with self.assertRaises(CoreRejected):
+            self.core.rating_report("fixture-staff", 51)
+        reader.pages.assert_not_called()
+        report = self.core.rating_report("fixture-a", 51)
+        self.assertFalse(report["publication_verified"])
+        self.assertNotIn("publication_confirmation", report)
+        self.assertIn("Nick1", str(report))
+        for u in users:
+            self.assertNotIn(u["phone"], str(report))
+        rid = "fixture-winner-0001"
+        data = {"version": report["version"], "mode": "missing_winner", "moved": "Nick1", "anchor": ""}
+        with self.assertRaises(CoreRejected):
+            self.core.rating_action("fixture-a", rid, 51, "correct", dict(data, version="stale"))
+        with self.assertRaises(CoreRejected):
+            self.core.rating_action("fixture-a", rid, 51, "publish",
+                                    {"version": report["version"], "revision": 1, "confirm": "yes"})
+        result = self.core.rating_action("fixture-a", rid, 51, "correct", data)
+        self.assertEqual(result["state"], "calculating")
+        self.assertEqual(result, self.core.rating_action("fixture-a", rid, 51, "correct", data))
+        with self.assertRaises(CoreRejected):
+            self.core.rating_action("fixture-a", rid, 51, "correct", dict(data, moved="Other"))
+        self.assertEqual([x[0] for x in self.db.execute("SELECT kind FROM jc_rating_work")], ["prepare"])
+        reader.post.assert_not_called()

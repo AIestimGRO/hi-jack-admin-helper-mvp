@@ -331,56 +331,73 @@ function renderOwnerLink(d){
  field.type="text";field.maxLength=24;field.placeholder="Код из своего чата";
  field.setAttribute("aria-label","Код подключения JACK OWNER2");
  field.autocomplete="off";field.spellcheck=false;field.autocapitalize="characters";
- const preview=button(linked?"Отозвать доступ":"Сверить код",async()=>{
-  const code=field.value.replace(/[\s-]/g,"").toUpperCase();
-  if(!linked&&!/^[A-F0-9]{16}$/.test(code)){
-   feedback.replaceChildren(notice("Вставь 16 символов кода из своего запроса в ChatGPT.",true));return;
-  }
-  preview.disabled=true;
-  const seq=state.seq;
-  try{
-   const v=await api("owner-link",linked?{action:"preview-revoke"}:{action:"preview",code});
-   if(state.seq!==seq)return;
-   if(v.operation!==(linked?"revoke":"link")||v.scope!=="mission:read"||!v.ticket||!v.fingerprint||
-      (linked&&v.fingerprint!==d.fingerprint))throw new Error("Запрос изменился. Обнови статус.");
-   field.value="";
-   const message=linked?"ChatGPT потеряет доступ к поручениям. Telegram продолжит работать.":
-    "Сверь отпечаток с ответом на свой запрос в ChatGPT. Приложение сможет читать все твои поручения, их текст, статусы и результаты. Изменять данные оно не сможет.";
-   const content=document.querySelector("#dialog-content");
-   const warning=e("div","");
-   warning.setAttribute("role","alert");
-   const yes=button(linked?"Подтвердить отзыв":"Разрешить чтение",async()=>{
-    yes.disabled=true;
-    try{
-     if(Date.now()>=v.expires*1000)throw new Error("Срок подтверждения истёк. Обнови статус.");
-     const receipt=await api("owner-link",{action:"confirm",operation:v.operation,ticket:v.ticket});
-     if(receipt.state!==(linked?"revoked":"active")||receipt.fingerprint!==v.fingerprint)
-      throw new Error("Обнови статус подключения.");
-     dialog.close();
-     if(state.seq===seq)await navigate("owner-link");
-     toast(linked?"Доступ отозван":"Чтение разрешено. Повтори запрос в ChatGPT.");
-    }catch(err){warning.replaceChildren(notice(err.message,true));yes.disabled=false}
-   },linked?"btn danger":"btn primary");
-   content.replaceChildren(e("h2","",linked?"Отозвать доступ JACK OWNER2?":"Подключить JACK OWNER2?"),
-    e("div","body-text",message),kv("Отпечаток",v.fingerprint),kv("Право","mission:read"),
-    kv("Подтвердить до",when(v.expires)+" МСК"),warning,
-    e("div","actions",button("Отмена",()=>dialog.close()),yes));
-   dialog.showModal();
-  }catch(err){feedback.replaceChildren(notice(err.message,true))}
-  finally{preview.disabled=false}
- },linked?"btn danger":"btn primary");
+ const basic="mission:read";
+ const club=basic+" knowledge:read tasks:read club:read supply:read finance:read";
+ const operator=club+" mission:create mission:clarify mission:decide mission:approve rating:prepare rating:publish supply:refresh";
+ const descriptions={
+  link:["Сверить код","Подключить JACK OWNER2?","Сверь отпечаток с ответом на свой запрос в ChatGPT. Разрешаешь чтение своих поручений, их текста, статуса и результата.","Разрешить чтение",basic],
+  club:["Разрешить чтение данных клуба","Разрешить чтение данных клуба?","Поручения, правила, задачи сотрудников, турниры, рейтинги, закупки, остатки и продажи iiko, сводка JC. Создание поручений и публикация будут закрыты.","Разрешить чтение клуба",club],
+  basic:["Оставить только поручения","Ограничить доступ?","ChatGPT сможет читать только твои поручения. Остальные права будут отозваны.","Ограничить",basic],
+  operate:["Сверить код управления","Разрешить управление клубом?","Помимо чтения данных клуба и финансов, ChatGPT сможет создавать и уточнять поручения, принимать решения, одобрять действия, обновлять сводку iiko, ставить в очередь расчёт, исправление и публикацию рейтинга. Сверь код и отпечаток. Не подтверждай чужой запрос.","Разрешить управление",operator],
+  revoke:["Отозвать доступ","Отозвать доступ JACK OWNER2?","ChatGPT потеряет весь доступ. Telegram продолжит работать. Ранее принятые в работу операции сохранятся.","Подтвердить отзыв",basic]
+ };
+ function choice(op){
+  const [label,title,message,accept,scope]=descriptions[op];
+  const needsCode=op==="link"||op==="operate";
+  const css=op==="revoke"||op==="operate"?"btn danger":"btn primary";
+  const preview=button(label,async()=>{
+   const code=field.value.replace(/[\s-]/g,"").toUpperCase();
+   if(needsCode&&!/^[A-F0-9]{16}$/.test(code)){
+    feedback.replaceChildren(notice("Вставь 16 символов кода из своего запроса в ChatGPT.",true));return;
+   }
+   preview.disabled=true;
+   const seq=state.seq;
+   try{
+    const body={action:op==="link"?"preview":"preview-"+op};
+    if(needsCode)body.code=code;
+    const v=await api("owner-link",body);
+    if(state.seq!==seq)return;
+    if(v.operation!==op||v.scope!==scope||!v.ticket||!v.fingerprint||
+       (linked&&v.fingerprint!==d.fingerprint))throw new Error("Запрос изменился. Обнови статус.");
+    field.value="";
+    const warning=e("div","");
+    warning.setAttribute("role","alert");
+    const yes=button(accept,async()=>{
+     yes.disabled=true;
+     try{
+      if(Date.now()>=v.expires*1000)throw new Error("Срок подтверждения истёк. Обнови статус.");
+      const r=await api("owner-link",{action:"confirm",operation:v.operation,ticket:v.ticket});
+      if(r.state!==(op==="revoke"?"revoked":"active")||r.fingerprint!==v.fingerprint||r.scope!==scope)
+       throw new Error("Обнови статус подключения.");
+      dialog.close();
+      if(state.seq===seq)await navigate("owner-link");
+      toast(op==="revoke"?"Доступ отозван":"Права сохранены. Повтори запрос в ChatGPT.");
+     }catch(err){warning.replaceChildren(notice(err.message,true));yes.disabled=false}
+    },css);
+    document.querySelector("#dialog-content").replaceChildren(e("h2","",title),e("div","body-text",message),
+     kv("Отпечаток",v.fingerprint),kv("После решения",op==="revoke"?"Доступ закрыт":scope),
+     kv("Подтвердить до",when(v.expires)+" МСК"),warning,e("div","actions",button("Отмена",()=>dialog.close()),yes));
+    dialog.showModal();
+   }catch(err){feedback.replaceChildren(notice(err.message,true))}
+   finally{preview.disabled=false}
+  },css);
+  return preview;
+ }
  if(linked){
-  details.append(heading("Чтение разрешено"),kv("Право","mission:read"),
-   notice("Для отзыва заново открой JACK CONTROL в Telegram. У каждого действия своя сессия."),
-   e("div","actions",button("Сверить поручения",()=>navigate("missions")),preview));
+  details.append(heading(d.scope===basic?"Чтение поручений":d.scope===club?"Чтение клуба":"Управление клубом"),
+   kv("Права",d.scope),notice("Для каждого изменения заново открой JACK CONTROL в Telegram."));
+  if(d.scope!==club)details.append(choice("club"));
+  if(d.operator_pending)details.append(field,choice("operate"));
+  if(d.scope!==basic)details.append(choice("basic"));
+  details.append(e("div","actions",button("Сверить поручения",()=>navigate("missions")),choice("revoke")));
  }else{
-  details.append(heading("Подключить ChatGPT"),e("p","body-text","В своём чате попроси JACK OWNER2 показать поручения. Скопируй код из ответа и вставь сюда. Он действует до 5 минут."),
-   notice("Не используй коды из чужих сообщений. Пароль и токены не нужны.",true),field,e("div","actions",preview));
+  details.append(heading("Подключить ChatGPT"),e("p","body-text","Попроси JACK OWNER2 показать поручения. Вставь код из своего чата. Он действует до 5 минут."),
+   notice("Не используй коды из чужих сообщений. Пароль и токены не нужны.",true),field,e("div","actions",choice("link")));
  }
 }
 function renderMore(){
  app.replaceChildren(hero("JACK / МОДУЛИ","Все разделы","Единый центр управления клубом."));
- for(const [id,icon,label] of sections.slice(4))app.append(navrow(label,({"owner-link":"Доступ ChatGPT к поручениям",tasks:"Задачи, согласования",staff:"Смена, явка, команда",rating:"Расчёт и проверка",supply:"Поставщики и потребность",reports:"История отчётов",finance:"iiko и финансовая аналитика",jackside:"JC и погашения",knowledge:"Утверждённые правила",health:"Очереди, состояние агента",stream:"Будущий модуль OBS / RTMP"})[id],icon,()=>navigate(id)));
+ for(const [id,icon,label] of sections.slice(4))app.append(navrow(label,({"owner-link":"Доступ ChatGPT к данным клуба",tasks:"Задачи, согласования",staff:"Смена, явка, команда",rating:"Расчёт и проверка",supply:"Поставщики и потребность",reports:"История отчётов",finance:"iiko и финансовая аналитика",jackside:"JC и погашения",knowledge:"Утверждённые правила",health:"Очереди, состояние агента",stream:"Будущий модуль OBS / RTMP"})[id],icon,()=>navigate(id)));
  app.append(navrow("Чат с JACK","Открыть личку Telegram","J",openBot));
 }
 function render(){

@@ -19,10 +19,13 @@ DOMAIN_READS={
     "tasks": "tasks:read", "task_snapshot": "tasks:read",
     "tournaments": "club:read", "tournament_details": "club:read",
     "rating_jobs": "club:read", "rating_publication": "club:read",
+    "rating_period": "club:read", "rating_issues": "club:read",
+    "rating_identity_lookup": "club:read", "rating_resolution_preview": "club:read",
+    "jackside_summary": "finance:read",
     "iiko_summary": "supply:read", "supply_plan": "supply:read",
     "sales_period": "finance:read", "knowledge": "knowledge:read",
 }
-SCOPES=frozenset({"mission:read","mission:create","mission:clarify","mission:decide",
+SCOPES=frozenset({"rating:prepare","rating:publish","supply:refresh","mission:read","mission:create","mission:clarify","mission:decide",
                   "mission:approve","knowledge:read",*DOMAIN_READS.values()})
 CHANNELS=frozenset({"telegram","chatgpt","control"})
 REQUEST_ID=re.compile(r"[A-Za-z0-9_-]{16,128}")
@@ -131,6 +134,10 @@ class OwnerCore:
                 raise CoreRejected("prompt_invalid") from None
             value["prompt"]={"text":prompt["text"],"binding":row["prompt_hash"],"actions":actions}
         return value
+
+    def request_operator_access(self, credential):
+        from .owner_pairing import challenge
+        return challenge(self, credential, operation="operate")
 
     def get_mission(self,credential,id):
         verified=self._identity(credential)

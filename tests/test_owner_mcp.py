@@ -114,7 +114,10 @@ class OwnerMCPTests(unittest.TestCase):
                              "jack_search_knowledge", "jack_open_tasks", "jack_task_snapshot",
                              "jack_tournaments", "jack_tournament_details", "jack_rating_jobs",
                              "jack_rating_publication", "jack_iiko_stock", "jack_supply_plan",
-                             "jack_sales_period"}
+                             "jack_sales_period", "jack_rating_period", "jack_rating_report",
+                             "jack_rating_issues", "jack_rating_player", "jack_preview_resolution",
+                             "jack_jackside_summary"}
+            assert all(t["annotations"]["readOnlyHint"] for t in listed.json()["result"]["tools"])
             args = {"name": "jack_read_knowledge", "arguments": {"key": "sample_rule"}}
             result = rpc("tools/call", args, token).json()["result"]
             assert not result.get("isError")
@@ -304,6 +307,13 @@ class OwnerMCPTests(unittest.TestCase):
             assert mcp["id"] == ident and mcp["revision"] == 7
             assert rpc("jack_read_knowledge", {"key": "sample_rule"}) is None
             assert rpc("jack_get_mission", {"id": ident}, self.token(sub="other")) is None
+            club_session = signed(uid=1, extra={"query_id": "club"})
+            view = web({"action": "preview-club"}, club_session)
+            assert consent(view, club_session)["version"] == 2
+            assert "Synthetic rule only" in str(rpc("jack_read_knowledge", {"key": "sample_rule"}))
+            low = self.token(scope=f"{CONNECT} mission:read")
+            assert rpc("jack_read_knowledge", {"key": "sample_rule"}, low) is None
+            assert rpc("jack_get_mission", {"id": ident}) == mcp
             new_session = signed(uid=1, extra={"query_id": "revoke"})
             revoke = web({"action": "preview-revoke"}, new_session)
             assert consent(revoke, new_session)["state"] == "revoked"
