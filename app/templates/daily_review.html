@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Квиз из ChatGPT · JACKSIDE{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', path='/css/daily-review.css') }}?v=1">
+{% endblock %}
+{% block content %}
+<section class="daily-review">
+  <header>
+    <a class="muted" href="/master/jackside">← Все выпуски</a>
+    <p class="eyebrow">JACKSIDE &nbsp; / &nbsp; 4:14</p>
+    <h1>{{ draft.title if draft else "Квиз из ChatGPT" }}</h1>
+    {% if draft %}<p class="dr-time">{{ draft.starts_at[8:10] }}.{{ draft.starts_at[5:7] }}.{{ draft.starts_at[:4] }} · {{ draft.starts_at[11:] }} МСК</p>{% endif %}
+  </header>
+  {% if receipt %}
+    <article class="card" data-daily-success>
+      <h2>Запланирован выпуск №{{ receipt.id }}</h2>
+      <p>{{ draft.title }} · {{ receipt.code }}</p>
+      <p class="muted">Версия {{ version }}. Расписание и ответы сверены.</p>
+      <a class="button" href="/master/jackside">Открыть расписание</a>
+    </article>
+  {% elif ticket %}
+    {% set total = draft.questions|length - 1 %}
+    <p class="muted">В финал проходят те, кто набрал {{ total }} из {{ total }} за общие 4:14. Через минуту после основной игры начнётся финал. На ответ даётся 30 секунд.</p>
+    <section class="dr-questions">
+    {% for q in draft.questions %}
+      <article class="card" data-review-question>
+        <p class="eyebrow">{{ "Финал" if loop.last else "Вопрос " ~ loop.index }}</p>
+        <h2>{{ "Кто выиграет в холдеме?" if q.rows else q.text }}</h2>
+        {% if q.rows %}
+        <div class="dr-table">
+          {% for row in q.rows %}
+            <div class="dr-hand"><small>{{ ["Игрок А", "Игрок Б", "Стол"][loop.index0] }}</small>
+              <div>{% for card in row %}<b class="{{ 'red' if card[-1] in '♥♦' else '' }}">{{ card }}</b>{% endfor %}</div>
+            </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+        <ol>
+          {% for choice in q.choices %}
+          <li{% if loop.index == q.correct %} class="dr-yes"{% endif %}>{{ choice }}{% if loop.index == q.correct %} <span aria-label="Правильный ответ">✓</span>{% endif %}</li>
+          {% endfor %}
+        </ol>
+        <p class="dr-reason">{{ q.why }}</p>
+      </article>
+    {% endfor %}
+    </section>
+    <form data-no-ajax="true" method="post" action="/master/jackside/daily/publish" class="card">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="ticket" value="{{ ticket }}">
+      <textarea hidden name="payload">{{ payload }}</textarea>
+      {% if same_day %}
+        <h2>На эту дату уже есть выпуски</h2>
+        {% for existing in same_day %}<p>{{ existing.time }} МСК · {{ existing.title }}</p>{% endfor %}
+        <label><input type="checkbox" name="extra" value="yes" required> Подтверждаю ещё один выпуск в этот день</label>
+      {% endif %}
+      <p>За верный ответ {{ jc.jackside_correct }} JC, за завершение {{ jc.jackside_completion }} JC, за все верные ещё {{ jc.jackside_perfect }} JC. Финал по правилам клуба, без дополнительного приза.</p>
+      <p class="muted">Версия {{ version }} действует 15 минут. Игроки увидят выпуск в JACKSIDE.</p>
+      <button type="submit" class="primary">Запланировать выпуск</button>
+    </form>
+  {% else %}
+    {% if error %}<p class="alert error" role="alert">{{ error }}</p>{% endif %}
+    <p>Ежедневный формат — 4 основных вопроса и 1 финальный. Вставь выпуск из чата. Последний вопрос пойдёт в финал. Проверка не добавляет игру в расписание.</p>
+    <form data-no-ajax="true" method="post" action="/master/jackside/daily/preview" class="card">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="dr-payload">Текст выпуска в JSON</label>
+      <textarea name="payload" id="dr-payload" rows="9" maxlength="40000" spellcheck="false" required placeholder="Вставь сюда весь JSON из чата">{{ payload|default('') }}</textarea>
+      <button type="submit" class="primary">Проверить выпуск</button>
+    </form>
+    <details><summary>Как подготовить выпуск</summary>
+      <p>В чате квизов напиши «Подготовь квиз на завтра к 18:14». Время московское. Проверь вопросы, при необходимости попроси заменить один из них. Вставь последнюю версию без оформления блока кода.</p>
+    </details>
+  {% endif %}
+</section>
+{% endblock %}

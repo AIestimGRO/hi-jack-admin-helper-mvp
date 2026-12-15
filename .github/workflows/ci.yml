@@ -48,7 +48,8 @@ jobs:
         run: pip-audit -r requirements.txt -r requirements-dev.txt
 
   e2e:
-    runs-on: ubuntu-latest
+    # Playwright Python 1.54 cannot install Chromium on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 

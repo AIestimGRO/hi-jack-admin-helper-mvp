@@ -6350,6 +6350,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return question_id
 
+    from app.daily_review import install_daily_review
+    install_daily_review(app, templates, context, normalize_complete_question, insert_complete_question)
+
     @app.post("/api/master/quiz-campaigns/{campaign_id}/questions/create-complete")
     async def create_complete_quiz_question(request: Request, campaign_id: int):
         require_master(request, api=True)
