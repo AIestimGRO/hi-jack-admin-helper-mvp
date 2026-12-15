@@ -110,7 +110,7 @@ class OwnerMCPTests(unittest.TestCase):
             listed = rpc("tools/list", token=token)
             assert listed.status_code == 200
             names = {t["name"] for t in listed.json()["result"]["tools"]}
-            assert names == {"jack_list_missions", "jack_get_mission", "jack_read_knowledge",
+            assert names == {"jack_owner_access", "jack_list_missions", "jack_get_mission", "jack_read_knowledge",
                              "jack_search_knowledge", "jack_open_tasks", "jack_task_snapshot",
                              "jack_tournaments", "jack_tournament_details", "jack_rating_jobs",
                              "jack_rating_publication", "jack_iiko_stock", "jack_supply_plan",
@@ -366,6 +366,9 @@ class OwnerMCPTests(unittest.TestCase):
                 assert not rpc("jack_read_knowledge", full, args)
                 assert accept("preview-operate", "operator", code=proof["code"])["version"] == 2
                 assert "Synthetic rule only" in str(rpc("jack_read_knowledge", full, args))
+                status = rpc("jack_owner_access", full)
+                assert status["server_writes"] and "rating:publish" in status["effective_permissions"]
+                assert "rating:publish" in rpc("jack_owner_access", low)["missing_oauth_permissions"]
                 with patch("ops_agent.owner_core.OwnerCore.prepare_tournament", return_value={"queued": True}) as handler:
                     request = dict(request_id="fixture-schedule-00001", day="2026-12-25", title="Fixture")
                     assert not rpc("jack_prepare_tournament", low, request)

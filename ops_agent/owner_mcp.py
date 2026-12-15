@@ -187,6 +187,13 @@ def build_server(settings, config):
         )
 
     @tool("mission:read", read=True)
+    def jack_owner_access() -> dict:
+        """Check effective permissions for this session. Missing OAuth permissions require new consent.
+        A disabled server write gate cannot be changed in a chat. Never request passwords or tokens.
+        """
+        return invoke("mission:read", "effective_access", config.writes)
+
+    @tool("mission:read", read=True)
     def jack_list_missions() -> dict:
         """List existing owner missions. If unlinked, show only the login code and fingerprint for owner confirmation in JACK CONTROL. Queued work is incomplete."""
         result = invoke("mission:read", "list_missions")

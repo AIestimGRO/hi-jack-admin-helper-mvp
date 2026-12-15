@@ -384,7 +384,7 @@ function renderOwnerLink(d){
   return preview;
  }
  if(linked){
-  details.append(heading(d.scope===basic?"Чтение поручений":d.scope===club?"Чтение клуба":"Управление клубом"),
+  details.append(heading(d.scope===basic?"Чтение разрешено":d.scope===club?"Чтение клуба":"Управление клубом"),
    kv("Права",d.scope),notice("Для каждого изменения заново открой JACK CONTROL в Telegram."));
   if(d.scope!==club)details.append(choice("club"));
   if(d.operator_pending)details.append(field,choice("operate"));

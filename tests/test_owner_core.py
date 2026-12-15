@@ -155,7 +155,7 @@ class OwnerCoreTests(unittest.TestCase):
         from ops_agent.jackclub import desk
         from ops_agent.jackclub.engine import import_rows
         from ops_agent.jackclub.workflow import ReviewStore
-        from test_jackclub_owner_winner import sample, proposal
+        from test_jackclub_owner_winner import sample, proposal, OWNER
         archive, p, users, _ = sample()
         _, result, corrections = proposal(archive, p, users)
         rows = [dict(user_id=i, points=x.rating, knockouts=x.kills, place=x.place)
@@ -168,7 +168,7 @@ class OwnerCoreTests(unittest.TestCase):
         p.update(artifact=result.fingerprint(), corrections=corrections, preview=preview, preview_mode="live",
                  approval_policy="owner_only", revision=2)
         archive.load.return_value = result, dict(corrections=corrections, preview=preview)
-        reviews = ReviewStore(Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "reviews.sqlite", 2, 1)
+        reviews = ReviewStore(Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "reviews.sqlite", 2, 1, (OWNER,))
         reviews.submit_owner(result, p["file_hash"])
         read, write = Mock(), Mock()
         participants = [dict(user_id=x["user_id"], rankings_calculated=False) for x in rows]

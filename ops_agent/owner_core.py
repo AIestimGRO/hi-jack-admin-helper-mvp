@@ -139,6 +139,20 @@ class OwnerCore:
             value["prompt"]={"text":prompt["text"],"binding":row["prompt_hash"],"actions":actions}
         return value
 
+    def effective_access(self, credential, allow_writes):
+        from .owner_pairing import READ
+        identity = self._identity(credential)
+        with self.db:
+            self.db.execute("BEGIN")
+            row = self._binding(identity, "mission:read")
+            approved = set(json.loads(row["scopes"]))
+            actual = sorted(scope for scope in approved & identity[0].scopes
+                            if scope in READ or (allow_writes and identity[0].expires - identity[0].issued <= 900))
+            return {"version": row["version"], "owner_permissions": sorted(approved),
+                    "effective_permissions": actual, "server_writes": bool(allow_writes),
+                    "missing_oauth_permissions": sorted(approved - identity[0].scopes),
+                    "business_actions_require_confirmation": True}
+
     def request_operator_access(self, credential):
         from .owner_pairing import challenge
         return challenge(self, credential, operation="operate")

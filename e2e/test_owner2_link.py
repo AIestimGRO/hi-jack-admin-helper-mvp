@@ -1,5 +1,6 @@
 """Render the existing Mini App and drive it through the real WSGI auth boundary."""
 from contextlib import closing
+from dataclasses import replace
 import hashlib
 import hmac
 from io import BytesIO
@@ -12,7 +13,7 @@ from playwright.sync_api import expect
 from ops_agent.control_app import make_app
 from ops_agent.core import Settings, Store
 from ops_agent.owner_core import OwnerCore, VerifiedIdentity
-from ops_agent.owner_pairing import challenge
+from ops_agent.owner_pairing import challenge, PROFILES
 
 
 def test_owner_link_consent_and_revocation(page, tmp_path):
@@ -69,6 +70,34 @@ def test_owner_link_consent_and_revocation(page, tmp_path):
         click("Разрешить чтение")
         expect(page.get_by_text("Чтение разрешено", exact=True)).to_be_visible()
         assert core.list_missions("fixture") == []
+        page.reload()
+        click("Ещё")
+        page.get_by_text("JACK OWNER2", exact=True).filter(visible=True).first.click()
+        click("Разрешить чтение данных клуба")
+        expect(page.get_by_role("dialog")).to_contain_text("продажи iiko")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        click("Разрешить чтение клуба")
+        expect(page.get_by_text("Чтение клуба", exact=True)).to_be_visible()
+        assert core.list_missions("fixture") == []
+        assert store.conn.execute("SELECT COUNT(*) FROM owner_link_audit").fetchone()[0] == 2
+        full = replace(user, scopes=user.scopes | set(PROFILES["operate"]))
+        operator = OwnerCore(settings, store, lambda _: full)
+        proof = challenge(operator, "operator-token", operation="operate")
+        page.reload()
+        click("Ещё")
+        page.get_by_text("JACK OWNER2", exact=True).filter(visible=True).first.click()
+        page.get_by_label("Код подключения JACK OWNER2").fill(proof["code"])
+        click("Сверить код управления")
+        expect(page.get_by_role("dialog")).to_contain_text("rating:publish")
+        click("Разрешить управление")
+        expect(page.get_by_text("Управление клубом", exact=True)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.reload()
+        click("Ещё")
+        page.get_by_text("JACK OWNER2", exact=True).filter(visible=True).first.click()
+        click("Оставить только поручения")
+        click("Ограничить")
+        expect(page.get_by_text("Чтение разрешено", exact=True)).to_be_visible()
         page.reload()
         click("Ещё")
         page.get_by_text("JACK OWNER2", exact=True).filter(visible=True).first.click()

@@ -59,6 +59,7 @@ def check_binding(db, row, identity, scope):
         current = binding(db, row["owner_id"])
         if (not current or current["id"] != row["id"] or current["audience_hash"] != audience(identity)
                 or scope not in identity.scopes or "jack:connect" not in identity.scopes
+                or (scope in WRITE and identity.expires - identity.issued > 900)
                 or not identity.issued <= time.time() < identity.expires):
             raise CoreRejected("scope_denied")
 
@@ -136,7 +137,7 @@ def challenge(core, credential, *, operation="link"):
                     or not set(PROFILES[operation]) <= identity.scopes
                     or current["scopes"] == json.dumps(PROFILES[operation])):
                 conflict()
-            proof = hash_value(["owner-operate", credential, prior_hash(current, operation)])
+            proof = prior_hash(current, operation) + "." + hash_value(["owner-operate", credential])
         row = pending(db, owner)
         if row and row["expires"] <= now:
             if row["proof_hash"] == proof:
@@ -174,7 +175,7 @@ def valid_request(row, current, now):
             conflict()
     elif (row["operation"] not in PROFILES or not current or current["active"] != 1
           or current["identity_hash"] != row["identity_hash"]
-          or (row["operation"] != "operate" and row["proof_hash"] != prior_hash(current, row["operation"]))
+          or row["proof_hash"].split(".")[0] != prior_hash(current, row["operation"])
           or current["audience_hash"] != row["audience_hash"]):
         conflict()
 
