@@ -1,5 +1,5 @@
 """Explicit human-approved overlay, never edits the original iiko export."""
-from dataclasses import replace
+from dataclasses import asdict,replace
 from datetime import datetime
 from decimal import Decimal
 from collections import defaultdict
@@ -110,6 +110,57 @@ def _resolve_session(events,target,fields,start,end):
                 raise ValueError("correction would remove identity evidence")
     return retained
 
+def missing_finish_slot(events,corrections,start,end):
+    """Validate one source-bound logical finish slot, not a new iiko event.
+
+    Input events are the already corrected view. The complete raw hash and
+    job/revision are independently bound by the rating desk/worker.
+    """
+    matches=[p for p in corrections if p.get("kind")=="missing_finishgame"]
+    if not matches:
+        return None
+    if len(matches)!=1 or corrections[-1]!=matches[0]:
+        raise ValueError("one final missing Finishgame correction required")
+    patch=matches[0]
+    if set(patch)!={"kind","target","fields","reason","actor"}:
+        raise ValueError("invalid missing Finishgame correction")
+    target=card(patch["target"]); fields=patch["fields"]
+    if (not target or target!=patch["target"] or type(patch["actor"]) is not int
+            or patch["actor"]<=0 or not isinstance(patch["reason"],str)
+            or not 3<=len(patch["reason"])<=500 or not isinstance(fields,dict)
+            or set(fields)!={"source_ids","anchor","anchor_finish_id","mode","events_hash"}):
+        raise ValueError("exact missing Finishgame evidence required")
+    anchor=card(fields["anchor"])
+    ids=fields["source_ids"]
+    if (not anchor or anchor!=fields["anchor"] or target==anchor
+            or fields["mode"] not in {"finish_after","rank_after"}
+            or not isinstance(ids,list) or not ids
+            or any(not isinstance(x,str) or not x for x in ids)
+            or len(ids)!=len(set(ids))
+            or not isinstance(fields["anchor_finish_id"],str) or not fields["anchor_finish_id"]):
+        raise ValueError("invalid logical finish slot")
+    events=list(events)
+    from .engine import digest
+    if fields["events_hash"]!=digest([asdict(e) for e in events]):
+        raise ValueError("logical finish events changed")
+    rows=[e for e in _session_events(events,target,start,end) if classify(e.dish)[0]]
+    actual=[e.source_id for e in rows]
+    if len(actual)!=len(ids) or set(actual)!=set(ids) or any(
+            sum(e.source_id==sid for e in events)!=1 for sid in ids):
+        raise ValueError("missing Finishgame session source changed")
+    if any(classify(e.dish)[0]==FINISH for e in rows):
+        raise ValueError("real Finishgame exists; reconcile instead")
+    primary=[e for e in rows if classify(e.dish)[0] in ("энтри","фриэнтри")]
+    if len(primary)!=1 or Decimal(str(primary[0].quantity))!=1:
+        raise ValueError("single verified primary Entry required")
+    anchor_rows=[e for e in _session_events(events,anchor,start,end) if classify(e.dish)[0]==FINISH]
+    if (len(anchor_rows)!=1 or Decimal(str(anchor_rows[0].quantity))!=1
+            or anchor_rows[0].source_id!=fields["anchor_finish_id"]
+            or sum(e.source_id==fields["anchor_finish_id"] for e in events)!=1):
+        raise ValueError("anchor Finishgame source changed")
+    return target,anchor,fields["mode"]
+
+
 def apply_corrections(events,corrections,start,end):
     events=list(events);issues=[]
     if not isinstance(corrections,(list,tuple)) or len(corrections)>100: raise ValueError("invalid corrections")
@@ -117,6 +168,13 @@ def apply_corrections(events,corrections,start,end):
         if not isinstance(patch,dict) or set(patch)!={"kind","target","fields","reason","actor"}: raise ValueError("invalid correction")
         kind,target,fields,reason,actor=(patch[k] for k in ("kind","target","fields","reason","actor"))
         if not isinstance(target,str) or not target or not isinstance(reason,str) or not 3<=len(reason)<=500 or type(actor) is not int or actor<=0 or not isinstance(fields,dict) or not fields: raise ValueError("correction evidence required")
+        if kind=="missing_finishgame":
+            missing_finish_slot(events,corrections,start,end)
+            from .engine import digest
+            issues.append(Issue("manual_missing_finishgame",target,
+                "Подтверждённое место без события или времени iiko. "
+                + "решение "+digest(patch),False))
+            continue
         if kind=="resumed_session":
             events=_resolve_session(events,target,fields,start,end)
             issues.append(Issue("manual_correction",target,f"Подтверждённое объединение игровой сессии {actor}: {reason}",False))
