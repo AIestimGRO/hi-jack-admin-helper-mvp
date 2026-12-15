@@ -158,13 +158,20 @@ class OwnerMCPTests(unittest.TestCase):
                 assert response.status_code == 200
                 return response.json()["result"]
 
+            def payload(result):
+                assert not result.get("isError")
+                if "structuredContent" in result:
+                    return result["structuredContent"]
+                assert len(result["content"]) == 1 and result["content"][0]["type"] == "text"
+                return json.loads(result["content"][0]["text"])
+
             create = {"request_id": "synthetic-http-create-0001", "goal": "Synthetic owner goal"}
             a = call("jack_create_mission", create)
             assert not a.get("isError")
-            card = a["structuredContent"]
+            card = payload(a)
             ident = card["id"]
             replay = call("jack_create_mission", create)
-            assert replay["structuredContent"]["id"] == ident
+            assert payload(replay)["id"] == ident
             conflict = call("jack_create_mission", {**create, "goal": "Different goal"})
             assert conflict.get("isError")
             store = Store(self.path)
@@ -177,7 +184,7 @@ class OwnerMCPTests(unittest.TestCase):
                 desk.propose_tool(desk.row(int(ident)), [], "task_create",
                                   {"assignee": "Synthetic", "summary": "Synthetic task"})
                 assert desk.delivered(desk.row(int(ident))) is None
-            prompt = call("jack_get_mission", {"id": ident})["structuredContent"]
+            prompt = payload(call("jack_get_mission", {"id": ident}))
             assert prompt["status"] == "wait_approval"
             action = next(x["action"] for x in prompt["prompt"]["actions"] if ":run:" in x["action"])
             decision = {"request_id": "synthetic-http-approve-001", "id": ident,
@@ -190,7 +197,7 @@ class OwnerMCPTests(unittest.TestCase):
             assert stale.get("isError")
             approved = call("jack_approve_mission", decision)
             assert not approved.get("isError")
-            assert approved["structuredContent"]["status"] == "execute"
+            assert payload(approved)["status"] == "execute"
             assert not call("jack_approve_mission", decision).get("isError")
             with closing(Store(self.path).conn) as db:
                 assert db.execute("SELECT COUNT(*) FROM agent_step_approvals").fetchone()[0] == 1
