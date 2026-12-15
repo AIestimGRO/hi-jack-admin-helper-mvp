@@ -76,16 +76,37 @@ class JWTVerifier:
             data = jwt.decode(token, self.key, algorithms=["RS256"],
                               audience=self.config.resource, issuer=self.config.issuer,
                               options={"require": ["iss", "aud", "exp", "iat", "sub",
-                                                   "client_id", "jti", "scope"]})
+                                                   "client_id", "jti"]})
             if (data["aud"] not in (self.config.resource, [self.config.resource])
                     or data["client_id"] not in self.config.clients
                     or not isinstance(data["sub"], str) or not 1 <= len(data["sub"]) <= 500
                     or not isinstance(data["jti"], str) or not data["jti"]
                     or type(data["iat"]) is not int or type(data["exp"]) is not int
-                    or not 0 < data["exp"] - data["iat"] <= 3600
-                    or not isinstance(data["scope"], str)):
+                    or not 0 < data["exp"] - data["iat"] <= 3600):
                 raise ValueError("invalid claims")
-            scopes = frozenset(data["scope"].split())
+            # The configured issuer may use the signed Authelia-style scp
+            # array instead of scope (space-delimited). Never union claims
+            # or infer permissions: if both exist, they must agree exactly.
+            scope_sets = []
+            if "scope" in data:
+                raw = data["scope"]
+                if not isinstance(raw, str):
+                    raise ValueError("invalid scope claim")
+                scope_sets.append(raw.split())
+            if "scp" in data:
+                raw = data["scp"]
+                if not isinstance(raw, list):
+                    raise ValueError("invalid scp claim")
+                scope_sets.append(raw)
+            if not scope_sets or any(
+                    not 1 <= len(values) <= 64
+                    or any(not isinstance(v, str) or not re.fullmatch(r"[\x21\x23-\x5b\x5d-\x7e]{1,128}", v)
+                           for v in values)
+                    or len(values) != len(set(values)) for values in scope_sets):
+                raise ValueError("invalid scope claims")
+            scopes = frozenset(scope_sets[0])
+            if any(frozenset(v) != scopes for v in scope_sets[1:]):
+                raise ValueError("conflicting scope claims")
             if CONNECT not in scopes:
                 raise ValueError("connect scope missing")
             return data, scopes
