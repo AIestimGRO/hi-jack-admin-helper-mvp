@@ -211,3 +211,38 @@ def test_second_issue_same_day_requires_explicit_choice(tmp_path, monkeypatch, c
     assert client.post(PAGE + "/publish", data=dict(later, extra="yes")).status_code == 200
     with transaction(db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM jackside_issues").fetchone()[0] == 2
+
+
+def test_four_plus_final_uses_real_qualification_and_deadline(tmp_path, monkeypatch, clients):
+    from app.services.daily_414 import daily_main_round_completed, final_table_candidate_eligible
+    client, db = setup_client(tmp_path, monkeypatch, clients)
+    login(client)
+    payload = draft()
+    payload["questions"][2:2] = [
+        {"text": "Какая улица после флопа?", "choices": ["Тёрн", "Ривер"],
+         "correct": 1, "why": "Четвёртая общая карта открывается на тёрне."},
+        {"text": "Как называется пара тузов в руке?", "choices": ["Ракеты", "Утки"],
+         "correct": 1, "why": "Два туза называют ракетами."},
+    ]
+    data = form(client, payload)
+    preview = client.post(PAGE + "/preview", data=data)
+    assert preview.status_code == 200 and "4 из 4" in preview.text
+    data["ticket"] = hidden(preview, "ticket")
+    assert client.post(PAGE + "/publish", data=data).status_code == 200
+    with transaction(db) as conn:
+        row = conn.execute("SELECT campaign_code FROM jackside_issues").fetchone()
+        code = row["campaign_code"]
+        campaign = conn.execute("SELECT * FROM quiz_campaigns WHERE code=?", (code,)).fetchone()
+        main = load_db_questions(conn, code)
+        assert len(main) == 4 and len(load_final_questions(conn, code)) == 1
+        start = datetime.fromisoformat(campaign["active_from"])
+        good = {q["id"]: next(opt["id"] for opt in q["options"] if opt["correct"]) for q in main}
+        wrong = next(o["id"] for o in main[1]["options"] if not o["correct"])
+        for answers, elapsed, allowed in ((good, 200, True), (good | {main[1]["id"]: wrong}, 200, False),
+                                          (good, 255, False)):
+            completed = daily_main_round_completed(timed_out=False, questions=main, answers=answers)
+            assert completed
+            assert final_table_candidate_eligible(
+                campaign, started_at=start, finished_at=start + timedelta(seconds=elapsed),
+                main_round_completed=completed,
+            ) is allowed
