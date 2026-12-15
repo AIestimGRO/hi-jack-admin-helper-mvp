@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from html import unescape
+from contextlib import ExitStack
 import json
 import re
 from zoneinfo import ZoneInfo
@@ -30,11 +31,17 @@ def draft():
     }
 
 
-def setup_client(tmp_path, monkeypatch, enabled=True):
+@pytest.fixture
+def clients():
+    with ExitStack() as stack:
+        yield stack
+
+
+def setup_client(tmp_path, monkeypatch, clients, enabled=True):
     monkeypatch.setenv("HJC_DAILY_REVIEW_ENABLED", "true" if enabled else "false")
     settings = Settings(admin_pin="2468", secret_key="test-master-secret-" * 3,
                         db_path=tmp_path / "daily.sqlite3", secure_cookie=False)
-    return TestClient(create_app(settings)), settings.db_path
+    return clients.enter_context(TestClient(create_app(settings))), settings.db_path
 
 
 def hidden(page, name):
@@ -55,8 +62,8 @@ def form(client, payload):
             "payload": json.dumps(payload, ensure_ascii=False)}
 
 
-def test_review_does_not_create_issue_then_exact_version_only_once(tmp_path, monkeypatch):
-    client, db = setup_client(tmp_path, monkeypatch)
+def test_review_does_not_create_issue_then_exact_version_only_once(tmp_path, monkeypatch, clients):
+    client, db = setup_client(tmp_path, monkeypatch, clients)
     login(client)
     original = draft()
     data = form(client, original)
@@ -94,11 +101,11 @@ def test_review_does_not_create_issue_then_exact_version_only_once(tmp_path, mon
         assert conn.execute("SELECT COUNT(*) FROM admin_audit_log WHERE action='daily_review_publish'").fetchone()[0] == 1
 
 
-def test_private_by_default_explicit_role_session_and_expiry(tmp_path, monkeypatch):
-    client, db = setup_client(tmp_path, monkeypatch, False)
+def test_private_by_default_explicit_role_session_and_expiry(tmp_path, monkeypatch, clients):
+    client, db = setup_client(tmp_path, monkeypatch, clients, False)
     login(client)
     assert client.get(PAGE).status_code == 404
-    client, db = setup_client(tmp_path, monkeypatch)
+    client, db = setup_client(tmp_path, monkeypatch, clients)
     assert client.get(PAGE, follow_redirects=False).status_code in (303, 403)
     login(client)
     data = form(client, draft())
@@ -117,8 +124,8 @@ def test_private_by_default_explicit_role_session_and_expiry(tmp_path, monkeypat
         assert not conn.execute("SELECT id FROM jackside_issues").fetchone()
 
 
-def test_rejects_bad_deck_invalid_answer_rewards_duplicates_and_past(tmp_path, monkeypatch):
-    client, db = setup_client(tmp_path, monkeypatch)
+def test_rejects_bad_deck_invalid_answer_rewards_duplicates_and_past(tmp_path, monkeypatch, clients):
+    client, db = setup_client(tmp_path, monkeypatch, clients)
     login(client)
     q = draft()["questions"]
     for change in (
@@ -135,8 +142,8 @@ def test_rejects_bad_deck_invalid_answer_rewards_duplicates_and_past(tmp_path, m
         assert not conn.execute("SELECT id FROM jackside_issues").fetchone()
 
 
-def test_schedule_race_and_failed_insert_leave_no_partial_quiz(tmp_path, monkeypatch):
-    client, db = setup_client(tmp_path, monkeypatch)
+def test_schedule_race_and_failed_insert_leave_no_partial_quiz(tmp_path, monkeypatch, clients):
+    client, db = setup_client(tmp_path, monkeypatch, clients)
     login(client)
     first = form(client, draft())
     second = form(client, draft() | {"title": "Другое название"})
