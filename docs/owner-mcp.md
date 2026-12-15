@@ -1,0 +1,36 @@
+# Owner MCP — DEV only
+
+Thin official SDK adapter to the existing owner mission service. No AI process,
+duplicate business database, unauthenticated route or new business tool.
+Default is disabled; when explicitly enabled, read-only unless writes are
+separately enabled. The adapter listens on loopback behind a reviewed HTTPS
+proxy. No auto-provisioning. Only signed access tokens from a separately
+configured OAuth authorization server are accepted. Use RFC 9068 access
+tokens with exact audience, allowed client ID, maximum one-hour lifetime,
+RS256 key >=2048 bits and explicit scopes. Public key rotation is an operator
+procedure; no production issuer or client has been selected here.
+
+Deploy gate: review dependency compatibility and audit, establish real
+authorization server with discovery, PKCE S256 and supported client registration,
+provision exact owner binding after proof of identity, test revocation,
+scope intersection and exact approval, check HTTPS host/Origin and proxy.
+Read-only acceptance first; enable writes only after actual end-to-end checks.
+No direct external business writes are exposed, only existing mission flow.
+Scoped read-only tools call the existing DomainTools allowlist directly (no second AI call):
+club:read, supply:read, tasks:read, finance:read and knowledge:read.
+Stock access excludes financial reports; no unrestricted chat/attachment/identity reads.
+
+Required configuration (names only): HJOPS_OWNER_MCP_ENABLED,
+HJOPS_OWNER_MCP_ISSUER, HJOPS_OWNER_MCP_RESOURCE,
+HJOPS_OWNER_MCP_PUBLIC_KEY_FILE, HJOPS_OWNER_MCP_CLIENTS,
+HJOPS_OWNER_MCP_PORT. HJOPS_OWNER_MCP_WRITES defaults to false.
+Keep issuer, keys, bindings, client configuration and operational data private.
+
+For real acceptance use the same canonical mission from ChatGPT and Telegram,
+verify the worker output and audit, retry with same request ID, reject stale
+prompt and unauthorized identity, and verify operation if either adapter
+is unavailable. A green CI or HTTP fixture is not production acceptance.
+
+## Narrow release candidate
+
+Backport from PR #112 to the last verified production SHA 5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4. Existing Telegram notification behavior is preserved. No unrelated integration changes, model/budget changes, supply draft feature, rating correction or production deployment. Existing root deploy gate accepts only integration branch HEAD; this candidate is not deployable via that gate until a separately reviewed local administrator procedure is installed. No bypass or temporary branch switch.
