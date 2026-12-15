@@ -16,6 +16,9 @@ provision exact owner binding after proof of identity, test revocation,
 scope intersection and exact approval, check HTTPS host/Origin and proxy.
 Read-only acceptance first; enable writes only after actual end-to-end checks.
 No direct external business writes are exposed, only existing mission flow.
+Scoped read-only tools call the existing DomainTools allowlist directly (no second AI call):
+club:read, supply:read, tasks:read, finance:read and knowledge:read.
+Stock access excludes financial reports; no unrestricted chat/attachment/identity reads.
 
 Required configuration (names only): HJOPS_OWNER_MCP_ENABLED,
 HJOPS_OWNER_MCP_ISSUER, HJOPS_OWNER_MCP_RESOURCE,

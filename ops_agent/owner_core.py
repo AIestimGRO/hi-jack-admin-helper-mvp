@@ -10,11 +10,20 @@ import json
 import re
 import time
 from .agent_runtime import MissionDesk, hash_value, BUTTON, confirmation, NO
-from .agent_tools import DomainTools, safe_text
+from .agent_tools import DomainTools, REGISTRY, ToolBlocked, safe_text
 from . import agent_models as models, owner_capabilities as cap, agent_workflows as workflows
 
+# Explicit allowlist of already-reviewed read handlers. No dynamic exposure of
+# writes, chat histories, attachments, player identities or future registry tools.
+DOMAIN_READS={
+    "tasks": "tasks:read", "task_snapshot": "tasks:read",
+    "tournaments": "club:read", "tournament_details": "club:read",
+    "rating_jobs": "club:read", "rating_publication": "club:read",
+    "iiko_summary": "supply:read", "supply_plan": "supply:read",
+    "sales_period": "finance:read", "knowledge": "knowledge:read",
+}
 SCOPES=frozenset({"mission:read","mission:create","mission:clarify","mission:decide",
-                  "mission:approve","knowledge:read"})
+                  "mission:approve","knowledge:read",*DOMAIN_READS.values()})
 CHANNELS=frozenset({"telegram","chatgpt","control"})
 REQUEST_ID=re.compile(r"[A-Za-z0-9_-]{16,128}")
 MISSION_ID=re.compile(r"[1-9][0-9]{0,18}")
@@ -134,6 +143,34 @@ class OwnerCore:
             self.db.execute("BEGIN")
             self._binding(verified,"knowledge:read")
             return DomainTools(self.s,self.store).knowledge_record(key)
+
+    def read_domain(self,credential,name,args):
+        scope=DOMAIN_READS.get(name) if isinstance(name,str) else None
+        tool=REGISTRY.get(name) if scope else None
+        if not tool or tool.effect!="read":
+            raise CoreRejected("tool_unavailable")
+        # Financial summaries require a distinct scope; stock/price access does
+        # not imply permission to read finance or turnover.
+        if name=="iiko_summary":
+            if not isinstance(args,dict) or args.get("kind") not in ("stock","stock_raw","prices"):
+                raise CoreRejected("tool_unavailable")
+        verified=self._identity(credential)
+        with self.db:
+            self.db.execute("BEGIN")
+            binding=self._binding(verified,scope)
+        try:
+            # Do not keep a SQLite transaction open during external API reads.
+            # DomainTools uses the existing validation, read client and limits.
+            value=DomainTools(self.s,self.store).invoke(name,args,{"actor":self.s.owner_user_id})
+        except ToolBlocked:
+            raise CoreRejected("domain_read_blocked") from None
+        # A revoked or changed binding must not disclose a just-fetched result.
+        with self.db:
+            self.db.execute("BEGIN")
+            current=self._binding(self._identity(credential),scope)
+            if (current["id"],current["version"],current["scopes"])!=(binding["id"],binding["version"],binding["scopes"]):
+                raise CoreRejected("binding_changed")
+        return value
 
     def _write(self,credential,scope,request_id,action,payload,perform):
         if not isinstance(request_id,str) or not REQUEST_ID.fullmatch(request_id):
