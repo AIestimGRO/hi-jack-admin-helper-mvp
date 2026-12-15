@@ -98,3 +98,46 @@ class OwnerCoreTests(unittest.TestCase):
             self.db.execute("UPDATE owner_adapter_bindings SET active=0 WHERE channel='telegram'")
         with self.assertRaises(CoreRejected):
             self.core.get_mission("fixture-b",a["id"])
+
+
+    def test_verified_identity_does_not_auto_enroll(self):
+        # Only synthetic identities in the TemporaryDirectory fixture.
+        with self.db:
+            self.db.execute("DELETE FROM owner_adapter_bindings")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM owner_adapter_bindings").fetchone()[0],0)
+        for _ in range(2):
+            with self.assertRaisesRegex(CoreRejected,"owner_binding_required"):
+                self.core.list_missions("fixture-a")
+            with self.assertRaisesRegex(CoreRejected,"owner_binding_required"):
+                self.create("fixture-a")
+        for table in ("owner_adapter_bindings","owner_adapter_requests","agent_missions"):
+            self.assertEqual(self.db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0],0)
+
+    def test_binding_conflicts_fail_closed(self):
+        key=identity_hash(self.identities["fixture-a"])
+        for column,value in (("owner_id",2),("channel","telegram"),("active",0)):
+            with self.subTest(column=column):
+                with self.db:
+                    self.db.execute("UPDATE owner_adapter_bindings SET "+column+"=? WHERE identity_hash=?",(value,key))
+                with self.assertRaisesRegex(CoreRejected,"owner_binding_required"):
+                    self.core.list_missions("fixture-a")
+                with self.db:
+                    self.db.execute("UPDATE owner_adapter_bindings SET owner_id=1,channel='chatgpt',active=1 WHERE identity_hash=?",(key,))
+        for scope in ("{}", "null", '["mission:read","unknown:scope"]', "[]"):
+            with self.subTest(scope=scope):
+                with self.db:
+                    self.db.execute("UPDATE owner_adapter_bindings SET scopes=? WHERE identity_hash=?",(scope,key))
+                with self.assertRaisesRegex(CoreRejected,"scope_denied"):
+                    self.core.list_missions("fixture-a")
+
+    def test_revocation_precedes_idempotent_request_lookup(self):
+        self.create()
+        key=identity_hash(self.identities["fixture-a"])
+        with self.db:
+            self.db.execute("UPDATE owner_adapter_bindings SET active=0,version=version+1 WHERE identity_hash=?",(key,))
+        with self.assertRaisesRegex(CoreRejected,"owner_binding_required"):
+            self.create()
+        with self.assertRaisesRegex(CoreRejected,"owner_binding_required"):
+            self.core.list_missions("fixture-a")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM agent_missions").fetchone()[0],1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM owner_adapter_requests").fetchone()[0],1)
