@@ -39,7 +39,7 @@ class Rejected(Exception):
         super().__init__(message)
         self.status=status
 
-def authenticate(init_data, token, owner, *, now=None):
+def authenticate(init_data, token, owner, *, now=None, pairing=False):
     """Verify signed Telegram initData; never trust initDataUnsafe."""
     if not isinstance(init_data,str) or not 1<=len(init_data)<=8192 or not token:
         raise Rejected(401,"Открой JACK CONTROL из Telegram.")
@@ -56,6 +56,8 @@ def authenticate(init_data, token, owner, *, now=None):
             raise ValueError("invalid signature")
         stamp=int(values["auth_date"])
         age=(time.time() if now is None else now)-stamp
+        if pairing and not 0 <= age < 300:
+            raise Rejected(401,"Для управления доступом заново открой JACK CONTROL в Telegram.")
         if not -30<=age<=MAX_AGE:
             raise ValueError("expired")
         user=json.loads(values["user"])
@@ -65,6 +67,8 @@ def authenticate(init_data, token, owner, *, now=None):
         raise Rejected(401,"Сессия недействительна. Закрой и открой приложение.") from None
     if user["id"]!=owner:
         raise Rejected(403,"Доступ только владельцу клуба.")
+    if pairing:
+        return hashlib.sha256(("jack-control/owner-link/" + expected).encode()).hexdigest(), stamp
     return user["id"]
 
 def request_key(value,namespace):
@@ -106,10 +110,12 @@ class Control:
             ORDER BY CASE WHEN status IN ('wait_model','wait_question','wait_approval') THEN 0
             WHEN status IN ('answered','verified','blocked','uncertain','cancelled','expired') THEN 2
             ELSE 1 END,updated DESC LIMIT ?""",(self.s.owner_user_id,limit))
+        from .owner_core import version
         items=[]
         for m in rows:
             item={k:m[k] for k in ("goal","status","tier","created","updated","final","revision","calls")}
             item["id"]=str(m["id"])
+            item["version"]=version(m)
             if m["status"] in ("wait_model","wait_question","wait_approval"):
                 receipt=self.desk.delivered(m)
                 if receipt:
@@ -381,7 +387,8 @@ def make_app(settings,token,origin):
             auth=env.get("HTTP_AUTHORIZATION","")
             if not auth.startswith("tma "):
                 raise Rejected(401,"Открой приложение из Telegram.")
-            authenticate(auth[4:],token,settings.owner_user_id)
+            pairing = path == "/api/owner-link"
+            verified = authenticate(auth[4:],token,settings.owner_user_id,pairing=pairing)
             if not env.get("CONTENT_TYPE","").split(";")[0]=="application/json":
                 raise Rejected(400,"Нужен JSON.")
             try:
@@ -398,6 +405,14 @@ def make_app(settings,token,origin):
                 raise Rejected(400,"Некорректный запрос.")
             store=Store(settings.database_path)
             try:
+                if pairing:
+                    from .owner_core import CoreRejected
+                    from .owner_pairing import decide
+                    try:
+                        value = decide(store.conn, settings.owner_user_id, *verified, payload)
+                    except CoreRejected:
+                        raise Rejected(409, "Запрос недействителен или уже использован. Обнови статус и проверь код.") from None
+                    return reply(200, {"ok": True, "data": value})
                 c=Control(settings,store)
                 if path=="/api/view":
                     value=c.section(payload.get("section"),payload)

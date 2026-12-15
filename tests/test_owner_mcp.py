@@ -253,3 +253,60 @@ class OwnerMCPTests(unittest.TestCase):
                                json=request).status_code == 401
             assert client.post("/mcp", headers={**headers, "Host": "foreign.example.test"},
                                json=request).status_code >= 400
+
+    def test_control_pairing_over_http_preserves_telegram_mission_and_revocation(self):
+        from ops_agent.control_app import make_app
+        from test_ops_control_app import signed, call, ORIGIN, TOKEN
+
+        ident = "4611686018427387901"
+        with closing(Store(self.path).conn) as db:
+            db.execute("DELETE FROM owner_adapter_bindings")
+            db.execute("""INSERT INTO agent_missions(id,actor,goal,status,revision,config_hash,budget,created,updated)
+                          VALUES(?,1,'Existing mission','verified',7,'fixture',1,100,200)""", (int(ident),))
+            db.commit()
+        control = make_app(self.settings, TOKEN, ORIGIN)
+        owner = signed(uid=1)
+        def web(data, auth=owner, path="/api/owner-link"):
+            result, raw, _ = call(control, path, data, auth)
+            assert result.startswith("200"), (result, raw)
+            return json.loads(raw)["data"]
+        def consent(view, auth=owner):
+            return web({"action": "confirm", "operation": view["operation"], "ticket": view["ticket"]}, auth)
+        token = self.token()
+        with TestClient(build_app(self.settings, self.config), base_url="https://jack.example.test") as client:
+            def rpc(name, args=None, bearer=token):
+                result = client.post("/mcp", headers={"Authorization": "Bearer " + bearer,
+                    "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"},
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": name, "arguments": args or {}}})
+                if result.status_code != 200:
+                    assert result.status_code in (401, 403)
+                    return None
+                payload = result.json()["result"]
+                if payload.get("isError"):
+                    return None
+                return payload.get("structuredContent") or json.loads(payload["content"][0]["text"])
+            assert rpc("jack_list_missions", bearer=self.token(iss="https://wrong.test")) is None
+            assert rpc("jack_list_missions", bearer=self.token(scope=CONNECT)) is None
+            proof = rpc("jack_list_missions")
+            assert "missions" not in proof and "Existing mission" not in str(proof)
+            assert proof["state"] == "owner_confirmation_required"
+            assert rpc("jack_get_mission", {"id": ident}) is None
+            assert rpc("jack_list_missions", bearer=self.token(sub="other")) is None
+            view = web({"action": "preview", "code": proof["code"]})
+            assert rpc("jack_get_mission", {"id": ident}) is None
+            assert consent(view)["state"] == "active"
+            telegram = web({"section": "missions"}, path="/api/view")["items"][0]
+            mcp = rpc("jack_list_missions")["missions"][0]
+            assert mcp == rpc("jack_get_mission", {"id": ident}, self.token(jti="renewed"))
+            for k in ("id", "status", "version", "revision"):
+                assert mcp[k] == telegram[k]
+            assert mcp["id"] == ident and mcp["revision"] == 7
+            assert rpc("jack_read_knowledge", {"key": "sample_rule"}) is None
+            assert rpc("jack_get_mission", {"id": ident}, self.token(sub="other")) is None
+            new_session = signed(uid=1, extra={"query_id": "revoke"})
+            revoke = web({"action": "preview-revoke"}, new_session)
+            assert consent(revoke, new_session)["state"] == "revoked"
+            assert rpc("jack_get_mission", {"id": ident}) is None
+            assert rpc("jack_list_missions") is None
+            assert web({"section": "missions"}, path="/api/view")["items"][0]["version"] == mcp["version"]
