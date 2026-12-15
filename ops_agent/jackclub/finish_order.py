@@ -466,6 +466,51 @@ def verify_publication(read,tid,expected):
         raise FinishOrderError("Найдены другие опубликованные или неизвестные результаты.")
 
 
+def verify_initial_preview(preview):
+    """First publication: prove the exact full delta and cumulative baseline."""
+    if not isinstance(preview,dict) or not preview.get("preview_hash"):
+        raise FinishOrderError("Нет проверенного предварительного импорта.")
+    try:
+        rows,delta,totals=preview["rows"],preview["delta"],preview["prior_user_totals"]
+        wanted={x["user_id"]:x for x in rows}
+        changes={x["user_id"]:x for x in delta}
+        prior={x["user_id"]:x for x in totals}
+        if (not wanted or len(wanted)!=len(rows) or len(changes)!=len(delta)
+                or len(prior)!=len(totals) or not (set(wanted)|set(changes))<=set(prior)):
+            raise ValueError
+        for uid,row in wanted.items():
+            expected=(Decimal(str(row["points"])),Decimal(str(row["knockouts"])))
+            actual=changes.get(uid,{"points_delta":0,"knockouts_delta":0})
+            if (Decimal(str(actual["points_delta"])),Decimal(str(actual["knockouts_delta"])))!=expected:
+                raise ValueError
+        if any(Decimal(str(x["points_delta"])) or Decimal(str(x["knockouts_delta"]))
+               for uid,x in changes.items() if uid not in wanted):
+            raise ValueError
+        for uid in set(wanted)|set(changes):
+            x=prior[uid]
+            if (not Decimal(str(x["rating"])).is_finite() or not Decimal(str(x["knockouts"])).is_finite()
+                    or "rating_initial" not in x or "knockouts_initial" not in x):
+                raise ValueError
+    except (ValueError,TypeError,KeyError,ArithmeticError):
+        raise FinishOrderError("Не подтверждены точные начисления и исходные общие очки.") from None
+
+
+def verify_initial_totals(read,preview):
+    verify_initial_preview(preview)
+    prior={x["user_id"]:x for x in preview["prior_user_totals"]}
+    changes={x["user_id"]:x for x in preview["delta"]}
+    affected={x["user_id"] for x in preview["rows"]}|set(changes)
+    for uid in affected:
+        before=prior[uid]
+        change=changes.get(uid,{"points_delta":0,"knockouts_delta":0})
+        actual=read.get(f"/users/{uid}/")["item"]
+        if (Decimal(str(actual["points"]))!=Decimal(str(before["rating"]))+Decimal(str(change["points_delta"]))
+                or Decimal(str(actual["knockouts"]))!=Decimal(str(before["knockouts"]))+Decimal(str(change["knockouts_delta"]))
+                or actual.get("rating_initial")!=before["rating_initial"]
+                or actual.get("knockouts_initial")!=before["knockouts_initial"]):
+            raise FinishOrderError("Общий рейтинг после записи не совпал с утверждённым изменением.")
+
+
 def verify_replacement_preview(preview,baseline):
     """Existing Mini App preview must represent only the expected rating delta.
 
