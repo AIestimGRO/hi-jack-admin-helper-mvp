@@ -40,3 +40,39 @@ Backport from PR #112 to the last verified production SHA 5f27b961f1e7d1c118aaa7
 The OAuth audience must match the exact verified connector-facing HTTPS MCP resource (including the tunnel path when applicable), while the MCP HTTP listener stays on 127.0.0.1. The local PRMD aliases are mapped to the configured resource's metadata. Do not infer the audience from Host/forwarded headers. The public browser authorization endpoint remains the responsibility of the real OAuth issuer. End-to-end OAuth discovery and exact audience must still be verified through the live tunnel before accepting production.
 
 Authelia v4.39.28 live synthetic authorization-code flow confirmed a signed RS256 at+jwt with exact audience, issuer, client and a `scp` string array instead of `scope`. The verifier now supports either representation with strict shape validation and rejects conflicting dual claims. This is format compatibility, not a permission expansion. No production authorization or identity binding is implied.
+
+
+## Optional independent enrollment service — draft review contract
+
+The existing entry point and 13 read tools are unchanged by default. The
+optional owner_enrollment_runtime entry point adds a proposal-only MCP tool
+and an independent administrator API on a filesystem-restricted Unix socket.
+A proposal uses the actual verified OAuth bearer, exact issuer/resource/client,
+and the fixed initial mission:read scope. It expires in at most 120 seconds;
+the bearer stays only in bounded process memory and is purged. A proposal
+does not create a binding. The administrative client validates the canonical
+preview and requires independently verified identity and operation fingerprints;
+only a signature from a separately trusted Ed25519 administrator can authorize
+a registration or revocation. The service never holds that signing key. An
+atomic receipt supports reconciliation after restart. Revoked identities cannot
+silently reenroll. There is no business write enablement.
+
+The new runtime requires explicit opt-in, a non-root service account, one
+reviewed OAuth client, a root-controlled public trust key and a service-owned
+0700 directory containing a 0600 Unix socket. The public MCP listener never
+mounts administrative routes; the admin listener never serves MCP. Startup
+only performs the additive receipt-table migration on an existing OPS database.
+The administrative client relays an independently produced signature and does
+not generate keys or mint authorization. No production trust configuration,
+key custody changes, live identity mapping, systemd switch, controller pin
+change or deployment is included in this draft.
+
+Release gate: establish the independent administrative authority and exact
+identity-proof review, approve the private service configuration and deployment
+controller through the existing local administrator procedure, preserve current
+root access, OAuth/tunnel and rollback, verify current live SHA and active
+operations, and independently accept the restricted registration contract.
+Do not use a privileged runner or the local root account to evade a previously
+refused grant. A normal code installation is separate from permission changes.
+The existing entry point remains available for rollback; no business data
+restore is implied.

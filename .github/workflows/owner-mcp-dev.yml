@@ -18,5 +18,5 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt -r requirements-jackclub.txt -r requirements-files.txt -r requirements-owner-mcp.txt
       - run: python -m compileall ops_agent/owner_mcp.py
-      - run: pytest -q tests/test_owner_core.py tests/test_owner_mcp.py
+      - run: pytest -q tests/test_owner_core.py tests/test_owner_mcp.py tests/test_owner_enrollment.py
       - run: pip-audit -r requirements-owner-mcp.txt
