@@ -50,3 +50,7 @@
 - CI final-head 49304052223 SUCCESS (1425 backend), combined 49304052158 SUCCESS (758 OPS, 158 JACK CLUB). Приёмка на живой модели и в Telegram не проведена. Production OPS остаётся `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`; никаких изменений Mini App, прав, моделей или таймеров.
 - INFRA: существующий read-only VPS preflight дополнен агрегированной статистикой уведомлений (commit `ce895c230b1227937206a3eac016cadc7be9634c`, run 49303545083 SUCCESS). За 7 дней 135 доставленных владельцу сообщений, из них 15 технических промежуточных Agent Core, 11 итогов, 6 карточек; остальные источники требуют отдельной классификации. Содержимое сообщений не выгружалось.
 - Подробности и оставшиеся ограничения в направлении OPS HANDOVER и `docs/JACK_AGENT_BEHAVIOR_ACCEPTANCE_2026-12-14.md`. Основной MASTER-файл не перезаписывался.
+
+
+## 15.12.2026 — OPS behavior continuation
+PR #110 merged into the approved integration branch at `49aca606c809133cf63a66b3fe8ce224a8168426`; both final-head CI runs 49310662762 and 49310662799 passed. Contextual amendments, read-workflow continuation and exact approval presentation improved; no cross-system contract, Mini App, model, budget or permission changes. Post-merge and real-model/Telegram acceptance not yet verified. Production remains at last documented `5f27b961f1e7d1c118aaa7c43a2ecdd43238f6a4`; no release authorized here. Next: finish behavior, durable confirmed knowledge, notification/report quality and live acceptance before separate release.
