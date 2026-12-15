@@ -7,13 +7,17 @@ import tempfile
 import time
 import unittest
 
+import pytest
+
+pytest.importorskip("mcp")
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 
 from ops_agent.core import Settings, Store
 from ops_agent.owner_core import CoreRejected, OwnerCore, identity_hash
-from ops_agent.owner_mcp import CONNECT, OAuthConfig, JWTVerifier
+from ops_agent.owner_mcp import CONNECT, OAuthConfig, JWTVerifier, build_app
+from starlette.testclient import TestClient
 from ops_agent.owner_enrollment import BindingAdministration, BindingOperation, install_audit_schema
 
 
@@ -92,6 +96,7 @@ class BindingAdministrationTests(unittest.TestCase):
         for credential, signature in ((self.credential,b"wrong"), ("invalid",None),
                                       (self.token(sub="other"),None),
                                       (self.token(scope=CONNECT),None),
+                                      (self.token(iat=int(time.time())-600),None),
                                       (self.token(aud="https://else.example.test/mcp"),None)):
             with self.subTest(credential_valid=credential==self.credential):
                 with self.assertRaises(CoreRejected):
@@ -145,3 +150,25 @@ class BindingAdministrationTests(unittest.TestCase):
         self.assertEqual(sum(not item["replayed"] for item in results), 1)
         self.assertEqual(self.count("owner_adapter_bindings"), 1)
         self.assertEqual(self.count("owner_binding_admin_receipts"), 1)
+
+
+    def test_http_business_read_before_after_and_revoked(self):
+        app = build_app(self.settings, self.verifier.config)
+        with TestClient(app, base_url=self.resource.rsplit("/", 1)[0]) as client:
+            def read():
+                response = client.post("/mcp", headers={
+                    "Authorization": "Bearer " + self.credential,
+                    "Accept": "application/json, text/event-stream",
+                    "MCP-Protocol-Version": "2025-11-25",
+                }, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                         "params": {"name": "jack_list_missions", "arguments": {}}})
+                self.assertEqual(response.status_code, 200)
+                return response.json()["result"]
+            self.assertTrue(read().get("isError"))
+            self.apply()
+            result = read()
+            self.assertFalse(result.get("isError", False))
+            self.assertIn("missions", str(result))
+            revoke = replace(self.op, request_id="synthetic-revoke-0001", action="revoke", expected_version=1)
+            self.service.apply(revoke, self.admin.sign(revoke.message()))
+            self.assertTrue(read().get("isError"))
