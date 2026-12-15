@@ -38,3 +38,5 @@ Backport from PR #112 to the last verified production SHA 5f27b961f1e7d1c118aaa7
 ## Tunnel transport contract
 
 The OAuth audience must match the exact verified connector-facing HTTPS MCP resource (including the tunnel path when applicable), while the MCP HTTP listener stays on 127.0.0.1. The local PRMD aliases are mapped to the configured resource's metadata. Do not infer the audience from Host/forwarded headers. The public browser authorization endpoint remains the responsibility of the real OAuth issuer. End-to-end OAuth discovery and exact audience must still be verified through the live tunnel before accepting production.
+
+Authelia v4.39.28 live synthetic authorization-code flow confirmed a signed RS256 at+jwt with exact audience, issuer, client and a `scp` string array instead of `scope`. The verifier now supports either representation with strict shape validation and rejects conflicting dual claims. This is format compatibility, not a permission expansion. No production authorization or identity binding is implied.

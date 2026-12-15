@@ -66,6 +66,26 @@ class OwnerMCPTests(unittest.TestCase):
             with pytest.raises(ValueError):
                 v.identity(token)
 
+    def test_signed_provider_scope_array_is_exact_not_union(self):
+        v = JWTVerifier(self.config)
+        original = self.token()
+        payload = jwt.decode(original, options={"verify_signature": False})
+        def signed(**claims):
+            p = dict(payload)
+            del p["scope"]
+            p.update(claims)
+            return jwt.encode(p, self.key, algorithm="RS256", headers={"typ": "at+jwt"})
+        exact = [CONNECT, "mission:read", "knowledge:read"]
+        assert v.decode(signed(scp=exact))[1] == frozenset(exact)
+        assert v.decode(signed(scp=exact, scope=" ".join(exact)))[1] == frozenset(exact)
+        for claims in ({}, {"scp": []}, {"scp": CONNECT}, {"scp": [CONNECT, 1]},
+                       {"scp": [CONNECT, "mission:read knowledge:read"]},
+                       {"scp": [CONNECT, CONNECT]}, {"scp": ["mission:read"]},
+                       {"scp": exact, "scope": CONNECT}, {"scp": exact, "scope": None},
+                       {"scp": exact, "aud": "https://foreign.example.test"}):
+            with pytest.raises(CoreRejected):
+                v.decode(signed(**claims))
+
     def test_http_discovery_and_owner_only_read(self):
         app = build_app(self.settings, self.config)
         with TestClient(app, base_url="https://jack.example.test") as client:
