@@ -127,8 +127,15 @@ class JWTVerifier:
         return VerifiedIdentity(self.config.issuer, data["sub"], "chatgpt")
 
 
-def build_server(settings, config):
+def build_server(settings, config, *, enrollment_broker=None):
     verifier = JWTVerifier(config)
+    if enrollment_broker is not None:
+        from .owner_enrollment_broker import EnrollmentBroker
+        if (not isinstance(enrollment_broker, EnrollmentBroker)
+                or enrollment_broker.settings != settings
+                or enrollment_broker.verifier.config != config
+                or config.writes):
+            raise ValueError("enrollment configuration mismatch")
     # A missing production DB must not silently bootstrap a second database.
     if not settings.database_path.is_file():
         raise ValueError("existing OPS database required")
@@ -173,6 +180,17 @@ def build_server(settings, config):
                                         idempotent_hint=True, open_world_hint=False),
             meta={"securitySchemes": [{"type": "oauth2", "scopes": scopes}]},
         )
+
+    if enrollment_broker is not None:
+        @tool("mission:read")
+        def jack_request_enrollment() -> dict:
+            """Prepare a short-lived request for independent administrator review.
+            This tool never grants access or exposes credentials.
+            """
+            token = get_access_token()
+            if token is None:
+                raise CoreRejected("unauthenticated")
+            return enrollment_broker.request(token.token)
 
     @tool("mission:read", read=True)
     def jack_list_missions() -> dict:
@@ -286,7 +304,7 @@ def build_server(settings, config):
     return mcp
 
 
-def build_app(settings, config, *, loopback_port=None):
+def build_app(settings, config, *, loopback_port=None, enrollment_broker=None):
     """Keep the upstream audience distinct from the private HTTP hop.
 
     Secure MCP Tunnel rewrites protected-resource discovery to the tunnel
@@ -299,7 +317,7 @@ def build_app(settings, config, *, loopback_port=None):
         raise ValueError("invalid private listener port")
     host = parsed.netloc if loopback_port is None else f"127.0.0.1:{loopback_port}"
     security = TransportSecuritySettings(allowed_hosts=[host], allowed_origins=[])
-    app = build_server(settings, config).streamable_http_app(
+    app = build_server(settings, config, enrollment_broker=enrollment_broker).streamable_http_app(
         stateless_http=True, json_response=True, transport_security=security,
         max_request_body_size=32768,
     )
