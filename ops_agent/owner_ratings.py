@@ -95,6 +95,12 @@ def report(core, credential, tid):
         data.update(players=standings(result, users), bank=result.bank, omitted=len(result.omitted_players),
                     blocking_issues=[x.code for x in result.publication_blockers],
                     replacement=bool(p.get("correction_baseline")))
+        if result.point_changes:
+            patch = result.point_changes[-1]
+            data.update(point_adjustments=len(result.point_changes), rounding=patch["rounding"],
+                        points_draft=bool(p.get("point_pending")))
+            for player, before in zip(data["players"], patch["before"]):
+                player.update(before_adjustment=before, delta=player["points"] - before)
         if j["state"] == "verified":
             order.verify_previous_receipt(archive, p)
             order.verify_preview_result(p["preview"], result, users)
@@ -114,6 +120,86 @@ def report(core, credential, tid):
         require((access["id"], access["version"]) == (end["id"], end["version"]))
         require(current(core.db, tid)[2] == version)
     return data
+
+
+def point_plan(archive, read, p, result, version, changes, rounding):
+    from .jackclub import points
+    require(p.get("preview_mode") == "live" and not p.get("open_rows") and result.publication_ready)
+    order.verify_previous_receipt(archive, p)
+    users = list(read.pages("/users/"))
+    order.verify_preview_result(p["preview"], result, users)
+    order.verify_publication(read, p["tid"], p["preview"]["rows"])
+    try:
+        proposal = points.plan(result, changes, rounding)
+    except points.InvalidPoints as exc:
+        raise CoreRejected(str(exc)) from None
+    for row, player in zip(proposal["rows"], standings(result, users)):
+        row.update(nickname=player["nickname"], included=player["included"])
+    if proposal["ready"]:
+        proposal["draft_confirmation"] = hash_value([version, changes, rounding, proposal])
+    return proposal
+
+
+def preview_points(core, credential, tid, version, changes, rounding):
+    initial = core._binding(core._identity(credential), "club:read")
+    j, p, actual = current(core.db, tid)
+    require(j and j["state"] == "verified" and version == actual)
+    archive = desk.ClubDesk(core.s, core.store, None).archive()
+    result, _ = load(archive, p)
+    read = DomainTools(core.s, core.store).read_client()
+    plan = point_plan(archive, read, p, result, version, changes, rounding)
+    final = core._binding(core._identity(credential), "club:read")
+    require((initial["id"], initial["version"]) == (final["id"], final["version"])
+            and current(core.db, tid)[2] == actual)
+    return dict(plan, tournament_id=tid, revision=p["revision"], version=version, simulation_only=True)
+
+
+def prepare_points(core, jc, j, p, version, action, args, request_id):
+    from .jackclub import points, point_checks
+    from .jackclub.engine import Event, Issue, import_rows
+    require(j and version == args["version"] and not worker.pending(core.db, j["id"]))
+    archive = jc.archive()
+    result, snap = load(archive, p)
+    read = DomainTools(core.s, core.store).read_client()
+    if action == "discard_points":
+        require(j["state"] in ("owner", "rejected", "blocked", "approved_read_only")
+                and not p.get("write_wire") and not p.get("write_receipt"))
+        old = point_checks.previous(archive, p, result)
+        order.verify_publication(read, p["tid"], old["preview"]["rows"])
+        p.update(old)
+        p["publication_history"].pop()
+        p.pop("point_pending")
+        p.pop("correction_baseline")
+        p["last_point_revision"] = max(p["last_point_revision"], old["revision"])
+        return p
+
+    require(j["state"] == "verified" and not p.get("point_pending") and not p.get("correction_baseline"))
+    writer = desk.rating_writer()
+    require(writer is not None)
+    changes, rounding = args["changes"], args["rounding"]
+    plan = point_plan(archive, read, p, result, version, changes, rounding)
+    require(plan["ready"] and plan["draft_confirmation"] == args["confirm"])
+    extra = point_checks.validate_source(core.db, read, p, result, snap)
+    new = points.adjust(result, changes, rounding, hash_value([version, request_id]))
+    preview = writer.post(f"/tournaments/{p['tid']}/rating/preview/", {"rows": list(import_rows(new))})
+    baseline = p["preview"]["rows"]
+    order.verify_preview_result(preview, new, list(read.pages("/users/")))
+    point_checks.verify_delta(preview, baseline)
+    order.verify_publication(read, p["tid"], baseline)
+    key, file_hash = archive.save(new, snap["source"], [Event(**x) for x in snap["events"]], snap["roster"],
+                                  preview, [Issue(**x) for x in snap.get("source_issues", [])],
+                                  snap.get("corrections", []))
+    history = {k: p[k] for k in ("revision", "artifact", "file_hash", "preview", "write_wire", "write_receipt")}
+    p.setdefault("publication_history", []).append(history)
+    p.pop("write_wire")
+    p.pop("write_receipt")
+    revision = max(p.get("last_point_revision", 0), p["revision"]) + 1
+    p.update(revision=revision, last_point_revision=revision, artifact=key, file_hash=file_hash, preview=preview,
+             correction_baseline=baseline, approval_policy="owner_only",
+             point_pending={"source": history["artifact"], "extra_non_game_rows": extra})
+    loaded, snapshot = load(archive, p)
+    require(loaded == new and snapshot["preview"] == preview)
+    return p
 
 
 def prepare_input(core, jc, tid, action, args, j, p, version):
@@ -170,7 +256,16 @@ def prepare_input(core, jc, tid, action, args, j, p, version):
 
 def reserve(jc, j, p, actor, action, args):
     i = j["id"] if j else jc.create("rating", "tables", p, actor)
-    if action == "resolve":
+    if action in ("stage_points", "discard_points"):
+        result, snapshot = load(jc.archive(), p)
+        require(snapshot["preview"] == p["preview"])
+        if action == "stage_points":
+            require(jc.reviews().submit_owner(result, p["file_hash"]) == "awaiting_owner_direct")
+            jc.save(i, "owner", p, actor)
+        else:
+            jc.reviews().invalidate(p["tid"], actor)
+            jc.save(i, "verified", p, actor)
+    elif action == "resolve":
         jc.accept_report_resolution(i, p["revision"], json.loads(args["selections"]), args["resolution_hash"], actor)
     elif action == "publish":
         # The same immutable file and owner-only policy as the Telegram button.
@@ -188,7 +283,7 @@ def reserve(jc, j, p, actor, action, args):
     jc.audit(i, actor, "owner_adapter_" + action)
     _, state, after = jc.get(i)
     return {"job_id": i, "tournament_id": p["tid"], "state": state, "revision": after["revision"],
-            "publication_verified": False}
+            "publication_verified": action == "discard_points"}
 
 
 def action_request(core, credential, request_id, tid, action, args):
@@ -197,7 +292,7 @@ def action_request(core, credential, request_id, tid, action, args):
     scope = "rating:publish" if action == "publish" else "rating:prepare"
     access = core._binding(core._identity(credential), scope)
     require(isinstance(request_id, str) and REQUEST_ID.fullmatch(request_id)
-            and action in ("prepare", "correct", "resolve", "publish") and isinstance(args, dict))
+            and action in ("prepare", "correct", "resolve", "publish", "stage_points", "discard_points") and isinstance(args, dict))
     actor = core.s.owner_user_id
     fingerprint = hash_value([tournament_id(tid), action, args])
     db = core.db
@@ -220,7 +315,14 @@ def action_request(core, credential, request_id, tid, action, args):
     jc = desk.ClubDesk(core.s, core.store, None)
     require(jc.cfg)
     j, p, version = current(db, tid)
-    prepared = prepare_input(core, jc, tid, action, args, j, p, version)
+    if action in ("stage_points", "discard_points"):
+        from .jackclub.points import InvalidPoints
+        try:
+            prepared = prepare_points(core, jc, j, p, version, action, args, request_id)
+        except InvalidPoints as exc:
+            raise CoreRejected(str(exc)) from None
+    else:
+        prepared = prepare_input(core, jc, tid, action, args, j, p, version)
     with db:
         db.execute("BEGIN IMMEDIATE")
         after = core._binding(core._identity(credential), scope)
@@ -229,6 +331,7 @@ def action_request(core, credential, request_id, tid, action, args):
         if saved:
             return saved
         require(current(db, tid)[2] == version)
+        require(not j or not worker.pending(db, j["id"]))
         response = reserve(jc, j, prepared, actor, action, args)
         db.execute("""INSERT INTO owner_rating_requests
             (owner_id,request_id,binding_id,binding_version,action,payload_hash,response,created)

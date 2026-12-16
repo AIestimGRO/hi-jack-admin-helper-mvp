@@ -161,6 +161,10 @@ class OwnerCore:
         from .owner_ratings import report
         return report(self, credential, tournament_id)
 
+    def preview_rating_points(self, credential, tournament_id, version, changes, rounding):
+        from .owner_ratings import preview_points
+        return preview_points(self, credential, tournament_id, version, changes, rounding)
+
     def rating_action(self, credential, request_id, tournament_id, action, args):
         from .owner_ratings import action_request
         return action_request(self, credential, request_id, tournament_id, action, args)

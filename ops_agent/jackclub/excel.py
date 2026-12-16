@@ -99,6 +99,15 @@ def export_review(result,path,source_events=(),preview=None):
             check.write_row(row+1,0,['ID игрока','Изменение рейтинга','Изменение килов'],header)
             for j,d in enumerate(preview.get('delta',[]),row+2):
                 check.write_row(j,0,[d['user_id'],d['points_delta'],d['knockouts_delta']])
+        if result.point_changes:
+            audit=wb.add_worksheet('Правки очков')
+            patch=result.point_changes[-1]
+            audit.set_column(0,5,18)
+            audit.write_row(0,0,['Место','Игрок','Было','Изменение','Стало','Килы'],header)
+            for i,(p,before) in enumerate(zip(result.players,patch["before"]),1):
+                audit.write_row(i,0,[p.place,f'P{i}',before,p.rating-before,p.rating,p.kills])
+            audit.write_row(i+2,0,['Округление',patch['rounding']])
+            audit.write_row(i+3,0,['Базовая версия',patch['source']])
         imp.activate();imp.set_column(0,3,18)
         if result.publication_ready:
             rows=import_rows(result)

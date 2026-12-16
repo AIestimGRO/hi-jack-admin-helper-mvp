@@ -102,8 +102,11 @@ class Result:
     bank: int
     players: tuple
     issues: tuple
+    point_changes: tuple = ()
     def fingerprint(self):
         value=asdict(self)
+        if not self.point_changes:
+            value.pop("point_changes")
         # Historical archive hashes must remain reproducible after upgrading.
         if self.rules.bank_base is None:
             value["rules"].pop("bank_base")

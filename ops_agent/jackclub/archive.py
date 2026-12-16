@@ -34,6 +34,8 @@ class Archive:
             rules.pop("bank_base");rules.pop("prize_places")
         data={"rules":rules,"start":result.start.isoformat(),"end":result.end.isoformat(),
               "events":[asdict(e) for e in events],"roster":list(cards),"source":report,"preview":preview,"source_issues":[asdict(x) for x in source_issues],"corrections":list(corrections)}
+        if result.point_changes:
+            data["point_changes"]=list(result.point_changes)
         metadata=self.location(key,".json")
         encoded=json.dumps(data,default=str,ensure_ascii=False,sort_keys=True).encode()
         if metadata.exists():
@@ -72,5 +74,8 @@ class Archive:
             row["time"]=datetime.fromisoformat(row["time"]);row["quantity"]=Decimal(str(row["quantity"]))
             events.append(Event(**row))
         result=calculate(events,Rules(**r),datetime.fromisoformat(data["start"]),datetime.fromisoformat(data["end"]),data["roster"],source_issues=[Issue(**x) for x in data.get("source_issues",[])],corrections=data.get("corrections",[]))
+        if data.get("point_changes"):
+            from .points import replay
+            result=replay(result,data["point_changes"])
         if result.fingerprint()!=key: raise ValueError("archive fingerprint mismatch")
         return result,data

@@ -364,6 +364,14 @@ class OwnerMCPTests(unittest.TestCase):
                     if not value or value.get("isError"):
                         return None
                     return value.get("structuredContent") or json.loads(value["content"][0]["text"])
+                listed = client.post("/mcp", headers={"Authorization": "Bearer " + full,
+                    "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"},
+                    json={"jsonrpc": "2.0", "id": 8, "method": "tools/list", "params": {}}).json()
+                schema = {t["name"]: t["annotations"] for t in listed["result"]["tools"]}
+                for tool in ("jack_preview_rating_points", "jack_stage_rating_points", "jack_discard_rating_points"):
+                    assert (tool in schema) is writes
+                    if writes:
+                        assert schema[tool]["readOnlyHint"] is (tool == "jack_preview_rating_points")
                 if not writes:
                     assert rpc("jack_request_owner_access", full) is None
                     proof = rpc("jack_list_missions", low)
