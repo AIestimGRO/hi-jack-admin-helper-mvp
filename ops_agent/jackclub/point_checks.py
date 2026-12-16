@@ -63,3 +63,13 @@ def verify_delta(preview, baseline):
     places = {x["user_id"]: x["place"] for x in baseline}
     check(all(x["place"] == places[x["user_id"]] for x in preview["rows"]), "points_places_changed")
     check(all(x["user_id"] in places for x in preview["delta"]), "points_extra_player")
+
+
+def refresh_preview(writer, tid, result, baseline, accepted):
+    from .engine import import_rows
+    new = writer.post(f"/tournaments/{tid}/rating/preview/", {"rows": list(import_rows(result))})
+    verify_delta(new, baseline)
+    check(new["preview_hash"] == accepted["preview_hash"], "points_changed_preview")
+    for field in ("rows", "delta", "prior_user_totals"):
+        check(sorted(new[field], key=lambda x: x["user_id"]) == sorted(accepted[field], key=lambda x: x["user_id"]),
+              "points_changed_totals")

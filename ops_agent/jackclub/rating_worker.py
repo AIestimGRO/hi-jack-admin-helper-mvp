@@ -86,6 +86,14 @@ def fail(desk,row,error,*,detail=None,choice=None):
         _,state,p=desk.get(row["job_id"])
         same=p["revision"]==row["revision"]
         kind=row["kind"]
+        if (kind=="publish" and same and state=="approved_pending" and p.get("point_pending")
+                and not p.get("write_wire") and not p.get("write_receipt")):
+            # The live publisher commits its exact wire before sending. With no
+            # checkpoint a stale draft can safely be declined after verification.
+            desk.reviews().invalidate(p["tid"],row["actor"])
+            desk.save(row["job_id"],"blocked",p,row["actor"])
+            desk.audit(row["job_id"],row["actor"],"points_preflight_failed")
+            state="blocked"
         status="uncertain" if kind=="publish" and state=="approved_pending" else "failed"
         desk.db.execute("UPDATE jc_rating_work SET status=?,error=?,updated=? WHERE id=?",(status,error,time.time(),row["id"]))
         if kind=="prepare" and same and state=="calculating":

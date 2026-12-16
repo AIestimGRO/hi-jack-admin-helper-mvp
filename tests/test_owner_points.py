@@ -237,4 +237,16 @@ def test_points_revision_lifecycle(tmp_path, monkeypatch):
     assert rows == before and now()["point_adjustments"] == 2
     assert len(jc.get(job)[2]["publication_history"]) == 2
     assert sum(x.endswith("/apply/") for x in calls) == 2
+    # Another tournament changed the cumulative rating after review. Even an
+    # unchanged preview hash cannot authorize a different cumulative delta.
+    stale = stage("stage-request-003", now()["version"])
+    args = dict(version=stale["version"], revision=stale["revision"], confirm=stale["publication_confirmation"])
+    core.rating_action("token", "publish-request-004", 51, "publish", args)
+    totals[0]["rating"] += 1
+    rating_worker.run_one(jc, jc)
+    stopped = now()
+    assert stopped["state"] == "blocked" and rows == before
+    assert sum(x.endswith("/apply/") for x in calls) == 2
+    core.rating_action("token", "discard-request-002", 51, "discard_points", dict(version=stopped["version"]))
+    assert now()["publication_verified"] and now()["point_adjustments"] == 2
     db.close()

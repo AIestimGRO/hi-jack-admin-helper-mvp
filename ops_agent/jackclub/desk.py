@@ -695,8 +695,10 @@ class ClubDesk:
             if not p.get("write_wire"):
                 verify_publication(read,p["tid"],p["correction_baseline"])
         if result.point_changes:
-            from .point_checks import validate_source
+            from .point_checks import refresh_preview,validate_source
             validate_source(self.db,read,p,result,snapshot)
+            if not p.get("write_wire"):
+                refresh_preview(live,p["tid"],result,p["correction_baseline"],p["preview"])
         else:
             t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
             if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]:
