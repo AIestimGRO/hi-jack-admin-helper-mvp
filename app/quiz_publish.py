@@ -185,7 +185,8 @@ def _readback(conn, result, issue_id):
     _check(row and row["campaign_code"] == code and row["status"] == "scheduled"
            and row["published_at"] and row["title"] == result["title"]
            and datetime.fromisoformat(row["starts_at"]) == start
-           and row["main_question_count"] == 4 and row["final_question_count"] == 1, changed)
+           and row["main_question_count"] == 4 and row["final_question_count"] == 1
+           and row["final_question_time_seconds"] == result["final_seconds"], changed)
     campaign = conn.execute(
         """SELECT * FROM quiz_campaigns WHERE code=? AND is_active=1 AND current_version=1
            AND campaign_type='daily_414' AND archived_at IS NULL AND deleted_at IS NULL""", (code,)
@@ -196,10 +197,13 @@ def _readback(conn, result, issue_id):
            and campaign["final_question_time_seconds"] == result["final_seconds"], changed)
     main = quiz.load_db_questions(conn, code)
     final = quiz.load_final_questions(conn, code)
-    _check(len(main) == 4 and len(final) == 1 and final[0]["time_limit_seconds"] == result["final_seconds"],
-           changed)
-    for saved, q in zip(main + final, result["main"] + [result["final"]], strict=True):
+    _check(len(main) == 4 and len(final) == 1, changed)
+    for index, (saved, q) in enumerate(zip(main + final, result["main"] + [result["final"]], strict=True)):
+        is_final = index == len(main)
         _check(saved["campaign"] == code and saved["type"] == "single_choice"
+               and saved["required"] and saved["points"] == 1
+               and saved["time_limit_seconds"] == (result["final_seconds"] if is_final else None)
+               and saved["visual_type"] == ("photo" if q.get("image_path") else "standard")
                and saved["title"] == q["text"] and saved["image_path"] == q.get("image_path")
                and [o["text"] for o in saved["options"]] == q["options"]
                and [i for i, o in enumerate(saved["options"]) if o["correct"]] == [q["correct"]], changed)
@@ -207,8 +211,24 @@ def _readback(conn, result, issue_id):
             _check(_image_hash(conn, code, saved["image_path"]) == q["image_sha256"], changed)
 
 
+def _other_issues(conn, new_id=None):
+    """Snapshot the shared rules and existing releases, excluding player data.
+
+    The standard creator may migrate a legacy ruleset and reassign other
+    unfinished issues. A single-quiz approval cannot authorize that migration.
+    """
+    rules = conn.execute("""SELECT id,version,title,content,is_active
+                            FROM jackside_rules_versions ORDER BY id""").fetchall()
+    releases = conn.execute("""SELECT id,campaign_code,status,rules_version_id,rules_version,
+                                      issue_date,title,starts_at,ends_at,published_at,updated_at
+                               FROM jackside_issues WHERE ? IS NULL OR id<>? ORDER BY id""",
+                            (new_id, new_id)).fetchall()
+    return rules, releases
+
+
 def _schedule(conn, result, admin_id, name):
     start = datetime.fromisoformat(result["starts_at"])
+    previous = _other_issues(conn)
     issue = create_issue_multi_guarded(conn, issue_date_value=start.date(), starts_at=start,
                                        admin_id=admin_id, title=result["title"],
                                        final_question_time_seconds=result["final_seconds"])
@@ -224,6 +244,7 @@ def _schedule(conn, result, admin_id, name):
     _readback(conn, result, issue["id"])
     audit(conn, admin_id=admin_id, admin_name=name, action=ACTION,
           entity_type=ENTITY, entity_id=issue["id"], details={"sha256": result["sha256"]})
+    _check(previous == _other_issues(conn, issue["id"]), "other_issues_changed")
     return issue["id"]
 
 

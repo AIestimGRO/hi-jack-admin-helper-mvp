@@ -11,12 +11,12 @@ from ops_agent.owner_core import CoreRejected
 import test_owner_quiz as control
 import test_quiz_publish_api as api
 
-pytest_plugins = ("test_owner_quiz",)
+owner_session = control.owner
 _live_adapter = owner_quiz._post
 
 
-def test_owner_through_jackside_into_native_lobby(owner, monkeypatch):
-    core, substitutions, _ = owner
+def test_owner_through_jackside_into_native_lobby(request, monkeypatch):
+    core, substitutions, _ = request.getfixturevalue("owner_session")
     control.confirm(core, "quiz", "synthetic-owner-session")
     endpoint = api.PublisherHTTP()
     try:
