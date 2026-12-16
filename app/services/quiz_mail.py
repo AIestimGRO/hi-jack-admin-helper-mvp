@@ -53,10 +53,11 @@ def send_member_email_code(
         "change_email": "смены привязанной почты",
         "change_phone": "смены номера телефона",
         "delete_account": "удаления аккаунта",
+        "miniapp_link": "привязки существующего счёта JACKSIDE к Mini App",
     }
     action = actions.get(purpose, "подтверждения действия в аккаунте")
     message = EmailMessage()
-    message["Subject"] = f"Код Hi, Jack Club: {code}"
+    message["Subject"] = "Подтверждение связи JACKSIDE" if purpose == "miniapp_link" else f"Код Hi, Jack Club: {code}"
     message["From"] = sender
     message["To"] = recipient
     message.set_content(
