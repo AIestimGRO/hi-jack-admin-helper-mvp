@@ -325,6 +325,28 @@ def build_server(settings, config):
             """
             return invoke("mission:create", "request_operator_access")
 
+        if os.getenv("HJOPS_OWNER_QUIZ_ENABLED") == "true":
+            @tool("quiz:preview", extra_scopes=tuple(s for s in PROFILES["quiz"] if s != "quiz:preview"))
+            def jack_request_quiz_access() -> dict:
+                """Begin separate owner approval for quiz permissions only on explicit request.
+                This action grants no rights. Return the comparison code for signed confirmation."""
+                return invoke("quiz:preview", "request_quiz_access")
+
+            @tool("quiz:preview")
+            def jack_preview_quiz(request_id: str, payload: dict) -> dict:
+                """Validate a 4+1 JACK QUIZ without publishing. Use title, starts_at with Moscow offset,
+                main array of 4 and final object. Each has text, options, zero-based correct, optional image_path.
+                Show the owner all content, final separately, and the exact schedule. Wait for explicit approval."""
+                return invoke("quiz:preview", "preview_quiz", request_id, payload)
+
+            if os.getenv("HJOPS_OWNER_QUIZ_PUBLISH") == "true":
+                @tool("quiz:publish", destructive=True, extra_scopes=("quiz:preview",))
+                def jack_publish_quiz(request_id: str, preview_id: str, payload: dict, approval: str) -> dict:
+                    """Schedule only after the owner explicitly approves the exact displayed release.
+                    Use new request_id, preview_id from preview, identical payload and preview sha256 as approval.
+                    Retry the identical request after uncertainty. Only a scheduled receipt with issue_id proves success."""
+                    return invoke("quiz:publish", "publish_quiz", request_id, preview_id, payload, approval)
+
         @tool("supply:refresh")
         def jack_refresh_iiko(request_id: str) -> dict:
             """Request catalog and stock sync in the existing worker. Check capture time before claiming freshness."""
