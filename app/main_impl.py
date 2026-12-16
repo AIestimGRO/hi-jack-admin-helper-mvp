@@ -895,6 +895,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         int(member["client_id"]),
                     ),
                 )
+                # Only this authenticated, provider-verified account flow can
+                # attest the association. An admin-edited ID cannot seed it.
+                if claims.get("telegram_user_id") == telegram_user_id and claims.get("oidc_sub"):
+                    from app.miniapp_self_link import record_oidc
+                    record_oidc(conn, int(member["id"]), int(member["client_id"]), telegram_user_id)
         except (ValueError, sqlite3.IntegrityError) as exc:
             message = (
                 str(exc)

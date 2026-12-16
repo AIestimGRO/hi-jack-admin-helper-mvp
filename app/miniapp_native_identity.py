@@ -21,7 +21,8 @@ ACTIVATE=PREFIX+"/activate"
 PLAY=PREFIX+"/play"
 REVOKE=PREFIX+"/revoke"
 VAULT=PREFIX+"/vault"
-NATIVE_PATHS={ACTIVATE,PLAY,REVOKE,VAULT,PREFIX+"/rank-evidence",PREFIX+"/member-summary",PREFIX+"/growth-summary",PREFIX+"/leaderboard",PREFIX+"/loyalty"}
+SELF_LINK=PREFIX+"/self-link"
+NATIVE_PATHS={SELF_LINK,ACTIVATE,PLAY,REVOKE,VAULT,PREFIX+"/rank-evidence",PREFIX+"/member-summary",PREFIX+"/growth-summary",PREFIX+"/leaderboard",PREFIX+"/loyalty"}
 _SCOPE="hj.native.principal"
 _MARKER=object()
 
@@ -60,6 +61,7 @@ class Principal(BaseModel):
     source_instance:str=Field(pattern=r"^[A-Za-z0-9_-]{16,80}$")
     client_id:int=Field(strict=True,gt=0,le=2**63-1)
     telegram_id:str|None=Field(default=None,pattern=r"^[1-9][0-9]{0,15}$")
+    self_proof_id:uuid.UUID|None=None
     phone_proof_id:uuid.UUID|None=None
     phone_tag:str|None=Field(default=None,pattern=r"^[a-f0-9]{64}$")
     binding_id:uuid.UUID|None=None
@@ -104,6 +106,9 @@ def activate(db_path, q):
     proof._scope(q.source_instance,q.target_digest)
     with transaction(db_path) as conn:
         _schema(conn)
+        from app import miniapp_self_link
+        if miniapp_self_link.confirmed(conn,q.identity_id,q.client_id):
+            raise unavailable()
         if conn.execute("SELECT 1 FROM miniapp_native_revocations WHERE binding_id=? OR proof_id=?",(str(q.binding_id),str(q.proof_id))).fetchone():
             raise unavailable()
         row=conn.execute("SELECT * FROM miniapp_native_bindings WHERE id=?",(str(q.binding_id),)).fetchone()
@@ -137,6 +142,11 @@ def activate(db_path, q):
 
 def member(conn, q):
     """Revalidate exact source member on every operation; no fallback lookup."""
+    from app import miniapp_self_link
+    if q.self_proof_id is not None:
+        return miniapp_self_link.member(conn,q)
+    if miniapp_self_link.confirmed(conn,q.identity_id,q.client_id):
+        raise unavailable()
     if q.phone_proof_id is not None or q.phone_tag is not None:
         if q.binding_id is not None or q.source_account_id is not None:
             raise unavailable()
