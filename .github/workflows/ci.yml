@@ -48,7 +48,8 @@ jobs:
         run: pip-audit -r requirements.txt -r requirements-dev.txt
 
   e2e:
-    runs-on: ubuntu-latest
+    # The locked Playwright supports the 24.04 Chromium system libraries.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 

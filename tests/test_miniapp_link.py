@@ -31,7 +31,8 @@ def test_explicit_member_proof_and_receipt(tmp_path,monkeypatch):
         db.execute("INSERT INTO member_sessions VALUES(21,11,?,1,?,CURRENT_TIMESTAMP,NULL,CURRENT_TIMESTAMP)",
             (session_token_hash(secret,member_token),(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()))
     settings=SimpleNamespace(member_portal_enabled=True,secure_cookie=True,secret_key=secret)
-    with pytest.raises(HTTPException):issue(path,settings,"not-a-session")
+    with pytest.raises(HTTPException):
+        issue(path,settings,"not-a-session")
     code=issue(path,settings,member_token)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT code_digest FROM miniapp_link_proofs").fetchone()[0]!=code

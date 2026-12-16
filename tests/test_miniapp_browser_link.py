@@ -178,20 +178,23 @@ def test_imported_telegram_alias_is_review_evidence_and_change_invalidates(setup
     assert check(s,receipt)==receipt
     with sqlite3.connect(s.path) as db:
         db.execute("UPDATE clients SET telegram_id=NULL WHERE id=1")
-    with pytest.raises(HTTPException):check(s,receipt)
+    with pytest.raises(HTTPException):
+        check(s,receipt)
 
 
 def test_duplicate_alias_and_unversioned_old_proof_are_rejected(setup):
     s=setup
     with sqlite3.connect(s.path) as db:
         db.execute("UPDATE clients SET telegram_id='123456' WHERE id=1")
-    with pytest.raises(HTTPException):issue(s)
+    with pytest.raises(HTTPException):
+        issue(s)
     with sqlite3.connect(s.path) as db:
         db.execute("UPDATE clients SET telegram_id=NULL WHERE id=1")
     code=issue(s)
     with sqlite3.connect(s.path) as db:
         db.execute("UPDATE miniapp_browser_link_proofs SET binding_schema_version=0")
-    with pytest.raises(HTTPException):redeem(s,code)
+    with pytest.raises(HTTPException):
+        redeem(s,code)
 
 
 def test_invalid_v2_payload_never_reflects_proof_code(setup,monkeypatch):

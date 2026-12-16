@@ -44,17 +44,21 @@ def evidence(db_path,principal):
             LEFT JOIN jackside_issues j ON j.campaign_code=a.campaign_code
             JOIN quiz_campaigns q ON q.code=a.campaign_code AND q.campaign_type='daily_414'
             WHERE a.client_id=? ORDER BY a.id LIMIT ?""",(cid,LIMIT+1)).fetchall()
-        if len(rows)>LIMIT:raise HTTPException(409,"evidence_limit")
+        if len(rows)>LIMIT:
+            raise HTTPException(409,"evidence_limit")
         groups=defaultdict(list)
         for row in rows:
-            if row["issue_id"] is not None:groups[row["issue_id"]].append(row)
-        events=[];excluded=0
+            if row["issue_id"] is not None:
+                groups[row["issue_id"]].append(row)
+        events=[]
+        excluded=0
         for row in rows:
             if (not row["issue_id"] or not row["published_at"] or row["issue_status"] in {"draft","cancelled","technical_review"}
                 or row["attempt_status"]!="submitted" or row["identity_method"]!="member" or not row["finished_at"]
                 or not row["sid"] or row["s_client"]!=cid or row["s_campaign"]!=row["campaign_code"] or row["s_version"]!=row["campaign_version"]
                 or row["is_duplicate"] or not row["main_round_completed"] or row["timed_out"]):
-                excluded+=1;continue
+                excluded+=1
+                continue
             try:
                 questions=json.loads(row["a_questions"])
                 answers=json.loads(row["s_answers"])
@@ -70,7 +74,8 @@ def evidence(db_path,principal):
                     raise ValueError()
                 finished=timestamp(row["finished_at"])
             except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
-                excluded+=1;continue
+                excluded+=1
+                continue
             # A first-perfect candidate is not a global first-ever claim. All
             # attempts in the same recorded issue, including expired and other
             # versions, must agree there was only one attempt at this point.
@@ -83,12 +88,16 @@ def evidence(db_path,principal):
         edges=conn.execute("""SELECT id,referrer_client_id,invited_client_id,created_at
             FROM referral_qualification_progress WHERE referrer_client_id=? OR invited_client_id=?
             ORDER BY id LIMIT ?""",(cid,cid,LIMIT+1)).fetchall()
-        if len(edges)>LIMIT:raise HTTPException(409,"evidence_limit")
+        if len(edges)>LIMIT:
+            raise HTTPException(409,"evidence_limit")
         referrals=[]
         for e in edges:
-            if e["referrer_client_id"]==e["invited_client_id"]:raise HTTPException(409,"invalid_attribution")
-            try:at=timestamp(e["created_at"])
-            except (ValueError,TypeError):raise HTTPException(409,"invalid_attribution") from None
+            if e["referrer_client_id"]==e["invited_client_id"]:
+                raise HTTPException(409,"invalid_attribution")
+            try:
+                at=timestamp(e["created_at"])
+            except (ValueError,TypeError):
+                raise HTTPException(409,"invalid_attribution") from None
             referrals.append({"event_id":e["id"],"inviter_id":e["referrer_client_id"],"invitee_id":e["invited_client_id"],"recorded_at":at})
         # Earliest recorded completed submission across ALL source campaigns.
         # If it lacks verified modern evidence, the consumer cannot infer that
@@ -98,8 +107,10 @@ def evidence(db_path,principal):
                 AND is_duplicate=0 AND timed_out=0 ORDER BY julianday(created_at),id LIMIT 1""",(cid,)).fetchone()
         first_recorded=None
         if earliest:
-            try:first_recorded={"submission_id":earliest["id"],"recorded_at":timestamp(earliest["created_at"])}
-            except (ValueError,TypeError):raise HTTPException(409,"invalid_completion_timestamp") from None
+            try:
+                first_recorded={"submission_id":earliest["id"],"recorded_at":timestamp(earliest["created_at"])}
+            except (ValueError,TypeError):
+                raise HTTPException(409,"invalid_completion_timestamp") from None
         # Legacy/unlinked submissions are counted only as missing coverage.
         unmatched=conn.execute("""SELECT COUNT(*) FROM quiz_submissions s LEFT JOIN quiz_attempts a ON a.id=s.attempt_id
             WHERE s.client_id=? AND (a.id IS NULL OR a.client_id IS NULL OR a.client_id<>s.client_id)""",(cid,)).fetchone()[0]

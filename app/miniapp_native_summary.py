@@ -1,4 +1,5 @@
 """Verified principal summary, equally available to linked browser and TG users."""
+import hashlib
 import os
 import sqlite3
 from pathlib import Path
@@ -14,6 +15,16 @@ class Query(BaseModel):
     principal:ident.Principal
 
 
+def loyalty(conn,client_id):
+    """One fact per finished issue. No attempt details, scores or account balance."""
+    rows=conn.execute("""SELECT DISTINCT campaign_code FROM quiz_submissions
+        WHERE client_id=? AND main_round_completed=1 AND max_correct_count>0
+        AND timed_out=0 AND is_duplicate=0 AND length(trim(campaign_code))>0
+        ORDER BY campaign_code LIMIT 10001""",(client_id,))
+    return {"completed":[hashlib.sha256(
+        f"quiz-v1|{client_id}|{code}".encode()).hexdigest() for code, in rows]}
+
+
 def install(api,app):
     def read(request,query,project):
         p=query.principal
@@ -27,6 +38,10 @@ def install(api,app):
             return {"schema_version":3,"source_instance":p.source_instance,
                     "identity_id":str(p.identity_id),"client_id":p.client_id,
                     **project(conn,p.client_id)}
+
+    @api.post(ident.PREFIX+"/loyalty")
+    def points(request:Request,query:Query):
+        return read(request,query,loyalty)
 
     @api.post(ident.PREFIX+"/member-summary")
     def summary(request:Request,query:Query):

@@ -10,18 +10,18 @@ import re
 import sqlite3
 import uuid
 from dataclasses import dataclass
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from app import miniapp_browser_link as proof
 from app.db import transaction
-from app.miniapp_browser_link_routes import machine_auth as proof_auth
+
 
 PREFIX="/api/miniapp-bridge/v3"
 ACTIVATE=PREFIX+"/activate"
 PLAY=PREFIX+"/play"
 REVOKE=PREFIX+"/revoke"
 VAULT=PREFIX+"/vault"
-NATIVE_PATHS={ACTIVATE,PLAY,REVOKE,VAULT,PREFIX+"/rank-evidence",PREFIX+"/member-summary",PREFIX+"/growth-summary"}
+NATIVE_PATHS={ACTIVATE,PLAY,REVOKE,VAULT,PREFIX+"/rank-evidence",PREFIX+"/member-summary",PREFIX+"/growth-summary",PREFIX+"/leaderboard",PREFIX+"/loyalty"}
 _SCOPE="hj.native.principal"
 _MARKER=object()
 
@@ -60,6 +60,8 @@ class Principal(BaseModel):
     source_instance:str=Field(pattern=r"^[A-Za-z0-9_-]{16,80}$")
     client_id:int=Field(strict=True,gt=0,le=2**63-1)
     telegram_id:str|None=Field(default=None,pattern=r"^[1-9][0-9]{0,15}$")
+    phone_proof_id:uuid.UUID|None=None
+    phone_tag:str|None=Field(default=None,pattern=r"^[a-f0-9]{64}$")
     binding_id:uuid.UUID|None=None
     source_account_id:int|None=Field(default=None,strict=True,gt=0,le=2**63-1)
 
@@ -135,6 +137,11 @@ def activate(db_path, q):
 
 def member(conn, q):
     """Revalidate exact source member on every operation; no fallback lookup."""
+    if q.phone_proof_id is not None or q.phone_tag is not None:
+        if q.binding_id is not None or q.source_account_id is not None:
+            raise unavailable()
+        from app import miniapp_phone
+        return miniapp_phone.member(conn,q,q.phone_proof_id)
     if q.binding_id is not None:
         if q.telegram_id is not None or q.source_account_id is None or os.getenv("HJC_MINIAPP_NATIVE_BROWSER_BINDING_ENABLED")!="true":
             raise unavailable()

@@ -22,7 +22,8 @@ def test_account_statement_is_scoped_and_cursor_is_stable():
     def add(person,amount,op,source,key):
         db.execute("""INSERT INTO jackcoin_ledger VALUES(NULL,?,?,?,?,?,'2026-01-01T10:00:00','private')""",
             (person,amount,op,source,key))
-    for _ in range(52):add(1,2,'win','daily_414',7)
+    for _ in range(52):
+        add(1,2,'win','daily_414',7)
     add(1,1,'win','daily_414',8)
     add(1,-5,'vault_purchase','vault_reward',4)
     add(1,-1,'vault_purchase','vault_reward',5)
@@ -47,5 +48,7 @@ def test_statement_query_requires_explicit_cursor_and_principal():
     for action in ('income','spent'):
         Query(principal=p,action=action,offset=0).validate_action()
         for bad in (-1,True,'0'):
-            with pytest.raises(ValueError):Query(principal=p,action=action,offset=bad)
-        with pytest.raises(ValueError):Query(principal=p,action=action,offset=0,client_id=2)
+            with pytest.raises(ValueError):
+                Query(principal=p,action=action,offset=bad)
+        with pytest.raises(ValueError):
+            Query(principal=p,action=action,offset=0,client_id=2)

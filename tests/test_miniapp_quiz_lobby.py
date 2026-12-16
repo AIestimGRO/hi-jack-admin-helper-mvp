@@ -9,7 +9,8 @@ from app.miniapp_bridge import build_bridge
 
 def test_native_lobby_uses_modern_featured_issue_without_mutation(tmp_path,monkeypatch):
     path=tmp_path/"lobby.sqlite"
-    init_db(path);ensure_multi_issue_schema(path)
+    init_db(path)
+    ensure_multi_issue_schema(path)
     now=datetime.now(ZoneInfo("Europe/Moscow"))
     start=now+timedelta(days=2)
     with transaction(path) as db:
@@ -27,7 +28,8 @@ def test_native_lobby_uses_modern_featured_issue_without_mutation(tmp_path,monke
     instance="synthetic-source-v1"
     for k,v in {"HJC_MINIAPP_BRIDGE_ENABLED":"true","HJC_MINIAPP_BRIDGE_TOKEN":token,
         "HJC_MINIAPP_BRIDGE_INSTANCE":instance,"HJC_MINIAPP_BRIDGE_HOSTS":"testserver",
-        "HJC_MINIAPP_QUIZ_LOBBY_ENABLED":"true"}.items():monkeypatch.setenv(k,v)
+        "HJC_MINIAPP_QUIZ_LOBBY_ENABLED":"true"}.items():
+        monkeypatch.setenv(k,v)
     client=TestClient(build_bridge(path))
     url="/api/miniapp-bridge/v1/quiz-lobby"
     data={"client_id":client_id,"telegram_id":"123456","source_instance":instance}
