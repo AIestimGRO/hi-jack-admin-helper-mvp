@@ -320,6 +320,9 @@ async def play(app,request,q):
 
 
 def install_routes(api,app):
+    from app.miniapp_self_link import install as install_self_link
+    install_self_link(api,app)
+
     @api.post(ident.ACTIVATE)
     def activation(request:Request,query:ident.Activation):
         if ident.machine_auth(request)!=query.source_instance:
