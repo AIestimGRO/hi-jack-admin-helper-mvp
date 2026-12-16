@@ -25,7 +25,7 @@ DOMAIN_READS={
     "iiko_summary": "supply:read", "supply_plan": "supply:read",
     "sales_period": "finance:read", "knowledge": "knowledge:read",
 }
-SCOPES=frozenset({"rating:prepare","rating:publish","supply:refresh","mission:read","mission:create","mission:clarify","mission:decide",
+SCOPES=frozenset({"quiz:preview","quiz:publish","rating:prepare","rating:publish","supply:refresh","mission:read","mission:create","mission:clarify","mission:decide",
                   "mission:approve","knowledge:read",*DOMAIN_READS.values()})
 CHANNELS=frozenset({"telegram","chatgpt","control"})
 REQUEST_ID=re.compile(r"[A-Za-z0-9_-]{16,128}")
@@ -148,6 +148,9 @@ class OwnerCore:
             approved = set(json.loads(row["scopes"]))
             actual = sorted(scope for scope in approved & identity[0].scopes
                             if scope in READ or (allow_writes and identity[0].expires - identity[0].issued <= 900))
+            if any(scope.startswith("quiz:") for scope in actual):
+                from .owner_quiz import effective
+                actual = [scope for scope in actual if not scope.startswith("quiz:") or effective(self, scope)]
             return {"version": row["version"], "owner_permissions": sorted(approved),
                     "effective_permissions": actual, "server_writes": bool(allow_writes),
                     "missing_oauth_permissions": sorted(approved - identity[0].scopes),
@@ -156,6 +159,18 @@ class OwnerCore:
     def request_operator_access(self, credential):
         from .owner_pairing import challenge
         return challenge(self, credential, operation="operate")
+
+    def request_quiz_access(self, credential):
+        from .owner_pairing import challenge
+        return challenge(self, credential, operation="quiz")
+
+    def preview_quiz(self, credential, request_id, payload):
+        from .owner_quiz import preview
+        return preview(self, credential, request_id, payload)
+
+    def publish_quiz(self, credential, request_id, preview_id, payload, approval):
+        from .owner_quiz import publish
+        return publish(self, credential, request_id, preview_id, payload, approval)
 
     def rating_report(self, credential, tournament_id):
         from .owner_ratings import report
