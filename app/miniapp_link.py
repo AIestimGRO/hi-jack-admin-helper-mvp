@@ -21,6 +21,7 @@ from fastapi.responses import HTMLResponse,JSONResponse
 from pydantic import BaseModel,ConfigDict,Field
 
 from app.db import transaction,connect
+from app import miniapp_phone as phone
 from app.services.member_accounts import MEMBER_COOKIE_NAME,authenticated_member
 
 CODE=re.compile(r"[A-Za-z0-9_-]{43}",re.ASCII)
@@ -74,7 +75,11 @@ def _schema(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS ix_miniapp_link_account ON miniapp_link_proofs(account_id,created_at)")
 
 
-def _valid_source(conn,row,now):
+def _valid_source(conn,row,now,query=None,*,consume=False):
+    if row["telegram_id"].startswith("phone:"):
+        return phone.validate(conn,row,query,consume=consume)
+    if query and row["telegram_id"]!=query.telegram_id:
+        return False
     # Recheck exact account/session/client; a historical Telegram field alone
     # never constitutes ownership proof.
     match=conn.execute("""SELECT a.id FROM member_accounts a
@@ -105,7 +110,10 @@ def issue(db_path,settings,member_token):
         except (ValueError,TypeError,KeyError):fresh=False
         if not fresh:raise HTTPException(403,"recent_member_login_required")
         tg=str(member["telegram_user_id"] or "")
-        if not re.fullmatch(r"[1-9][0-9]{0,15}",tg):raise HTTPException(409,"telegram_link_required")
+        if not tg and phone.enabled():
+            tg=phone.issue_marker(conn,member)
+        elif not re.fullmatch(r"[1-9][0-9]{0,15}",tg):
+            raise HTTPException(409,"telegram_link_required")
         row={"account_id":int(member["id"]),"client_id":int(member["client_id"]),
             "session_id":int(member["member_session_id"]),"session_version":int(member["session_version"]),
             "telegram_id":tg}
@@ -129,6 +137,7 @@ def issue(db_path,settings,member_token):
 class Redeem(BaseModel):
     model_config=ConfigDict(extra="forbid")
     code:str=Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    phone_tag:str|None=Field(default=None,pattern=r"^[a-f0-9]{64}$")
     telegram_id:str=Field(pattern=r"^[1-9][0-9]{0,15}$")
     source_instance:str=Field(pattern=r"^[A-Za-z0-9_-]{16,80}$")
 
@@ -137,14 +146,16 @@ class Check(BaseModel):
     model_config=ConfigDict(extra="forbid")
     proof_id:uuid.UUID
     client_id:int=Field(strict=True,gt=0,le=2**63-1)
+    phone_tag:str|None=Field(default=None,pattern=r"^[a-f0-9]{64}$")
     telegram_id:str=Field(pattern=r"^[1-9][0-9]{0,15}$")
     source_instance:str=Field(pattern=r"^[A-Za-z0-9_-]{16,80}$")
 
 
-def _receipt(row):
+def _receipt(row,query):
+    legacy=row["telegram_id"].startswith("phone:")
     return {"schema_version":1,"proof_id":row["id"],"client_id":row["client_id"],
-        "telegram_id":row["telegram_id"],"source_instance":row["source_instance"],
-        "expires_at":row["consumed_at"]+REVIEW_TTL}
+        "telegram_id":query.telegram_id if legacy else row["telegram_id"],"source_instance":row["source_instance"],
+        "expires_at":row["consumed_at"]+REVIEW_TTL,**({"method":"phone"} if legacy else {})}
 
 
 def redeem(db_path,query):
@@ -153,11 +164,11 @@ def redeem(db_path,query):
         _schema(conn)
         row=conn.execute("SELECT * FROM miniapp_link_proofs WHERE code_digest=?",(_digest(query.code),)).fetchone()
         if (not row or row["consumed_at"] is not None or row["expires_at"]<=now or
-            row["telegram_id"]!=query.telegram_id or row["source_instance"]!=query.source_instance or
-            not _valid_source(conn,row,now)):
+            row["source_instance"]!=query.source_instance or
+            not _valid_source(conn,row,now,query,consume=True)):
             raise HTTPException(404,"proof_unavailable")
         conn.execute("UPDATE miniapp_link_proofs SET consumed_at=? WHERE id=?",(now,row["id"]))
-        return _receipt(dict(row,consumed_at=now))
+        return _receipt(dict(row,consumed_at=now),query)
 
 
 def check(db_path,query):
@@ -168,10 +179,10 @@ def check(db_path,query):
         try:row=conn.execute("SELECT * FROM miniapp_link_proofs WHERE id=?",(str(query.proof_id),)).fetchone()
         except sqlite3.Error:raise HTTPException(404,"proof_unavailable") from None
         if (not row or row["consumed_at"] is None or row["consumed_at"]+REVIEW_TTL<=now or
-            row["client_id"]!=query.client_id or row["telegram_id"]!=query.telegram_id or
-            row["source_instance"]!=query.source_instance or not _valid_source(conn,row,now)):
+            row["client_id"]!=query.client_id or row["source_instance"]!=query.source_instance or
+            not _valid_source(conn,row,now,query)):
             raise HTTPException(404,"proof_unavailable")
-        return _receipt(row)
+        return _receipt(row,query)
 
 
 def install_machine_routes(api,db_path):
@@ -222,7 +233,7 @@ def install_member_link(app):
             raise HTTPException(403,"invalid_csrf")
         try:code=issue(settings.db_path,settings,request.cookies.get(MEMBER_COOKIE_NAME,""))
         except HTTPException as e:
-            return _page("<p>Код недоступен. Проверь подключение Telegram, заново войди в JACKSIDE и попробуй позже.</p><a href='/account'>В кабинет</a>",e.status_code)
+            return _page("<p>Код недоступен. Войди в свой JACKSIDE заново и запроси код в течение пяти минут. Если ошибка повторится, обратись к администратору клуба.</p><a href='/account'>В кабинет</a>",e.status_code)
         return _page("<p>Скопируй код в свой профиль Mini App. Он одноразовый, не отправляй его в чат.</p><p><code>"+html.escape(code)+"</code></p><p><a href='/account'>В кабинет</a></p>")
     app.state.miniapp_link_installed=True
     return app

@@ -338,6 +338,8 @@ def install_routes(api,app):
     install_rank_evidence(api,app)
     from app.miniapp_native_summary import install as install_summary
     install_summary(api,app)
+    from app.miniapp_league import install as install_league
+    install_league(api,app)
 
     @api.post(ident.PLAY)
     async def native_play(request:Request,query:Play):
