@@ -683,6 +683,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     def current_member(request: Request, *, required: bool = False):
+        from app import miniapp_native_identity as native_identity
+        delegation = native_identity.delegated(request)
+        if delegation is not None:
+            with connect(settings.db_path) as conn:
+                return native_identity.verify(conn, delegation)
         token = member_cookie(request)
         member = None
         if token:
@@ -3001,6 +3006,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user_agent = request.headers.get("user-agent", "")[:300]
         try:
             with transaction(settings.db_path) as conn:
+                from app import miniapp_native_identity as native_identity
+                delegation = native_identity.delegated(request)
+                if delegation is not None:
+                    native_member = native_identity.verify(conn, delegation)
+                    if campaign != delegation.campaign or campaign_version != delegation.version or int(native_member["client_id"]) != int(verified.get("client_id") or 0):
+                        raise HTTPException(409, "release_changed")
+                    # An existing native or web attempt must not be restarted.
+                    prior=conn.execute("SELECT 1 FROM quiz_attempts WHERE client_id=? AND campaign_code=? AND campaign_version=?",
+                        (delegation.principal.client_id,campaign,campaign_version)).fetchone()
+                    if prior:
+                        raise HTTPException(409,"attempt_already_exists")
                 verified_client_id = verified.get("client_id")
                 if verified_client_id is not None:
                     client = conn.execute(
@@ -3191,12 +3207,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/quiz/answer")
     async def quiz_answer(request: Request):
         payload = await request_json(request)
+        from app import miniapp_native_identity as native_identity
+        delegation=native_identity.delegated(request)
         token = str(payload.get("attempt_token", ""))
-        if len(token) < 32:
+        if delegation is None and len(token) < 32:
             raise HTTPException(status_code=404, detail="Попытка не найдена")
         token_hash = attempt_token_hash(settings.secret_key, token)
         with transaction(settings.db_path) as conn:
-            attempt = conn.execute("SELECT * FROM quiz_attempts WHERE token_hash=?", (token_hash,)).fetchone()
+            attempt = native_identity.attempt(conn,delegation) if delegation is not None else conn.execute("SELECT * FROM quiz_attempts WHERE token_hash=?", (token_hash,)).fetchone()
             if not attempt or attempt["status"] != "in_progress":
                 raise HTTPException(status_code=409, detail="Эта попытка уже завершена")
             campaign_type = conn.execute(
@@ -3273,13 +3291,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     async def _quiz_finish(request: Request):
         payload = await request_json(request)
+        from app import miniapp_native_identity as native_identity
+        delegation=native_identity.delegated(request)
         token = str(payload.get("attempt_token", ""))
-        if len(token) < 32:
+        if delegation is None and len(token) < 32:
             raise HTTPException(status_code=404, detail="Попытка не найдена")
         token_hash = attempt_token_hash(settings.secret_key, token)
         now = utc_now()
         with transaction(settings.db_path) as conn:
-            attempt = conn.execute("SELECT * FROM quiz_attempts WHERE token_hash=?", (token_hash,)).fetchone()
+            attempt = native_identity.attempt(conn,delegation) if delegation is not None else conn.execute("SELECT * FROM quiz_attempts WHERE token_hash=?", (token_hash,)).fetchone()
             if not attempt or attempt["status"] != "in_progress":
                 raise HTTPException(status_code=409, detail="Эта попытка уже завершена")
             campaign_row = conn.execute(
@@ -3803,6 +3823,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             if mutate:
                 with transaction(settings.db_path) as conn:
+                    from app import miniapp_native_identity as native_identity
+                    delegation=native_identity.delegated(request)
+                    if delegation is not None:
+                        native_identity.verify(conn,delegation)
+                        if campaign!=delegation.campaign or campaign_version!=delegation.version:
+                            raise HTTPException(409,"release_changed")
                     table = ensure_final_table(
                         conn,
                         campaign_code=campaign,
@@ -4242,6 +4268,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         campaign_version = max(1, int(campaign_row["current_version"] or 1))
         final_start = daily_final_start_utc(campaign_row)
         with transaction(settings.db_path) as conn:
+            from app import miniapp_native_identity as native_identity
+            delegation=native_identity.delegated(request)
+            if delegation is not None:
+                native_identity.verify(conn,delegation)
+                if campaign!=delegation.campaign or campaign_version!=delegation.version:
+                    raise HTTPException(409,"release_changed")
             table = conn.execute(
                 """
                 SELECT * FROM daily_414_final_tables
