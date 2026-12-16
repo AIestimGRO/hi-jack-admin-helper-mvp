@@ -48,11 +48,11 @@ class LinkReport(unittest.TestCase):
         opened = []
         connect = sqlite3.connect
 
-        def check_connect(uri, **kwargs):
+        def check_connect(database, **kwargs):
             self.assertTrue(kwargs["uri"])
-            self.assertTrue(uri.endswith("?mode=ro&immutable=1"))
-            opened.append(uri)
-            return connect(uri, **kwargs)
+            self.assertTrue(database.endswith("?mode=ro&immutable=1"))
+            opened.append(database)
+            return connect(database, **kwargs)
 
         with patch.object(report.sqlite3, "connect", check_connect):
             with contextlib.redirect_stdout(io.StringIO()) as stdout:
