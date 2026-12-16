@@ -203,6 +203,62 @@ class QuizPublisher(unittest.TestCase):
         with self.assertRaises(api.QuizPublishError):
             api.publish(self.conn, packet(), approval=first["sha256"], admin_id=1, now=TEST_NOW)
 
+    def test_replay_rejects_changed_question_settings(self):
+        conn = self.conn
+        receipt = approved(conn, packet())
+        code = receipt["campaign"]
+        for stage, column, changed, expected in (
+                ("main", "time_limit_seconds", 10, None),
+                ("final", "time_limit_seconds", 20, 30),
+                ("main", "points", 3, 1),
+                ("final", "required", 0, 1),
+                ("main", "visual_type", "rebus", "standard")):
+            with self.subTest(stage=stage, column=column):
+                # Only test constants are used as SQL column names.
+                sql = (f"UPDATE quiz_questions SET {column}=? "
+                       "WHERE campaign_code=? AND game_round=? AND position=10")
+                self.assertEqual(conn.execute(sql, (changed, code, stage)).rowcount, 1)
+                conn.commit()
+                before = state(conn)
+                with self.assertRaisesRegex(api.QuizPublishError, "published_issue_changed"):
+                    api.publish(conn, packet(), approval=receipt["sha256"], admin_id=1, now=TEST_NOW)
+                self.assertEqual(before, state(conn))
+                conn.execute(sql, (expected, code, stage))
+                conn.commit()
+        self.assertFalse(approved(conn, packet())["created"])
+
+    def test_legacy_rule_migration_cannot_edit_other_issues(self):
+        conn = self.conn
+        other_start = datetime(2032, 1, 3, 18, tzinfo=MSK)
+        other = jackside_issues.create_issue(
+            conn, issue_date_value=other_start.date(), starts_at=other_start, title="Предыдущий выпуск")
+        # This is the legacy built-in which the normal admin creation path
+        # would upgrade for all drafts. Publishing one quiz may not do that.
+        old = "количество правильных ответов и скорость прохождения основной части на допуск в финал не влияют;"
+        conn.execute("UPDATE jackside_rules_versions SET is_active=0")
+        conn.execute("""INSERT INTO jackside_rules_versions(version,title,content,is_active)
+                        VALUES ('1.3','Правила JACKSIDE 4:14',?,1)
+                        ON CONFLICT(version) DO UPDATE SET title=excluded.title,
+                            content=excluded.content,is_active=1""", (old,))
+        conn.execute("""UPDATE jackside_issues SET rules_version='1.3',
+                        rules_version_id=(SELECT id FROM jackside_rules_versions WHERE version='1.3')
+                        WHERE id=?""", (other["id"],))
+        conn.commit()
+        token = api.preview(conn, packet(), now=TEST_NOW)["sha256"]
+        before = state(conn)
+        with self.assertRaisesRegex(api.QuizPublishError, "other_issues_changed"):
+            api.publish(conn, packet(), approval=token, admin_id=1, now=TEST_NOW)
+        self.assertEqual(before, state(conn))
+        self.assertFalse(conn.in_transaction)
+
+    def test_unchanged_draft_on_another_day_allows_publication(self):
+        other_start = datetime(2032, 1, 3, 18, tzinfo=MSK)
+        draft = jackside_issues.create_issue(
+            self.conn, issue_date_value=other_start.date(), starts_at=other_start)
+        self.conn.commit()
+        self.assertTrue(approved(self.conn, packet())["created"])
+        self.assertEqual(dict(draft), dict(jackside_issues.get_issue(self.conn, draft["id"])))
+
     def test_rollback_on_mid_write_and_caller_transaction(self):
         conn = self.conn
         token = api.preview(conn, packet(), now=TEST_NOW)["sha256"]
