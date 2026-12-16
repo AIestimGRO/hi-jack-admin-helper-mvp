@@ -319,6 +319,8 @@ def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=Fal
     if archive.file_hash(artifact)!=p["file_hash"]:
         raise FinishOrderError("Изменился исходный Excel.")
     old,snapshot=archive.load(artifact)
+    if old.point_changes:
+        raise FinishOrderError("Есть отдельные правки очков. Перестановка мест требует нового согласования расчёта.")
     if (old.fingerprint()!=artifact or str(old.rules.tournament_id)!=str(p["tid"])
             or snapshot.get("corrections",[])!=p.get("corrections",[])):
         raise FinishOrderError("Изменилась версия расчёта.")

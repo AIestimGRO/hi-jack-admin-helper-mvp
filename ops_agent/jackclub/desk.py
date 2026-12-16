@@ -225,6 +225,7 @@ class ClubDesk:
         for old in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating' ORDER BY id DESC").fetchall():
             previous=json.loads(old[1])
             if previous.get("tid")!=tid or old[2]=="superseded": continue
+            if previous.get("point_pending") or previous.get("points_applied"): return old[0]
             if old[2] in ("published","verified","approved_pending","approved_read_only","calculating","rechecking","recheck_failed"): return old[0]
             if datetime.fromisoformat(previous["start"])==start and datetime.fromisoformat(previous["end"])==end:
                 return old[0]
@@ -667,6 +668,15 @@ class ClubDesk:
         live=rating_writer()
         writer=live or stage
         logical_finish=any(x.code=="manual_missing_finishgame" and not x.blocking for x in result.issues)
+        if result.point_changes or p.get("point_pending"):
+            from .point_checks import previous,verify_delta
+            if (not live or not owner_policy or p.get("preview_mode")!="live" or not result.point_changes
+                    or any(x.get("actor")!=actor for x in p.get("corrections",[]) if x.get("kind")=="missing_finishgame")):
+                raise ValueError("An owner-reviewed production points revision is required")
+            previous(a,p,result)
+            verify_delta(p["preview"],p["correction_baseline"])
+            # This publication replaces a verified finish, including an approved missing winner.
+            logical_finish=False
         if logical_finish:
             from .finish_order import verify_initial_preview,verify_preview_result
             logical=[x for x in p.get("corrections",[]) if x.get("kind")=="missing_finishgame"]
@@ -684,30 +694,34 @@ class ClubDesk:
             verify_preview_result(p["preview"],result,list(read.pages("/users/")))
             if not p.get("write_wire"):
                 verify_publication(read,p["tid"],p["correction_baseline"])
-        t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
-        if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]:
-            if p.get("write_wire"): raise ValueError("Rules changed after a write was attempted; verify receipt")
-            self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
-            self.queue(f"rating-rule-stale:{i}:{p['revision']}",self.s.owner_user_id,"Правила турнира изменились. Старое согласование отменено. /jc_recheck "+str(p["tid"]));return
-        report,events=source(read,p["tid"],result.start,result.end)
-        raw_hash=digest([asdict(e) for e in events])
-        if any(c.get("kind")=="missing_finishgame" for c in p.get("corrections",[])):
-            if not p.get("write_wire") and (raw_hash!=p["raw_events_hash"] or any(
-                    x.get("rankings_calculated") is not False for x in read.pages(f"/tournaments/{p['tid']}/participants/"))):
+        if result.point_changes:
+            from .point_checks import validate_source
+            validate_source(self.db,read,p,result,snapshot)
+        else:
+            t=read.get(f"/tournaments/{p['tid']}/")["item"];desc=(t.get("general_rules","")+"\n"+"\n".join(t.get("features",[]))).strip()
+            if digest({"title":t["title"],"description":desc})!=p["source_rule_hash"]:
+                if p.get("write_wire"): raise ValueError("Rules changed after a write was attempted; verify receipt")
+                self.reviews().invalidate(p["tid"],actor);self.save(i,"blocked",p,actor)
+                self.queue(f"rating-rule-stale:{i}:{p['revision']}",self.s.owner_user_id,"Правила турнира изменились. Старое согласование отменено. /jc_recheck "+str(p["tid"]));return
+            report,events=source(read,p["tid"],result.start,result.end)
+            raw_hash=digest([asdict(e) for e in events])
+            if any(c.get("kind")=="missing_finishgame" for c in p.get("corrections",[])):
+                if not p.get("write_wire") and (raw_hash!=p["raw_events_hash"] or any(
+                        x.get("rankings_calculated") is not False for x in read.pages(f"/tournaments/{p['tid']}/participants/"))):
+                    self.reviews().invalidate(p["tid"],actor)
+                    self.save(i,"blocked",p,actor)
+                    self.queue(f"rating-source-or-publication-changed:{i}:{p['revision']}",self.s.owner_user_id,
+                               "Источник или состояние публикации изменились. Нужна сверка; импорт не выполнялся.")
+                    return
+            current_ids={e.source_id for e in events if result.start<=e.time<result.end and classify(e.dish)[0]}
+            integrity_issues=source_integrity_issues(events,result.start,result.end,ops_db=self.db)
+            events,source_issues=apply_corrections(events,p.get("corrections",[]),result.start,result.end)
+            source_issues.extend(integrity_issues)
+            current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues,corrections=p.get("corrections",[]))
+            if not current.publication_ready or raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
+                if p.get("write_wire"): raise ValueError("Source changed after possible write; verify receipt")
                 self.reviews().invalidate(p["tid"],actor)
-                self.save(i,"blocked",p,actor)
-                self.queue(f"rating-source-or-publication-changed:{i}:{p['revision']}",self.s.owner_user_id,
-                           "Источник или состояние публикации изменились. Нужна сверка; импорт не выполнялся.")
-                return
-        current_ids={e.source_id for e in events if result.start<=e.time<result.end and classify(e.dish)[0]}
-        integrity_issues=source_integrity_issues(events,result.start,result.end,ops_db=self.db)
-        events,source_issues=apply_corrections(events,p.get("corrections",[]),result.start,result.end)
-        source_issues.extend(integrity_issues)
-        current=calculate(events,result.rules,result.start,result.end,roster(read),source_issues=source_issues,corrections=p.get("corrections",[]))
-        if not current.publication_ready or raw_hash!=p["raw_events_hash"] or current.fingerprint()!=result.fingerprint() or any(not x.get("close_time") for x in report["items"] if x.get("source_id") in current_ids):
-            if p.get("write_wire"): raise ValueError("Source changed after possible write; verify receipt")
-            self.reviews().invalidate(p["tid"],actor)
-            self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.s.owner_user_id,"iiko или список игроков изменился после согласования. Нужен новый расчёт и решение владельца.",[("Пересчитать",f"jc:refresh:{i}")]);return
+                self.save(i,"blocked",p,actor);self.queue(f"rating-stale:{i}:{p['revision']}",self.s.owner_user_id,"iiko или список игроков изменился после согласования. Нужен новый расчёт и решение владельца.",[("Пересчитать",f"jc:refresh:{i}")]);return
         if not writer:
             self.save(i,"approved_read_only",p,actor);self.queue(f"rating-readonly:{i}:{p['revision']}",self.s.owner_user_id,"Рейтинг согласован. Запись отключена. Рабочий Mini App не изменён.");return
         if not p.get("preview") or (live and p.get("preview_mode")!="live"):
@@ -751,11 +765,19 @@ class ClubDesk:
                 verify_initial_totals(read,p["preview"])
             except FinishOrderError:
                 ok=False
+        if result.point_changes and ok:
+            from .finish_order import FinishOrderError,verify_publication
+            try:
+                verify_publication(read,p["tid"],p["preview"]["rows"])
+            except FinishOrderError:
+                ok=False
         if ok:
+            if p.pop("point_pending",None):
+                p["points_applied"]=len(result.point_changes)
             p.pop("correction_baseline",None)
         self.save(i,"verified" if ok else "published",p,actor)
         self.queue(f"rating-receipt:{i}:{p['revision']}",self.s.owner_user_id,("Рейтинг записан в Mini App; " if live else "ТЕСТОВЫЙ рейтинг записан; ")+("контрольная сверка прошла." if ok else "сверка не совпала, требуется проверка."))
-        if live and ok:
+        if live and ok and not result.point_changes:
             from ..report_profiles import tournament_summary
             self.queue(f"rating-summary:{i}:{p['revision']}",self.express,tournament_summary(self.db,result.start.astimezone(MSK).date()))
     def callback(self,update,cb):
@@ -821,6 +843,7 @@ class ClubDesk:
                 else:
                     self.prepare_rating(i,p,actor,2 if action=="t2" else 3)
             elif action=="refresh" and state in ("blocked","rejected") and actor==self.s.owner_user_id:
+                if p.get("point_pending") or p.get("points_applied"): raise ValueError("Use the versioned points report")
                 p["revision"]+=1;self.save(i,"tables",p,actor);self.ask_tables(i,p)
             elif action=="artem" and state=="artem" and actor in self.reviewers and target==actor:
                 self.owner_review_card(i,p,actor)
@@ -942,6 +965,7 @@ class ClubDesk:
                     row=next((x for x in self.db.execute("SELECT id,payload,state FROM jc_jobs WHERE kind='rating' AND state!='superseded' ORDER BY id DESC") if json.loads(x[1]).get("tid")==tid),None)
                     if not row or row[2] in ("approved_pending","published","calculating","rechecking"): raise ValueError("Unresolved write; inspect before recalculating")
                     i,p=row[0],json.loads(row[1])
+                    if p.get("point_pending") or p.get("points_applied"): raise ValueError("Use the versioned points report")
                     from .rating_worker import enabled,enqueue
                     if enabled():
                         enqueue(self,i,p,sender,"recheck")
@@ -957,11 +981,13 @@ class ClubDesk:
                         if mode not in ("ko","bounty") or bm not in ("1","2") or rm not in ("1","1.2") or len(reason)<3: raise ValueError()
                         kind,state,p=self.get(i)
                         if kind!="rating" or state in ("published","superseded","approved_pending","calculating","rechecking","recheck_failed"): raise ValueError()
+                        if p.get("point_pending") or p.get("points_applied"): raise ValueError("Use the versioned points report")
                         p["mechanics"]={"knockout_mode":mode,"bounty_multiplier":int(bm),"rating_multiplier":rm};p["mechanics_evidence"]="owner:"+reason[:300]
                     else:
                         i,raw=query.split(maxsplit=1);i=int(i)
                         kind,state,p=self.get(i)
                         if kind!="rating" or state not in ("blocked","rejected","artem","owner","approved_read_only","verified"): raise ValueError()
+                        if p.get("point_pending") or p.get("points_applied"): raise ValueError("Use the versioned points report")
                         patch=json.loads(raw);patch["actor"]=sender
                         # Validate against latest archived calculation before retaining the overlay.
                         if not p.get("artifact"): raise ValueError()

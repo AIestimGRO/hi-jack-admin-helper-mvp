@@ -5,6 +5,7 @@ on:
       - 'ops_agent/owner_*.py'
       - 'ops_agent/agent_runtime.py'
       - 'ops_agent/agent_tools.py'
+      - 'ops_agent/jackclub/*.py'
       - 'tests/test_owner_*.py'
       - 'requirements-owner-mcp.txt'
       - '.github/workflows/owner-mcp-dev.yml'
@@ -20,5 +21,5 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt -r requirements-jackclub.txt -r requirements-files.txt -r requirements-owner-mcp.txt
       - run: python -m compileall ops_agent/owner_mcp.py
-      - run: pytest -q tests/test_owner_core.py tests/test_owner_mcp.py tests/test_owner_pairing.py
+      - run: pytest -q tests/test_owner_core.py tests/test_owner_mcp.py tests/test_owner_pairing.py tests/test_owner_points.py tests/test_jackclub_owner_winner.py tests/test_jackclub_missing_finishgame.py tests/test_jackclub_finish_order.py
       - run: pip-audit -r requirements-owner-mcp.txt
