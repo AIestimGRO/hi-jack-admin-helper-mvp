@@ -13,6 +13,7 @@ from .owner_pairing import binding as managed_binding
 ORIGINS = ("https://quiz.hijackpoker.ru", "https://club.hijackpoker.ru")
 MAX_BYTES = 65536
 LIFETIME = 600
+_TOKEN = re.compile(r"[a-zA-Z0-9_-]{32,160}")
 
 
 def _require(ok):
@@ -44,8 +45,7 @@ def _origin():
 
 def _post(action, body):
     token = os.getenv("HJOPS_OWNER_QUIZ_TOKEN", "")
-    _require(action in {"preview", "publish"} and 32 <= len(token) <= 1024 and
-             re.fullmatch(r"[!-~]+", token))
+    _require(action in {"preview", "publish"} and _TOKEN.fullmatch(token))
     client = http.client.HTTPSConnection(_origin()[8:], timeout=6)
     try:
         client.request("POST", "/api/integrations/v1/quiz/" + action, _encode(body),
@@ -65,7 +65,7 @@ def _post(action, body):
 def effective(core, scope):
     if (os.getenv("HJOPS_OWNER_MCP_WRITES") != "true" or os.getenv("HJOPS_OWNER_QUIZ_ENABLED") != "true"
             or os.getenv("HJOPS_OWNER_QUIZ_ORIGIN") not in ORIGINS or not models.enabled()
-            or not re.fullmatch(r"[!-~]{32,1024}", os.getenv("HJOPS_OWNER_QUIZ_TOKEN",""))):
+            or not _TOKEN.fullmatch(os.getenv("HJOPS_OWNER_QUIZ_TOKEN", ""))):
         return False
     return scope == "quiz:preview" or (scope == "quiz:publish" and
             os.getenv("HJOPS_OWNER_QUIZ_PUBLISH") == "true" and models.writes_enabled() and core.s.sending_enabled)
