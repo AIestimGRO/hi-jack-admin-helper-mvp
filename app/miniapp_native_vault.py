@@ -18,17 +18,19 @@ from app.vault_activation_policy import activate_reward,expire_activations
 class Query(BaseModel):
     model_config=ConfigDict(extra="forbid")
     principal:ident.Principal
-    action:Literal["catalog","cards","purchase","activate","operation","cancel","card"]
-    offset:int|None=Field(default=None,strict=True,ge=0,le=100000)
+    action:Literal["catalog","cards","purchase","activate","operation","cancel","card","income","spent"]
+    offset:int|None=Field(default=None,strict=True,ge=0,le=2**53-1)
     operation_id:uuid.UUID|None=None
     catalog_reward_id:int|None=Field(default=None,strict=True,gt=0,le=2**53-1)
     expected_price_jc:int|None=Field(default=None,strict=True,ge=0,le=2**53-1)
     card_id:int|None=Field(default=None,strict=True,gt=0,le=2**53-1)
 
     def validate_action(self):
-        required={"catalog":{"offset"},"cards":{"offset"},"purchase":{"operation_id","catalog_reward_id","expected_price_jc"},
+        required={"income":{"offset"},"spent":{"offset"},"catalog":{"offset"},"cards":{"offset"},"purchase":{"operation_id","catalog_reward_id","expected_price_jc"},
             "activate":{"operation_id","card_id"},"operation":{"operation_id"},"cancel":{"operation_id"},"card":{"card_id"}}[self.action]
         provided={k for k in ("offset","operation_id","catalog_reward_id","expected_price_jc","card_id") if getattr(self,k) is not None}
+        if self.action in {"catalog","cards"} and self.offset is not None and self.offset>100000:
+            raise HTTPException(400,"invalid_action")
         if provided!=required or (self.operation_id is not None and self.operation_id.version!=4):
             raise HTTPException(400,"invalid_action")
 
@@ -76,6 +78,41 @@ def _receipt(row,balance):
         "target_id":row["target_id"],"price_jc":row["price_jc"],"card_id":row["card_id"],"jc_balance":balance}
 
 
+def statement(conn, member, view, offset):
+    """Current account only. The cursor is an exclusive ledger id, never a row index."""
+    if view not in ("income","spent") or type(offset) is not int or not 0<=offset<=2**53-1:
+        raise HTTPException(400,"invalid_action")
+    inc,spent=conn.execute("""SELECT COALESCE(SUM(MAX(amount,0)),0),COALESCE(SUM(MAX(-amount,0)),0)
+        FROM jackcoin_ledger WHERE client_id=?""",(member,)).fetchone()
+    rows=conn.execute("""
+        SELECT j.id,j.amount,j.operation_type,j.source_type,j.created_at,
+          CASE WHEN j.source_type='vault_reward' THEN (
+            SELECT v.title FROM vault_member_rewards r JOIN vault_catalog_rewards v ON v.id=r.catalog_reward_id
+            WHERE r.id=j.source_id AND r.client_id=j.client_id LIMIT 1)
+          WHEN j.source_type='daily_414' THEN (
+            SELECT c.title FROM quiz_submissions q JOIN quiz_campaigns c ON c.code=q.campaign_code
+            WHERE q.id=j.source_id AND q.client_id=j.client_id LIMIT 1) END AS detail
+        FROM jackcoin_ledger j
+        WHERE j.client_id=? AND (?=0 OR j.id<?)
+          AND ((?='income' AND j.amount>0) OR (?='spent' AND j.amount<0))
+        ORDER BY j.id DESC LIMIT 51""",(member,offset,offset,view,view)).fetchall()
+    labels={"daily_414":"Квиз · основной раунд","jackside_final_correct":"Финал · верный ответ",
+            "jackside_final_win":"Финал · победа","final_prize":"Финал · приз"}
+    items=[]
+    for row in rows[:50]:
+        title=labels.get(row["source_type"])
+        if row["source_type"]=="vault_reward":
+            title={"vault_purchase":"Обмен в магазине","vault_refund":"Возврат за карту"}.get(row["operation_type"])
+        moment=datetime.fromisoformat(row["created_at"])
+        if moment.tzinfo is None:
+            moment=moment.replace(tzinfo=timezone.utc)
+        items.append({"title":title or ("Начисление JC" if view=="income" else "Списание JC"),
+                      "detail":str(row["detail"] or "")[:160] if title else "",
+                      "amount":row["amount"],"at":moment.isoformat()})
+    return {"balance":inc-spent,"income":inc,"spent":spent,"items":items,
+            "next_offset":rows[49]["id"] if len(rows)>50 else None}
+
+
 def run(settings,q):
     q.validate_action()
     if os.getenv("HJC_MINIAPP_NATIVE_VAULT_ENABLED")!="true" or not settings.member_portal_enabled:
@@ -84,6 +121,8 @@ def run(settings,q):
         member=ident.member(conn,q.principal)
         client_id=int(member["client_id"]);account_id=int(member["id"])
         now=datetime.now(timezone.utc)
+        if q.action in ("income","spent"):
+            return statement(conn,client_id,q.action,q.offset)
         # Match existing Vault expiry and irreversible activation policy.
         vault.expire_rewards(conn,client_id=client_id,now=now)
         expire_activations(conn,client_id=client_id,now=now)
