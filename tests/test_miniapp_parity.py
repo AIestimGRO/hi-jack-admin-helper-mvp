@@ -1,4 +1,10 @@
-import hashlib, hmac, os, sqlite3, tempfile, unittest, uuid
+import hashlib
+import hmac
+import os
+import sqlite3
+import tempfile
+import unittest
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -80,9 +86,11 @@ class ExistingWallet(unittest.TestCase):
         self.assertEqual(list(self.db.execute("SELECT * FROM jackcoin_ledger")),before)
         self.assertIsNone(self.db.execute("SELECT telegram_user_id FROM clients").fetchone()[0])
         for bad in [dict(phone_tag="0"*64),dict(phone_proof_id=uuid.uuid4()),dict(telegram_id="88888"),dict(client_id=26)]:
-            with self.assertRaises(HTTPException):ident.member(self.db,p.model_copy(update=bad))
+            with self.assertRaises(HTTPException):
+                ident.member(self.db,p.model_copy(update=bad))
         self.db.execute("UPDATE clients SET phone_full='+79990003344'")
-        with self.assertRaises(HTTPException):ident.member(self.db,p)
+        with self.assertRaises(HTTPException):
+            ident.member(self.db,p)
 
     def test_ambiguous_source_blocks_link_even_after_redeem(self):
         req=self.redeem()
@@ -98,11 +106,15 @@ class ExistingWallet(unittest.TestCase):
 
     def test_conflicting_account_or_missing_flag_cannot_issue(self):
         for sql in ("UPDATE clients SET telegram_id='999'","UPDATE clients SET telegram_id=NULL,app_user_id=42"):
-            self.db.execute(sql);self.db.commit()
-            with self.assertRaises(HTTPException):self.issue()
-        self.db.execute("UPDATE clients SET app_user_id=NULL");self.db.commit()
+            self.db.execute(sql)
+            self.db.commit()
+            with self.assertRaises(HTTPException):
+                self.issue()
+        self.db.execute("UPDATE clients SET app_user_id=NULL")
+        self.db.commit()
         with patch.dict(os.environ,{"HJC_MINIAPP_PHONE_PROOF_ENABLED":"false"}):
-            with self.assertRaises(HTTPException):self.issue()
+            with self.assertRaises(HTTPException):
+                self.issue()
 
     def test_loyalty_only_counts_unique_finished_issues(self):
         from app.miniapp_native_summary import loyalty
@@ -129,7 +141,8 @@ class ExistingWallet(unittest.TestCase):
           CREATE TABLE member_profile_visibility(account_id INTEGER,category TEXT,is_visible INTEGER);
           INSERT INTO legal_reference_documents VALUES('public-rating-consent',1,'v1');
         """)
-        board=lambda:league.project(self.db,{"month":[row],"all_time":[row]})
+        def board():
+            return league.project(self.db,{"month":[row],"all_time":[row]})
         self.assertFalse(board()["month"])
         self.db.execute("""INSERT INTO member_public_rating_consent_state VALUES(11,1,'v1','{"nickname":true,"place":true,"result":true,"participation_stats":true}')""")
         self.assertEqual(board()["month"],[dict(nickname="River",games=4,correct=39,score=81.6,place=1)])

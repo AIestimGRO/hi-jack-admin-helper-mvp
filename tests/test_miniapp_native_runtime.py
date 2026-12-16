@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from app.db import connect,transaction
-from app import miniapp_native_identity as ident, miniapp_browser_link as proof
+from app import miniapp_browser_link as proof
 from app.services.member_accounts import issue_session,MEMBER_COOKIE_NAME
 from app.services.jackside_issues import create_issue,ensure_issue_campaign
 
@@ -24,7 +24,8 @@ def native(tmp_path,monkeypatch):
         "HJC_MINIAPP_LINK_MEMBER_ORIGIN":"https://testserver","HJC_MINIAPP_BROWSER_LINK_ENABLED":"true",
         "HJC_MINIAPP_BROWSER_LINK_TOKEN":"v"*40,"HJC_MINIAPP_NATIVE_ENABLED":"true",
         "HJC_MINIAPP_NATIVE_TOKEN":"n"*40,"HJC_MINIAPP_NATIVE_BROWSER_BINDING_ENABLED":"true"}
-    for k,v in cfg.items():monkeypatch.setenv(k,v)
+    for k,v in cfg.items():
+        monkeypatch.setenv(k,v)
     settings=Settings(db_path=tmp_path/"native.sqlite",secret_key="synthetic-native-secret-key-long-enough",
         admin_pin="2468",secure_cookie=True,member_portal_enabled=True,timezone_name="Europe/Moscow")
     app=create_app(settings)
@@ -73,7 +74,8 @@ def test_native_main_and_legacy_share_attempt_deadline_and_awards(native):
     assert state["state"]=="in_progress"
     assert "attempt_token" not in state and "questions" not in state
     assert state["question"]["id"]=="q0"
-    aid=state["attempt_id"];deadline=state["deadline_at"]
+    aid=state["attempt_id"]
+    deadline=state["deadline_at"]
     client.cookies.set(MEMBER_COOKIE_NAME,a[2])
     legacy=client.post("/api/quiz/start",json={"campaign":code})
     assert legacy.status_code==200,legacy.text
@@ -153,7 +155,8 @@ def test_native_current_visual_question_is_scoped_raster_not_url(native):
     assert "image_path" not in question and "background_image" not in question["section"]
     assert path not in response.text
     for invalid in ("https://example.invalid/x.png","/quiz-media/../secret.png",f"/quiz-media/other/{'a'*32}.png"):
-        with pytest.raises(Exception):raster(settings.db_path,code,invalid)
+        with pytest.raises(Exception):
+            raster(settings.db_path,code,invalid)
 
 
 def test_missing_image_prevents_new_attempt(native):

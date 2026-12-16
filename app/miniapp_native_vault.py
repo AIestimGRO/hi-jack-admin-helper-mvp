@@ -119,7 +119,8 @@ def run(settings,q):
         raise HTTPException(404,"not_found")
     with transaction(settings.db_path) as conn:
         member=ident.member(conn,q.principal)
-        client_id=int(member["client_id"]);account_id=int(member["id"])
+        client_id=int(member["client_id"])
+        account_id=int(member["id"])
         now=datetime.now(timezone.utc)
         if q.action in ("income","spent"):
             return statement(conn,client_id,q.action,q.offset)
@@ -152,7 +153,9 @@ def run(settings,q):
                 raise HTTPException(409,"card_not_activated")
             # Identical staff redemption URL/QR as the source account UI.
             url=settings.public_base_url.rstrip("/")+"/admin/vault?"+urlencode({"code":row["code"]})
-            image=qrcode.make(url);buffer=io.BytesIO();image.save(buffer,format="PNG")
+            image=qrcode.make(url)
+            buffer=io.BytesIO()
+            image.save(buffer,format="PNG")
             return {"status":"ok","card_id":row["id"],"activation_code":row["activation_code"],
                 "activation_expires_at":row["activation_expires_at"],"image":{"mime":"image/png",
                 "data":base64.b64encode(buffer.getvalue()).decode("ascii")}}

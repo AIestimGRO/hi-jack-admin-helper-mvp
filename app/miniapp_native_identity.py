@@ -10,11 +10,11 @@ import re
 import sqlite3
 import uuid
 from dataclasses import dataclass
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from app import miniapp_browser_link as proof
 from app.db import transaction
-from app.miniapp_browser_link_routes import machine_auth as proof_auth
+
 
 PREFIX="/api/miniapp-bridge/v3"
 ACTIVATE=PREFIX+"/activate"
