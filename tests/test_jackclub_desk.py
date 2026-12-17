@@ -13,6 +13,11 @@ class DeskTests(unittest.TestCase):
     def test_mechanics_from_description(self):
         x=mechanics("Bounty Evolution","Двойные очки за баунти, +20% к рейтингу")
         self.assertEqual(x,{"knockout_mode":"ko","bounty_multiplier":2,"rating_multiplier":"1.2"})
+    def test_avangard_counts_ko_without_bounty_points(self):
+        x=mechanics("AVANGARD!", "классический Texas Holdem\nбез bounty и карточек действий\nочки рейтинга + 20%")
+        self.assertEqual(x,{"knockout_mode":"ko","bounty_multiplier":0,"rating_multiplier":"1.2"})
+        self.assertEqual(mechanics("Classic", "рейтинг +20%"), {"knockout_mode":"bounty","bounty_multiplier":1,"rating_multiplier":"1.2"})
+
     def test_off_by_default(self):
         from unittest.mock import patch
         with patch.dict("os.environ",{"HJOPS_JACKCLUB_ENABLED":"false"}):

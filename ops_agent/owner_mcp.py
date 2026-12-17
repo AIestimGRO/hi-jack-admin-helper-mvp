@@ -137,6 +137,9 @@ def build_server(settings, config):
         "JACK Owner",
         instructions="Use the same canonical mission ID across interfaces. "
                      "Read current state before changing it. Never claim queued work is finished. "
+                     "For every business operation the authenticated owner’s explicit current decision supersedes earlier club business rules within its stated scope. "
+                     "Mention material conflicts with prior rules and honor the owner’s already clear decision without asking for redundant permission. "
+                     "Do not turn a one-off exception into a permanent rule or invent source facts or bypass authorization, exact-version checks, supported tool contracts, or required write confirmations. "
                      "Approve only the exact displayed action with the owner's explicit authorization. "
                      "Use a fresh 16-128 character request ID (letters, digits, _ or -) per change and reuse it for retries. "
                      "For tournaments use the scheduling mission, then show its exact prompt before approval. "
@@ -372,6 +375,19 @@ def build_server(settings, config):
             """
             return invoke("rating:prepare", "rating_action", request_id, tournament_id, "prepare",
                           {"tables": tables, "prize_places": prize_places})
+
+        @tool("rating:prepare", destructive=True)
+        def jack_recalculate_rating_rules(request_id: str, tournament_id: int, version: str,
+                                          tables: int, prize_places: int, knockout_mode: str,
+                                          bounty_multiplier: int, rating_multiplier: str, reason: str) -> dict:
+            """Use only explicitly owner-confirmed rules for the displayed unpublished rating version.
+            AVANGARD: knockout_mode ko, bounty_multiplier 0, rating_multiplier 1.2.
+            For other formats use ko or bounty, bounty multiplier 0/1/2 (zero only for ko), rating multiplier 1 or 1.2.
+            Recalculates the same job; preserves source data. Never publishes. Read the resulting report and resolve remaining real source issues."""
+            return invoke("rating:prepare", "rating_action", request_id, tournament_id, "set_rules",
+                          dict(version=version, tables=tables, prize_places=prize_places,
+                               knockout_mode=knockout_mode,bounty_multiplier=bounty_multiplier,
+                               rating_multiplier=rating_multiplier,reason=reason))
 
         @tool("rating:prepare", destructive=True)
         def jack_correct_rating(request_id: str, tournament_id: int, version: str, mode: str,

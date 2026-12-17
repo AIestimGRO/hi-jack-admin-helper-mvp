@@ -87,6 +87,7 @@ def report(core, credential, tid):
     require(j)
     data = {"job_id": j["id"], "tournament_id": tid, "revision": p["revision"], "version": version,
             "state": j["state"], "publication_verified": False}
+    data.update({k:p[k] for k in ("mechanics","bank_base","prize_places") if k in p})
     if p.get("artifact") and j["state"] in {"owner", "verified", "blocked", "rejected", "approved_read_only"}:
         archive = jc.archive()
         result, snap = load(archive, p)
@@ -221,6 +222,30 @@ def prepare_input(core, jc, tid, action, args, j, p, version):
         return desk.rating_input(tid, start, end, item)
     require(j and args["version"] == version and not worker.pending(core.db, j["id"]))
     archive = jc.archive()
+    if action == "set_rules":
+        require(j["state"] in {"tables","blocked","rejected","artem","owner","approved_read_only"}
+                and not any(p.get(k) for k in ("write_wire","write_receipt","publication_history",
+                    "correction_baseline","point_pending","points_applied","finish_recalc","session_recalc")))
+        require(type(args["tables"]) is int and args["tables"] in (2,3)
+                and type(args["prize_places"]) is int and args["prize_places"] in (10,15)
+                and safe_text(args["reason"],300))
+        if p.get("artifact"):
+            load(archive,p)
+        else:
+            require(j["state"]=="tables")
+        read=DomainTools(core.s,core.store).read_client()
+        require(all(x.get("rankings_calculated") is False
+                    for x in read.pages(f"/tournaments/{tid}/participants/")))
+        try:
+            desk.override_rating_mechanics(p,args["knockout_mode"],args["bounty_multiplier"],
+                                           args["rating_multiplier"],args["reason"],core.s.owner_user_id)
+        except ValueError as exc:
+            raise CoreRejected(str(exc)) from None
+        p.update(bank_base=5000 if args["tables"]==2 else 10000,prize_places=args["prize_places"])
+        p["revision"]+=1
+        for k in ("artifact","file_hash","preview","write_wire","write_receipt","top3"):
+            p.pop(k,None)
+        return p
     result, snap = load(archive, p)
     if action == "resolve":
         require(j["state"] == "blocked" and safe_text(args["selections"], 2200)
@@ -265,6 +290,10 @@ def reserve(jc, j, p, actor, action, args):
         else:
             jc.reviews().invalidate(p["tid"], actor)
             jc.save(i, "verified", p, actor)
+    elif action == "set_rules":
+        jc.reviews().invalidate(p["tid"],actor)
+        jc.save(i,"tables",p,actor)
+        require(worker.enqueue(jc,i,p,actor,"prepare",tables=args["tables"]))
     elif action == "resolve":
         jc.accept_report_resolution(i, p["revision"], json.loads(args["selections"]), args["resolution_hash"], actor)
     elif action == "publish":
@@ -292,7 +321,7 @@ def action_request(core, credential, request_id, tid, action, args):
     scope = "rating:publish" if action == "publish" else "rating:prepare"
     access = core._binding(core._identity(credential), scope)
     require(isinstance(request_id, str) and REQUEST_ID.fullmatch(request_id)
-            and action in ("prepare", "correct", "resolve", "publish", "stage_points", "discard_points") and isinstance(args, dict))
+            and action in ("prepare", "correct", "resolve", "publish", "stage_points", "discard_points", "set_rules") and isinstance(args, dict))
     actor = core.s.owner_user_id
     fingerprint = hash_value([tournament_id(tid), action, args])
     db = core.db
