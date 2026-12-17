@@ -57,7 +57,9 @@ class Rules:
         if not all((self.tournament_id,self.title,self.description,self.version,self.evidence)): raise ValueError('approved rules required')
         if self.tables not in (2,3) or type(self.tables_confirmed_by) is not int or self.tables_confirmed_by<=0: raise ValueError('table class must be confirmed')
         if (self.bank_base is None)!=(self.prize_places is None) or (self.bank_base is not None and (type(self.bank_base) is not int or self.bank_base not in (5000,10000) or type(self.prize_places) is not int or self.prize_places not in (10,15))): raise ValueError('explicit independent bank and prize grid required')
-        if self.knockout_mode not in ('bounty','ko') or self.bounty_multiplier not in (1,2) or self.rating_multiplier not in (D(1),D('1.2')): raise ValueError('unsupported mechanic; clarify with owner')
+        if (self.knockout_mode not in ('bounty','ko') or type(self.bounty_multiplier) is not int
+                or self.bounty_multiplier not in ((0,1,2) if self.knockout_mode=='ko' else (1,2))
+                or self.rating_multiplier not in (D(1),D('1.2'))): raise ValueError('unsupported mechanic; clarify with owner')
 
 @dataclass(frozen=True)
 class Event:

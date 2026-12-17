@@ -1012,6 +1012,9 @@ def test_jack61_approved_knowledge_present_in_new_mission(env):
     step(e,action("tasks"))
     ctx=json.loads(e.model.calls[-1]["input"])
     assert any(r["key"]==key for r in ctx["approved_business_knowledge"])
+    instructions=e.model.calls[-1]["instructions"]
+    assert "текущее явное решение владельца имеет приоритет" in instructions
+    assert "не отменяет проверку полномочий" in instructions
 
 
 def test_jack61_retire_preliminary_rating_without_claiming_verified(env):

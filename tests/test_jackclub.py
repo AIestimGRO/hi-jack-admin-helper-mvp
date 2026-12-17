@@ -43,6 +43,13 @@ class TestEngine(unittest.TestCase):
         x=calc([ev('Энтри'),ev('КО',qty=3),ev('БаунтиРед 0.5'),ev('Финишгейм',60)],rules(knockout_mode='ko',rating_multiplier=D('1.2')))
         self.assertEqual(x.players[0].kills,3)
         self.assertEqual(x.players[0].rating,1896)
+    def test_ko_only_zero_bounty_multiplier(self):
+        x=calc([ev('Энтри'),ev('КО',qty=3),ev('БаунтиРед 0.5'),ev('Финишгейм',60)],
+               rules(knockout_mode='ko',bounty_multiplier=0,rating_multiplier=D('1.2')))
+        self.assertEqual(x.players[0].kills,3)
+        self.assertEqual(x.players[0].rating,1836)
+        self.assertRaises(ValueError,rules,bounty_multiplier=0)
+
     def test_recover_comment(self):
         x=calc([ev('Энтри',c='',comment='Алексей 8 (999) 000-00-01'),ev('Финишгейм',60,c='')])
         self.assertTrue(x.ready)

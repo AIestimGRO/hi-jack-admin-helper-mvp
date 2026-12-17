@@ -121,7 +121,24 @@ def mechanics(title,description):
     ko=bool(re.search(r"bounty\s+evolution|баунти\s+эволюш[нн]|(?:отдельн\w*|позици\w*)\s+[«\"']?(?:ко|ko)(?!\w)",s))
     double=bool(re.search(r"двойн\w*\s+(?:очк\w*\s+(?:за\s+)?)?баунти|баунти\s*[xх×]\s*2|double\s+bounty",s))
     avangard=bool(re.search(r"авангард|avangard|(?:рейтинг\w*\s*)?\+\s*20\s*%",s))
-    return {"knockout_mode":"ko" if ko else "bounty","bounty_multiplier":2 if double else 1,"rating_multiplier":"1.2" if avangard else "1"}
+    # AVANGARD has ordinary KO counts, no bounty points, +20% rating.
+    avangard_format=bool(re.search(r"\b(?:авангард|avangard)\b",title.casefold()))
+    return {"knockout_mode":"ko" if ko or avangard_format else "bounty",
+            "bounty_multiplier":0 if avangard_format else (2 if double else 1),
+            "rating_multiplier":"1.2" if avangard else "1"}
+
+def override_rating_mechanics(p, mode, bounty_multiplier, rating_multiplier, reason, actor):
+    """Owner-supplied rules, shared by adapters; retain the superseded draft reference."""
+    if (mode not in ("ko","bounty") or type(bounty_multiplier) is not int
+            or bounty_multiplier not in ((0,1,2) if mode=="ko" else (1,2))
+            or rating_multiplier not in ("1","1.2") or not isinstance(reason,str)
+            or not 3<=len(reason.strip())<=300 or type(actor) is not int or actor<=0):
+        raise ValueError("Invalid owner scoring rules")
+    previous={k:p[k] for k in ("revision","mechanics","mechanics_evidence","artifact","file_hash") if k in p}
+    p["mechanics_history"]=[*p.get("mechanics_history",[]),dict(previous,changed_by=actor)]
+    p["mechanics"]={"knockout_mode":mode,"bounty_multiplier":bounty_multiplier,"rating_multiplier":rating_multiplier}
+    p["mechanics_evidence"]="owner:"+reason.strip()
+    return p
 
 def rating_input(tid,start,end,t):
     """Common Mini App rules snapshot for both owner interfaces."""
@@ -980,11 +997,11 @@ class ClubDesk:
                     if cmd=="/jc_rules":
                         i,mode,bm,rm,reason=query.split(maxsplit=4)
                         i=int(i)
-                        if mode not in ("ko","bounty") or bm not in ("1","2") or rm not in ("1","1.2") or len(reason)<3: raise ValueError()
+                        if bm not in ("0","1","2"): raise ValueError()
                         kind,state,p=self.get(i)
-                        if kind!="rating" or state in ("published","superseded","approved_pending","calculating","rechecking","recheck_failed"): raise ValueError()
-                        if p.get("point_pending") or p.get("points_applied"): raise ValueError("Use the versioned points report")
-                        p["mechanics"]={"knockout_mode":mode,"bounty_multiplier":int(bm),"rating_multiplier":rm};p["mechanics_evidence"]="owner:"+reason[:300]
+                        if kind!="rating" or state not in ("tables","blocked","rejected","artem","owner","approved_read_only"): raise ValueError()
+                        if any(p.get(k) for k in ("point_pending","points_applied","write_wire","write_receipt","publication_history","correction_baseline")): raise ValueError("Use the versioned points report")
+                        override_rating_mechanics(p,mode,int(bm),rm,reason,sender)
                     else:
                         i,raw=query.split(maxsplit=1);i=int(i)
                         kind,state,p=self.get(i)

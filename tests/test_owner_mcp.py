@@ -153,6 +153,31 @@ class OwnerMCPTests(unittest.TestCase):
             blocked = rpc("tools/call", args, token).json()["result"]
             assert blocked.get("isError")
 
+    def test_explicit_rating_rules_mcp_scope_and_dispatch(self):
+        rules = dict(version="fixture-version", tables=3, prize_places=15, knockout_mode="ko",
+                     bounty_multiplier=0, rating_multiplier="1.2", reason="Owner confirmed test rules")
+        args = dict(request_id="fixture-rule-mcp-0001", tournament_id=51, **rules)
+        auth = self.token(scope=f"{CONNECT} rating:prepare")
+        low = self.token(scope=f"{CONNECT} club:read")
+        def rpc(client, method, params, token):
+            response = client.post("/mcp", headers={"Authorization": "Bearer " + token,
+                "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"},
+                json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+            assert response.status_code == 200
+            return response.json()["result"]
+        call = {"name": "jack_recalculate_rating_rules", "arguments": args}
+        with TestClient(build_app(self.settings, self.config), base_url="https://jack.example.test") as client:
+            names = {t["name"] for t in rpc(client, "tools/list", {}, auth)["tools"]}
+            assert "jack_recalculate_rating_rules" not in names
+        with TestClient(build_app(self.settings, replace(self.config, writes=True)), base_url="https://jack.example.test") as client:
+            names = {t["name"] for t in rpc(client, "tools/list", {}, auth)["tools"]}
+            assert "jack_recalculate_rating_rules" in names
+            with patch.object(OwnerCore, "rating_action", return_value={"state": "calculating"}) as execute:
+                assert rpc(client, "tools/call", call, low).get("isError")
+                assert not execute.called
+                assert not rpc(client, "tools/call", call, auth).get("isError")
+                execute.assert_called_once_with(auth, args["request_id"], 51, "set_rules", rules)
+
     def test_domain_allowlist_rejects_writes_before_invocation(self):
         store = Store(self.path)
         with closing(store.conn):

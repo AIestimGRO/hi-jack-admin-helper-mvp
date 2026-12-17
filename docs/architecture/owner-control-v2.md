@@ -59,3 +59,11 @@ The owner interface is a conversation with a general-purpose operational agent, 
 6. Verify real domain outcomes and the owner's phone-only experience; do not accept registry enumeration or mocked command dispatch alone as proof of the complete product.
 
 Implementation status: the existing owner command/intent router, developer model preferences and API budget ledger are building blocks only. The goal-driven execution loop, typed business tools, dynamic workflow composition and adaptive model/effort selection described here are a new implementation workstream. This document does not activate them or change the deployed VPS.
+
+## Common business-decision contract for every owner capability
+
+The authenticated owner's latest explicit decision for a club operation takes precedence over any older business default in its scope. The assistant may surface a real conflict and request a necessary clarification, but must not ask staff or the other adapter to approve the owner's business decision, or re-request an already explicit decision solely because it differs from a prior default. An exception for one operation is not a permanent rule change.
+
+Both adapters must submit typed, version-bound owner parameters and corrections to the same registered domain executor; default rules are inputs, not an independent authorization authority. The executor records the owner, operation, precise prior/new parameters and source revision; recalculates or previews effects; enforces authentication, actual identity matching, allowed actions, risk-specific approval, idempotency, and read-back. A business decision is not evidence that an external source row exists or that an unsupported action succeeded. If an explicit parameter is not representable by the current domain contract, return the precise limitation; never quietly revert to defaults.
+
+Acceptance applies to the whole owner surface, not to one tournament format: test default input, contradictory explicit owner parameter, one-off versus permanent scope, missing identity, unauthorized actor, stale version, exact publication approval and verified execution for each supported domain. The common conversation instructions are implemented separately from domain capability coverage; the latter is complete only after individual end-to-end acceptance.

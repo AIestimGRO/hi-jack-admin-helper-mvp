@@ -150,6 +150,47 @@ class OwnerCoreTests(unittest.TestCase):
         self.assertEqual([x[0] for x in self.db.execute("SELECT kind FROM jc_rating_work")], ["prepare"])
         reader.post.assert_not_called()
 
+    def test_owner_recalculates_same_unpublished_rating_with_explicit_rules(self):
+        from unittest.mock import Mock
+        from ops_agent.jackclub import desk
+        from ops_agent.jackclub.workflow import ReviewStore
+        from test_jackclub_owner_winner import sample
+        archive, payload, users, _ = sample()
+        reader = Mock()
+        reader.pages.side_effect = lambda path: users if path=="/users/" else [{"rankings_calculated": False}]
+        self.stack.enter_context(patch.object(desk, "config", return_value=(-1,-2,2,{1})))
+        self.stack.enter_context(patch.object(desk.ClubDesk, "archive", return_value=archive))
+        reviews = ReviewStore(Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "reviews.sqlite",2,1)
+        self.stack.enter_context(patch.object(desk.ClubDesk,"reviews",return_value=reviews))
+        self.stack.enter_context(patch("ops_agent.agent_tools.DomainTools.read_client",return_value=reader))
+        self.stack.enter_context(patch.dict("os.environ", {"HJOPS_RATING_WORKER_ENABLED":"true"}))
+        jc=desk.ClubDesk(self.settings,self.store,None)
+        with self.db:
+            job=jc.create("rating","blocked",payload,1)
+        report=self.core.rating_report("fixture-a",51)
+        args=dict(version=report["version"],tables=3,prize_places=15,knockout_mode="ko",
+                  bounty_multiplier=0,rating_multiplier="1.2",reason="Owner confirmed AVANGARD")
+        for token,bad in (("fixture-staff",args),("fixture-a",dict(args,version="stale")),
+                          ("fixture-a",dict(args,bounty_multiplier=3)),("fixture-a",dict(args,knockout_mode="bounty"))):
+            with self.assertRaises(CoreRejected):
+                self.core.rating_action(token,"fixture-rules-0001",51,"set_rules",bad)
+        result=self.core.rating_action("fixture-a","fixture-rules-0001",51,"set_rules",args)
+        self.assertEqual(result["job_id"],job)
+        self.assertEqual(result["state"],"calculating")
+        self.assertFalse(result["publication_verified"])
+        _,state,p=jc.get(job)
+        self.assertEqual(state,"calculating")
+        self.assertEqual(p["mechanics"],dict(knockout_mode="ko",bounty_multiplier=0,rating_multiplier="1.2"))
+        self.assertEqual((p["bank_base"],p["prize_places"]),(10000,15))
+        self.assertEqual(p["source_rule_hash"],payload["source_rule_hash"])
+        self.assertNotIn("artifact",p)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM jc_jobs").fetchone()[0],1)
+        self.assertEqual([x[0] for x in self.db.execute("SELECT kind FROM jc_rating_work")],["prepare"])
+        self.assertEqual(self.core.rating_action("fixture-a","fixture-rules-0001",51,"set_rules",args),result)
+        with self.assertRaises(CoreRejected):
+            self.core.rating_action("fixture-a","fixture-rules-0001",51,"set_rules",dict(args,prize_places=10))
+        reader.post.assert_not_called()
+
     def test_owner_approval_is_bound_to_report_and_worker_verifies_publication(self):
         from unittest.mock import Mock
         from ops_agent.jackclub import desk
