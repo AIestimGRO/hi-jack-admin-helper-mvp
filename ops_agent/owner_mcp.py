@@ -293,7 +293,7 @@ def build_server(settings, config):
 
     @tool("club:read", read=True)
     def jack_rating_player(tournament_id: int, revision: int, name: str) -> dict:
-        """Find a unique player reference by exact owner-supplied nickname in a blocked report."""
+        """Find a unique player reference by exact owner-supplied phone number or nickname in a blocked report. No raw profile data is returned."""
         return invoke("club:read", "read_domain", "rating_identity_lookup",
                       {"tournament_id": tournament_id, "revision": revision, "name": name})
 
