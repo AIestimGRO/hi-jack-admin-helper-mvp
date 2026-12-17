@@ -396,7 +396,9 @@ def build_server(settings, config):
             rank_after means lower ranking, finish_after means later exit. rank_swap for adjacent places.
             missing_winner accepts one confirmed winner without a Finishgame and no anchor.
             reassign_identity requires an unpublished ready report, moved=P-reference of wrong player,
-            anchor=complete phone of verified correct player not already in the game. Keeps places, points and kills. Never publishes.
+            anchor=complete phone of verified correct player not already in the game. Keeps places, points and kills.
+            set_knockouts requires an unpublished ready KO report: moved=P-reference or complete phone;
+            anchor=before:after (e.g. 3:5). Changes only KO, never iiko events. Never publishes.
             """
             return invoke("rating:prepare", "rating_action", request_id, tournament_id, "correct",
                           {"version": version, "mode": mode, "moved": moved, "anchor": anchor})

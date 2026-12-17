@@ -161,6 +161,25 @@ def missing_finish_slot(events,corrections,start,end):
     return target,anchor,fields["mode"]
 
 
+def validated_knockouts(events,patch,start,end):
+    """A logical KO count, bound to the exact session; never invent an iiko event."""
+    target=patch.get("target");fields=patch.get("fields")
+    if (patch.get("kind")!="set_knockouts" or not target or card(target)!=target
+            or type(patch.get("actor")) is not int or patch["actor"]<=0
+            or not isinstance(fields,dict) or set(fields)!={"source_ids","raw_ko","knockouts"}
+            or any(type(fields[k]) is not int or not 0<=fields[k]<=100000 for k in ("raw_ko","knockouts"))):
+        raise ValueError("exact KO correction required")
+    ids=fields["source_ids"]
+    rows=[e for e in _session_events(events,target,start,end) if classify(e.dish)[0]]
+    actual=[e.source_id for e in rows]
+    if (not isinstance(ids,list) or not ids or any(not isinstance(x,str) or not x for x in ids)
+            or len(ids)!=len(set(ids)) or len(actual)!=len(ids) or set(ids)!=set(actual)
+            or any(sum(e.source_id==sid for e in events)!=1 for sid in ids)
+            or sum(Decimal(str(e.quantity)) for e in rows if classify(e.dish)[0]=="ко")!=fields["raw_ko"]):
+        raise ValueError("KO source session changed")
+    return fields["knockouts"]
+
+
 def apply_corrections(events,corrections,start,end):
     events=list(events);issues=[]
     if not isinstance(corrections,(list,tuple)) or len(corrections)>100: raise ValueError("invalid corrections")
@@ -178,6 +197,11 @@ def apply_corrections(events,corrections,start,end):
         if kind=="resumed_session":
             events=_resolve_session(events,target,fields,start,end)
             issues.append(Issue("manual_correction",target,f"Подтверждённое объединение игровой сессии {actor}: {reason}",False))
+            continue
+        if kind=="set_knockouts":
+            validated_knockouts(events,patch,start,end)
+            from .engine import digest
+            issues.append(Issue("manual_knockouts",target,"Владелец подтвердил итоговое количество KO; решение "+digest(patch),False))
             continue
         if kind=="reassign_identity":
             # This derives a corrected rating view only. Keep the raw iiko export intact.
