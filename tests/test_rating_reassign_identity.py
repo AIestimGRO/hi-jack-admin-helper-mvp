@@ -54,19 +54,23 @@ class RatingReassignmentTests(unittest.TestCase):
         self.assertEqual(self.raw[0].comment,'+7 (900) 000-00-01')
 
     def test_rejects_target_already_in_game(self):
-        with self.assertRaises(ValueError): self.plan('7'+self.other)
+        with self.assertRaises(ValueError):
+            self.plan('7'+self.other)
 
     def test_rejects_inactive_target(self):
         self.users[1]['is_active']=False
-        with self.assertRaises(ValueError): self.plan()
+        with self.assertRaises(ValueError):
+            self.plan()
 
     def test_rejects_conflicting_target_profiles(self):
         self.users.append(dict(self.users[1],id=99))
-        with self.assertRaises(ValueError): self.plan()
+        with self.assertRaises(ValueError):
+            self.plan()
 
     def test_replay_rejects_changed_source(self):
         _,_,patches=self.plan()
-        with self.assertRaises(ValueError): apply_corrections(self.raw+[replace(self.raw[1],source_id='new')],patches,self.start,self.end)
+        with self.assertRaises(ValueError):
+            apply_corrections(self.raw+[replace(self.raw[1],source_id='new')],patches,self.start,self.end)
 
     def test_comment_only_session_preserves_source_name(self):
         rows=[replace(e,card='',name='',comment='Synthetic +7 (900) 000-00-01') if e.order=='a' else e for e in self.raw]
@@ -101,9 +105,11 @@ class RatingReassignmentTests(unittest.TestCase):
                mechanics=dict(knockout_mode='ko',bounty_multiplier=0,rating_multiplier='1.2'))
         p['finish_recalc']=dict(moved=self.ref,anchor='7'+self.right,mode='reassign_identity',prior_state='owner',
                                 artifact=p['artifact'],file_hash=p['file_hash'],revision=5,raw_hash=p['raw_events_hash'])
-        reader=Mock(); reader.pages.side_effect=lambda path:self.users if path=='/users/' else [dict(rankings_calculated=False)]
+        reader=Mock()
+        reader.pages.side_effect=lambda path:self.users if path=='/users/' else [dict(rankings_calculated=False)]
         reader.get.return_value=dict(item=dict(title='Synthetic',general_rules='Synthetic',id=134))
-        writer=Mock();writer.post.return_value=preview
+        writer=Mock()
+        writer.post.return_value=preview
         desk=Mock(s=SimpleNamespace(owner_user_id=123),reviewers={123,124},artem=124)
         desk.archive.return_value=self.archive
         report=dict(items=[dict(source_id=e.source_id,dish=e.dish,close_time=self.end.isoformat()) for e in self.raw])
@@ -146,7 +152,8 @@ class RatingReassignmentTests(unittest.TestCase):
                start=self.start.isoformat(),end=self.end.isoformat(),raw_events_hash=self.p['source_events_hash'],
                source_rule_hash=digest(dict(title='Synthetic',description='Synthetic')),
                mechanics=dict(knockout_mode='ko',bounty_multiplier=0,rating_multiplier='1.2'))
-        reader=Mock(); reader.pages.return_value=self.users
+        reader=Mock()
+        reader.pages.return_value=self.users
         with ExitStack() as stack:
             stack.enter_context(patch.object(module,'config',return_value=(-1,-2,124,{123})))
             stack.enter_context(patch.object(module.ClubDesk,'archive',return_value=self.archive))
@@ -155,14 +162,18 @@ class RatingReassignmentTests(unittest.TestCase):
             stack.enter_context(patch('ops_agent.agent_models.enabled',return_value=True))
             stack.enter_context(patch('ops_agent.agent_models.write_allowed',return_value=True))
             jc=module.ClubDesk(settings,store,None)
-            with db: jc.create('rating','owner',p,123)
+            with db:
+                jc.create('rating','owner',p,123)
             report=core.rating_report('owner',134)
             args=dict(version=report['version'],mode='reassign_identity',moved=self.ref,anchor='7'+self.right)
-            with self.assertRaises(CoreRejected): core.rating_action('foreign','rating-reassign-0001',134,'correct',args)
-            with self.assertRaises(CoreRejected): core.rating_action('owner','rating-reassign-0001',134,'correct',dict(args,version='stale'))
+            with self.assertRaises(CoreRejected):
+                core.rating_action('foreign','rating-reassign-0001',134,'correct',args)
+            with self.assertRaises(CoreRejected):
+                core.rating_action('owner','rating-reassign-0001',134,'correct',dict(args,version='stale'))
             receipt=core.rating_action('owner','rating-reassign-0001',134,'correct',args)
             self.assertEqual(receipt['state'],'calculating')
             self.assertEqual(core.rating_action('owner','rating-reassign-0001',134,'correct',args),receipt)
-            with self.assertRaises(CoreRejected): core.rating_action('owner','rating-reassign-0001',134,'correct',dict(args,anchor='7'+self.other))
+            with self.assertRaises(CoreRejected):
+                core.rating_action('owner','rating-reassign-0001',134,'correct',dict(args,anchor='7'+self.other))
             self.assertEqual([x[0] for x in db.execute('SELECT kind FROM jc_rating_work')],['prepare'])
             reader.post.assert_not_called()
