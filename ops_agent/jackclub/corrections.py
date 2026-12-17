@@ -179,6 +179,34 @@ def apply_corrections(events,corrections,start,end):
             events=_resolve_session(events,target,fields,start,end)
             issues.append(Issue("manual_correction",target,f"Подтверждённое объединение игровой сессии {actor}: {reason}",False))
             continue
+        if kind=="reassign_identity":
+            # This derives a corrected rating view only. Keep the raw iiko export intact.
+            if (set(fields)!={"card","source_ids","name"} or card(target)!=target
+                    or not isinstance(fields["name"],str) or len(fields["name"])>500):
+                raise ValueError("exact reassignment evidence required")
+            identity=card(fields["card"])
+            ids=fields["source_ids"]
+            selected=_session_events(events,target,start,end)
+            orders={e.order for e in selected if classify(e.dish)[0]}
+            rows=[e for e in selected if e.order in orders]
+            actual=[e.source_id for e in rows]
+            if (not identity or identity==target or not orders or not isinstance(ids,list)
+                    or not ids or any(not isinstance(x,str) or not x for x in ids)
+                    or len(ids)!=len(set(ids)) or len(actual)!=len(ids) or set(actual)!=set(ids)
+                    or any(sum(e.source_id==sid for e in events)!=1 for sid in ids)
+                    or any(e.order in orders and classify(e.dish)[0] and not start<=stamp(e.time)<end for e in events)
+                    or any(classify(e.dish)[0] for e in _session_events(events,identity,start,end))):
+                raise ValueError("reassignment source changed or target already playing")
+            def reassigned(e):
+                if e.source_id not in ids:
+                    return e
+                # The prior identity may live in the comments rather than the card.
+                # Preserve all other text, timestamps, dishes and quantities.
+                comment=PHONE.sub(lambda m: identity if card(m.group())==target else m.group(),e.comment or "")
+                return replace(e,card=identity,comment=comment,name=fields["name"])
+            events=[reassigned(e) for e in events]
+            issues.append(Issue("manual_correction",target,"Владелец подтвердил ошибочную привязку игровой сессии",False))
+            continue
         if kind in ("link_missing_order","identify_missing_order"):
             # A local overlay may identify an exact previously unidentified
             # order, but must never override an existing identity or silently

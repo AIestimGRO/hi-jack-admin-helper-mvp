@@ -258,9 +258,12 @@ def prepare_input(core, jc, tid, action, args, j, p, version):
         require(action == "correct" and j["state"] in {"owner", "verified", "blocked", "rejected", "approved_read_only"}
                 and p.get("raw_events_hash") and p.get("tables") in (2, 3)
                 and (not p.get("write_wire") or j["state"] == "verified"))
-        require(args["mode"] in ("rank_after", "rank_swap", "finish_after", "missing_winner"))
+        require(args["mode"] in ("rank_after", "rank_swap", "finish_after", "missing_winner", "reassign_identity"))
         require(safe_text(args["moved"], 100) and not PHONE.search(args["moved"]))
-        if args["mode"] == "missing_winner":
+        if args["mode"] == "reassign_identity":
+            require(j["state"]=="owner" and not any(p.get(k) for k in ("write_wire","write_receipt","publication_history","correction_baseline","point_pending","points_applied"))
+                    and re.fullmatch(r"P[1-9]\d{0,5}",args["moved"]) and safe_text(args["anchor"],100) and card(args["anchor"]))
+        elif args["mode"] == "missing_winner":
             require(j["state"] == "blocked" and args["anchor"] == "")
         else:
             require(safe_text(args["anchor"], 100) and not PHONE.search(args["anchor"]))
