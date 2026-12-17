@@ -497,7 +497,10 @@ class ClubDesk:
             old,planned,patches=propose(self.archive(),p,list(read.pages("/users/")),finish_request["moved"],
                                         finish_request["anchor"],actor,
                                         mode=finish_request.get("mode","finish_after"),natural=finish_request.get("natural",False))
-            if any(x["kind"]=="missing_finishgame" for x in patches) and (
+            local_edit=finish_request.get("mode") in {"reassign_identity","set_knockouts"}
+            if local_edit and (prior_state!="owner" or actor!=self.s.owner_user_id or p.get("write_receipt") or p.get("write_wire") or p.get("publication_history") or p.get("correction_baseline")):
+                raise ValueError("unpublished owner rating required for scoped correction")
+            if not local_edit and any(x["kind"]=="missing_finishgame" for x in patches) and (
                     actor!=self.s.owner_user_id or prior_state!="blocked" or p.get("publication_history") or p.get("open_rows")
                     or old.rules.version!=f"jc:{i}:{p['revision']}"):
                 raise ValueError("missing finish outside the reviewed report")
@@ -520,7 +523,7 @@ class ClubDesk:
                     or old.rules.bounty_multiplier!=p["mechanics"]["bounty_multiplier"]
                     or old.rules.rating_multiplier!=Decimal(p["mechanics"]["rating_multiplier"])):
                 raise ValueError("unverified or changed rules confirmation")
-            p["corrections"]=[*p.get("corrections",[]),*patches]
+            p["corrections"]=patches if local_edit else [*p.get("corrections",[]),*patches]
             p["correction_raw_hash"]=raw_hash
             p.pop("write_receipt",None)
         if session:
@@ -547,10 +550,16 @@ class ClubDesk:
         result=calculate(events,rules,start,end,cards,source_issues=source_issues,corrections=p.get("corrections",[]))
         if finish_request:
             from .finish_order import assert_same_outcome,summarize
-            assert_same_outcome(old,result,list(reversed([x.card for x in planned.players])))
-            if [(x.card,x.place,x.rating,x.kills) for x in result.players]!=[(x.card,x.place,x.rating,x.kills) for x in planned.players]:
-                raise ValueError("finish order outcome changed")
-            p["finish_order_summary"]=summarize(old,result)
+            if local_edit:
+                if not result.ready or result.bank!=planned.bank or result.players!=planned.players:
+                    raise ValueError("scoped correction outcome changed")
+                p["finish_order_summary"]=("Исправлена ошибочная карта одного игрока; банк, места, баллы и килы сохранены."
+                    if finish_request["mode"]=="reassign_identity" else "Исправлено количество KO одного игрока; банк, места и баллы сохранены.")
+            else:
+                assert_same_outcome(old,result,list(reversed([x.card for x in planned.players])))
+                if [(x.card,x.place,x.rating,x.kills) for x in result.players]!=[(x.card,x.place,x.rating,x.kills) for x in planned.players]:
+                    raise ValueError("finish order outcome changed")
+                p["finish_order_summary"]=summarize(old,result)
             if refreshed:
                 p["finish_order_summary"]+=f"\nНовых неигровых строк в iiko — {count}. Игровые строки совпали."
         p["open_rows"]=len(open_rows)
@@ -573,7 +582,7 @@ class ClubDesk:
                     from .finish_order import verify_replacement_preview,verify_preview_result
                     verify_replacement_preview(p["preview"],p["correction_baseline"])
                     verify_preview_result(p["preview"],result,list(read.pages("/users/")))
-                elif any(x.code=="manual_missing_finishgame" and not x.blocking for x in result.issues):
+                elif (finish_request and local_edit) or any(x.code=="manual_missing_finishgame" and not x.blocking for x in result.issues):
                     from .finish_order import verify_initial_preview,verify_preview_result
                     verify_preview_result(p["preview"],result,list(read.pages("/users/")))
                     verify_initial_preview(p["preview"])

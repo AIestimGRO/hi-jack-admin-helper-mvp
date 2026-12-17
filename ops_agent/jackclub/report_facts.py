@@ -143,18 +143,19 @@ def capture(desk,update,message,chat,sender,text):
     return True
 
 def resolve_identity(old,snapshot,users,name):
-    """Match only exact names/nicks or a locally verified Russian name inflection."""
+    """Match exact verified roster phones, names/nicks or Russian name inflections."""
     from .finish_order import _genitive_alias
     key=norm(name)
     if not key:
         raise ValueError("empty identity")
+    phone=card(name)
     roster=sorted({card(c) for c in snapshot["roster"] if card(c)})
-    players={p.card:(n,p) for n,p in enumerate(old.players,1) if card(p.card)}
+    players={card(p.card):(n,p) for n,p in enumerate(old.players,1) if card(p.card)}
     matches=set()
     def exact(value):
         return bool(value) and (norm(value)==key or _genitive_alias(value)==key)
     for identity,(_,p) in players.items():
-        if exact(p.name):
+        if phone is None and exact(p.name):
             matches.add(identity)
     verified={}
     for u in users:
@@ -164,7 +165,10 @@ def resolve_identity(old,snapshot,users,name):
         if identity in verified:
             raise ValueError("duplicate active profile")
         verified[identity]=u
-        if any(exact(u.get(k)) for k in ("nickname","username","first_name")):
+        if phone is not None:
+            if identity==phone:
+                matches.add(identity)
+        elif any(exact(u.get(k)) for k in ("nickname","username","first_name")):
             matches.add(identity)
     if len(matches)!=1:
         raise ValueError("ambiguous or missing identity")

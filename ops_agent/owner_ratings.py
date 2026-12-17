@@ -11,7 +11,7 @@ import time
 from .agent_runtime import hash_value
 from .agent_tools import DomainTools, safe_text
 from .jackclub import desk, finish_order as order, rating_worker as worker
-from .jackclub.engine import card, PHONE, MSK
+from .jackclub.engine import card, PHONE, MSK, ENTRY
 from .owner_core import CoreRejected
 from .owner_report_context import latest_job
 
@@ -79,6 +79,12 @@ def check_preview(result, snap, p, users, read):
                     for x in read.pages(f"/tournaments/{p['tid']}/participants/")))
 
 
+def bank_category_counts(result):
+    """The authoritative ranked-session quantities used by the bank formula."""
+    return {kind:int(sum(x.quantities[i] for x in result.players if x.place is not None))
+            for i,kind in enumerate(ENTRY)}
+
+
 def report(core, credential, tid):
     access = core._binding(core._identity(credential), "club:read")
     jc = desk.ClubDesk(core.s, core.store, None)
@@ -93,7 +99,8 @@ def report(core, credential, tid):
         result, snap = load(archive, p)
         read = DomainTools(core.s, core.store).read_client()
         users = list(read.pages("/users/"))
-        data.update(players=standings(result, users), bank=result.bank, omitted=len(result.omitted_players),
+        data.update(players=standings(result, users), bank=result.bank, bank_category_counts=bank_category_counts(result),
+                    total_points=sum(x.rating for x in result.players), omitted=len(result.omitted_players),
                     blocking_issues=[x.code for x in result.publication_blockers],
                     replacement=bool(p.get("correction_baseline")))
         if result.point_changes:
@@ -258,9 +265,16 @@ def prepare_input(core, jc, tid, action, args, j, p, version):
         require(action == "correct" and j["state"] in {"owner", "verified", "blocked", "rejected", "approved_read_only"}
                 and p.get("raw_events_hash") and p.get("tables") in (2, 3)
                 and (not p.get("write_wire") or j["state"] == "verified"))
-        require(args["mode"] in ("rank_after", "rank_swap", "finish_after", "missing_winner"))
-        require(safe_text(args["moved"], 100) and not PHONE.search(args["moved"]))
-        if args["mode"] == "missing_winner":
+        require(args["mode"] in ("rank_after", "rank_swap", "finish_after", "missing_winner", "reassign_identity", "set_knockouts"))
+        require(safe_text(args["moved"], 100) and (args["mode"]=="set_knockouts" or not PHONE.search(args["moved"])))
+        if args["mode"] in {"reassign_identity","set_knockouts"}:
+            require(j["state"]=="owner" and not any(p.get(k) for k in ("write_wire","write_receipt","publication_history","correction_baseline","point_pending","points_applied")))
+            ref=re.fullmatch(r"P[1-9]\d{0,5}",args["moved"])
+            if args["mode"]=="reassign_identity":
+                require(ref and safe_text(args["anchor"],100) and card(args["anchor"]))
+            else:
+                require((ref or card(args["moved"])) and safe_text(args["anchor"],20) and re.fullmatch(r"(0|[1-9]\d{0,4}):(0|[1-9]\d{0,4})",args["anchor"]))
+        elif args["mode"] == "missing_winner":
             require(j["state"] == "blocked" and args["anchor"] == "")
         else:
             require(safe_text(args["anchor"], 100) and not PHONE.search(args["anchor"]))

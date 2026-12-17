@@ -311,9 +311,94 @@ def identity_choices(result,users,moved,anchor,mode,*,natural=False):
     raise error
 
 
+def assert_same_identity_transfer(old,new,source,target):
+    """All gameplay and placements must be identical except one verified identity."""
+    from dataclasses import replace
+    if (not new.ready or old.bank!=new.bank or len(old.players)!=len(new.players)
+            or len(old.importable_players)!=len(new.importable_players)):
+        raise FinishOrderError("Изменился банк, состав или готовность расчёта.")
+    for before,after in zip(old.players,new.players):
+        expected=replace(before,card=target) if before.card==source else before
+        if after!=expected:
+            raise FinishOrderError("Изменились игровые данные при исправлении личности.")
+
+
+def propose_identity_transfer(old,snapshot,p,events,users,moved,anchor,actor):
+    from copy import deepcopy
+    ref=re.fullmatch(r"P([1-9]\d{0,5})",moved) if isinstance(moved,str) else None
+    target=card(anchor)
+    if (not old.ready or old.omitted_players or not ref or int(ref[1])>len(old.players)
+            or not target or type(actor) is not int or actor<=0):
+        raise FinishOrderError("Нужен готовый полный расчёт, точная строка и телефон получателя.")
+    source=old.players[int(ref[1])-1].card
+    if not card(source) or target in {x.card for x in old.players}:
+        raise FinishOrderError("Получатель уже учтён или исходная карта не подтверждена.")
+    profiles=[u for u in users if u.get("is_active") is True and card(u.get("phone")) in {source,target}]
+    if (len(profiles)!=2 or {card(u.get("phone")) for u in profiles}!={source,target}
+            or any(type(u.get("id")) is not int or u["id"]<=0 for u in profiles)
+            or len({u["id"] for u in profiles})!=2 or target not in {card(c) for c in snapshot["roster"]}):
+        raise FinishOrderError("Оба профиля должны быть уникальными и подтверждёнными.")
+    selected=_session_events(events,source,old.start,old.end)
+    orders={e.order for e in selected if classify(e.dish)[0]}
+    patch={"kind":"reassign_identity","target":source,"actor":actor,
+           "reason":"Владелец подтвердил ошибочную карту игрока.",
+           "fields":{"card":target,"name":old.players[int(ref[1])-1].name,
+                     "source_ids":[e.source_id for e in selected if e.order in orders]}}
+    adjusted,notes=apply_corrections(events,[patch],old.start,old.end)
+    prior=deepcopy(p.get("corrections",[]))
+    logical=None
+    if prior and prior[-1]["kind"]=="missing_finishgame":
+        logical=prior.pop()
+        # Preserve its reviewed source IDs and relative slot, but bind the new
+        # corrected event view and remap the relevant identity if needed.
+        if logical["target"]==source: logical["target"]=target
+        if logical["fields"]["anchor"]==source: logical["fields"]["anchor"]=target
+        logical["fields"]["events_hash"]=digest([asdict(e) for e in adjusted])
+        _,logical_notes=apply_corrections(adjusted,[logical],old.start,old.end)
+        notes.extend(logical_notes)
+    patches=[*prior,patch]+([logical] if logical else [])
+    source_issues=[Issue(**x) for x in snapshot.get("source_issues",[]) if x.get("code")!="manual_missing_finishgame"]
+    candidate=calculate(adjusted,old.rules,old.start,old.end,snapshot["roster"],source_issues=source_issues+notes,corrections=patches)
+    assert_same_identity_transfer(old,candidate,source,target)
+    return old,candidate,patches
+
+
+def propose_knockout_count(old,snapshot,p,events,users,moved,anchor,actor):
+    from dataclasses import replace
+    from copy import deepcopy
+    ref=re.fullmatch(r"P([1-9]\d{0,5})",moved) if isinstance(moved,str) else None
+    target=(old.players[int(ref[1])-1].card if ref and int(ref[1])<=len(old.players) else card(moved))
+    count=re.fullmatch(r"(0|[1-9]\d{0,4}):(0|[1-9]\d{0,4})",anchor) if isinstance(anchor,str) else None
+    base=[x for x in old.players if x.card==target]
+    profiles=[u for u in users if u.get("is_active") is True and card(u.get("phone"))==target]
+    if (not old.ready or old.omitted_players or old.rules.knockout_mode!="ko" or not count or len(base)!=1
+            or len(profiles)!=1 or type(profiles[0].get("id")) is not int or profiles[0]["id"]<=0
+            or target not in {card(c) for c in snapshot["roster"]}
+            or type(actor) is not int or actor<=0 or int(count[1])!=base[0].kills or count[1]==count[2]
+            or any(x.get("kind")=="set_knockouts" and x.get("target")==target for x in p.get("corrections",[]))):
+        raise FinishOrderError("Нужен готовый KO-расчёт, однозначный профиль и подтверждённое исходное/новое количество KO.")
+    rows=[e for e in _session_events(events,target,old.start,old.end) if classify(e.dish)[0]]
+    patch={"kind":"set_knockouts","target":target,"actor":actor,
+           "reason":"Владелец подтвердил исправление количества KO.",
+           "fields":{"source_ids":[e.source_id for e in rows],"raw_ko":int(count[1]),"knockouts":int(count[2])}}
+    adjusted,notes=apply_corrections(events,[patch],old.start,old.end)
+    prior=deepcopy(p.get("corrections",[]))
+    logical=prior.pop() if prior and prior[-1]["kind"]=="missing_finishgame" else None
+    patches=[*prior,patch]+([logical] if logical else [])
+    source_issues=[Issue(**x) for x in snapshot.get("source_issues",[]) if x.get("code")!="manual_missing_finishgame"]
+    if logical:
+        _,logical_notes=apply_corrections(adjusted,[logical],old.start,old.end)
+        notes.extend(logical_notes)
+    candidate=calculate(adjusted,old.rules,old.start,old.end,snapshot["roster"],source_issues=source_issues+notes,corrections=patches)
+    expected=tuple(replace(x,ko=Decimal(count[2]),kills_raw=Decimal(count[2]),kills=int(count[2])) if x.card==target else x for x in old.players)
+    if not candidate.ready or candidate.bank!=old.bank or candidate.players!=expected or candidate.source_hash!=old.source_hash:
+        raise FinishOrderError("KO-исправление затронуло другие игровые данные.")
+    return old,candidate,patches
+
+
 def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=False):
     """Verify immutable report and apply the requested relative order."""
-    if mode not in {"finish_after","rank_after","rank_swap","missing_winner"}:
+    if mode not in {"finish_after","rank_after","rank_swap","missing_winner","reassign_identity","set_knockouts"}:
         raise FinishOrderError("Не определено направление порядка.")
     artifact=p["artifact"]
     if archive.file_hash(artifact)!=p["file_hash"]:
@@ -327,6 +412,10 @@ def propose(archive,p,users,moved,anchor,actor,*,mode="finish_after",natural=Fal
     events=snapshot_events(snapshot)
     if digest([asdict(e) for e in events])!=p.get("source_events_hash"):
         raise FinishOrderError("Изменились исходные события.")
+    if mode=="reassign_identity":
+        return propose_identity_transfer(old,snapshot,p,events,users,moved,anchor,actor)
+    if mode=="set_knockouts":
+        return propose_knockout_count(old,snapshot,p,events,users,moved,anchor,actor)
     # A direct named winner is the slot immediately above the previous first.
     # No time is inferred. Reuse the same source-bound order repair as #111.
     if mode=="missing_winner":

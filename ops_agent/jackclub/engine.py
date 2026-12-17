@@ -222,16 +222,27 @@ def calculate(events, rules, start, end, registered_cards=None, *, source_issues
     else:
         for c in sorted(by_card):
             if not c.startswith('unlinked:') and c not in known: issue('unknown_player',c,'Player absent in Mini App')
+    manual_ko={}
+    for patch in corrections:
+        if patch.get("kind")!="set_knockouts":
+            continue
+        from .corrections import validated_knockouts
+        target=patch["target"]
+        if (rules.knockout_mode!="ko" or target not in known or target not in by_card or target in manual_ko
+                or not any(i.code=="manual_knockouts" and i.subject==target and not i.blocking
+                           and i.detail.endswith(digest(patch)) for i in issues)):
+            raise ValueError("unverified KO correction")
+        manual_ko[target]=D(validated_knockouts(raw,patch,start,end))
     finish={}; quantities={}; bounties={}; kos={}
     for c,rows in by_card.items():
         counts=defaultdict(lambda:D(0))
         for kind,q,t in rows: counts[kind]+=q
-        quantities[c]=tuple(counts[k] for k in ENTRY); bounties[c]=tuple(counts[k] for k in COLORS); kos[c]=counts['ко']
+        quantities[c]=tuple(counts[k] for k in ENTRY); bounties[c]=tuple(counts[k] for k in COLORS); kos[c]=manual_ko.get(c,counts['ко'])
         times=[t for k,q,t in rows if k==FINISH]
         if counts['энтри']+counts['фриэнтри']!=1: issue('entry_count',c,'Expected one primary Entry / Free Entry')
         if counts[FINISH]!=1: issue('finish_count',c,'Expected one Finishgame')
         if times: finish[c]=max(times)
-        if rules.knockout_mode=='ko' and not counts['ко'] and sum(bounties[c][:3])>0: issue('missing_ko',c,'Bounty present but KO absent; verify')
+        if rules.knockout_mode=='ko' and not kos[c] and sum(bounties[c][:3])>0: issue('missing_ko',c,'Bounty present but KO absent; verify')
         if rules.knockout_mode=='bounty' and counts['ко']: issue('unexpected_ko',c,'KO in bounty-count format; verify')
     if rules.knockout_mode=='ko' and not any(kos.values()): issue('no_ko','tournament','No KO events; verify format or accounting')
     ties=Counter(finish.values())
