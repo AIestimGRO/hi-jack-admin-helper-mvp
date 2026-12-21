@@ -174,6 +174,22 @@ class OwnerCore:
         from .owner_quiz import publish
         return publish(self, credential, request_id, preview_id, payload, approval)
 
+    def owner_diagnostics(self, credential, operation):
+        from .owner_workspace import diagnostics
+        return diagnostics(self, credential, operation)
+
+    def owner_price_changes(self, credential, start, end, query):
+        from .owner_workspace import price_changes
+        return price_changes(self, credential, start, end, query)
+
+    def owner_compare_sales(self, credential, start, end):
+        from .owner_workspace import compare_sales
+        return compare_sales(self, credential, start, end)
+
+    def owner_digest(self, credential, start, end):
+        from .owner_workspace import digest
+        return digest(self, credential, start, end)
+
     def owner_workspace(self, credential, kind, *args):
         from .owner_workspace import workspace
         return workspace(self, credential, kind, *args)
