@@ -299,3 +299,81 @@ class QuizPublisher(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class QuizTerms(unittest.TestCase):
+    setUp = QuizPublisher.setUp
+
+    def test_artwork_is_generated_and_verified_before_writing(self):
+        obj = packet()
+        obj['main'][0]['cards'] = ['As','Th','7d','2c']
+        view = api.preview(self.conn,obj,now=TEST_NOW)
+        self.assertIn('image_sha256',view['main'][0])
+        self.assertFalse((self.tmp_path/'quiz-media').exists())
+        self.assertIn('jackside_final_win',view['terms']['rates'])
+        receipt=approved(self.conn,obj)
+        self.assertTrue(receipt['created'])
+        self.assertEqual(len(list((self.tmp_path/'quiz-media').rglob('*.png'))),1)
+        self.assertFalse(approved(self.conn,obj)['created'])
+        obj['final']['cards']=['As','As']
+        with self.assertRaises(api.QuizPublishError):
+            api.preview(self.conn,obj,now=TEST_NOW)
+
+    def test_inline_image_is_bound_and_published(self):
+        obj=packet()
+        obj['main'][1]['image_png']='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+        self.assertTrue(approved(self.conn,obj)['created'])
+        obj['main'][1]['image_png']='not_an_image'
+        with self.assertRaises(api.QuizPublishError):
+            api.preview(self.conn,obj,now=TEST_NOW)
+
+class Terms(unittest.TestCase):
+    setUp = QuizPublisher.setUp
+
+    def sign(self):
+        self.payload = packet()
+        self.token = api.preview(self.conn, self.payload, now=TEST_NOW)["sha256"]
+
+    def send(self):
+        return api.publish(self.conn, self.payload, approval=self.token, admin_id=1, now=TEST_NOW)
+
+    def test_identical_retry(self):
+        self.sign()
+        receipt = self.send()
+        again = self.send()
+        self.assertFalse(again["created"])
+        self.assertEqual(receipt["issue_id"], again["issue_id"])
+        self.assertEqual(1, self.conn.execute("SELECT COUNT(*) FROM jackside_issues").fetchone()[0])
+
+    def test_mutated_economy_before_publish(self):
+        self.sign()
+        with self.conn:
+            changed = self.conn.execute("UPDATE jackcoin_economy_settings SET amount=amount+1 WHERE setting_key='jackside_correct'")
+            self.assertEqual(changed.rowcount, 1)
+        with self.assertRaises(api.QuizPublishError):
+            self.send()
+        self.assertFalse(self.conn.execute("SELECT 1 FROM jackside_issues").fetchone())
+
+
+def saved_change(sql):
+    def run(self):
+        self.sign()
+        receipt = self.send()
+        with self.conn:
+            params = (receipt["campaign"],) if "?" in sql else ()
+            self.assertEqual(self.conn.execute(sql, params).rowcount, 1)
+        with self.assertRaises(api.QuizPublishError):
+            self.send()
+        self.assertEqual(1, self.conn.execute("SELECT COUNT(*) FROM jackside_issues").fetchone()[0])
+    return run
+
+
+for name, sql in zip(("rate", "prize", "campaign", "snapshot", "rules"), [
+    "UPDATE jackside_issues SET jackcoin_per_correct=jackcoin_per_correct+1",
+    "UPDATE jackside_issues SET final_prize_type='jackcoin',final_prize_jackcoin_amount=123",
+    "UPDATE quiz_campaigns SET jackcoin_completion_bonus=jackcoin_completion_bonus+1 WHERE code=?",
+    "UPDATE jackcoin_economy_snapshots SET amount=amount+1 WHERE entity_id=? AND setting_key='jackside_final_win'",
+    "UPDATE jackside_rules_versions SET content=content||' test' WHERE id=(SELECT rules_version_id FROM jackside_issues)",
+], strict=True):
+    setattr(Terms, "test_mutated_" + name + "_after_publish", saved_change(sql))
+
+

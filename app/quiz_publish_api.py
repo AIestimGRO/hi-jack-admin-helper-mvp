@@ -67,14 +67,14 @@ async def _body(request: Request, write: bool):
     return body
 
 
-def _execute(path, actor, body, write):
-    from app.quiz_publish import QuizPublishError, preview, publish
+def _execute(path, actor, body, write, verify=False):
+    from app.quiz_publish import verify_receipt, QuizPublishError, preview, publish
 
     if not Path(path).is_file():
         raise HTTPException(503, "database_unavailable")
     try:
         with closing(connect(path)) as conn:
-            if not write:
+            if not write or verify:
                 conn.execute("PRAGMA query_only=ON")
             if not conn.execute("""SELECT 1 FROM admins a WHERE a.id=? AND a.role='master_admin'
                     AND a.is_active=1 AND NOT EXISTS (
@@ -83,9 +83,10 @@ def _execute(path, actor, body, write):
             payload = body["payload"]
             if not write:
                 view = preview(conn, payload)
-                return {"schema_version": 1, "sha256": view["sha256"], "payload": payload}
+                return {"schema_version": 1, "sha256": view["sha256"], "payload": payload, "terms": view["terms"]}
             # The service repeats the actor and exact hash checks under the write lock.
-            result = publish(conn, payload, approval=body["approval"], admin_id=actor)
+            result = (verify_receipt(conn,payload,approval=body["approval"]) if verify else
+                      publish(conn, payload, approval=body["approval"], admin_id=actor))
             return {"schema_version": 1, "issue_id": result["issue_id"], "campaign": result["campaign"],
                     "sha256": result["sha256"], "starts_at": payload["starts_at"],
                     "status": result["status"], "created": result["created"]}
@@ -123,5 +124,11 @@ def build_quiz_api(db_path: Path) -> FastAPI:
     @api.post(PREFIX + "publish")
     async def publish_quiz(request: Request):
         return await dispatch(request, True)
+
+    @api.post(PREFIX + "verify")
+    async def verify_quiz(request: Request):
+        actor = _grant(request, True)
+        body = await _body(request, True)
+        return await run_in_threadpool(_execute, db_path, actor, body, True, True)
 
     return api

@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
+from app import quiz_art
 from app import jackside_multi_issue as multi, miniapp_native_media as media
 from app.jackside_multi_runtime import create_issue_multi_guarded
 from app.services import daily_414 as clock, jackside_issues as issues, quiz
@@ -74,7 +75,7 @@ def _image_hash(conn, campaign, path):
 
 def _question(conn, campaign, q):
     required = {"text", "options", "correct"}
-    _check(type(q) is dict and required <= set(q) <= required | {"image_path"}, "invalid_question")
+    _check(type(q) is dict and required <= set(q) <= required | {"image_path","cards","image_png"}, "invalid_question")
     text = _line(q["text"], 2)
     _check(not text.startswith(("*", "-")), "invalid_question")
     _check(type(q["options"]) is list and 2 <= len(q["options"]) <= 30, "invalid_options")
@@ -83,6 +84,13 @@ def _question(conn, campaign, q):
     _check(type(correct) is int and 0 <= correct < len(options), "invalid_answer")
     _check(len(set(s.casefold() for s in options)) == len(options), "duplicate_options")
     result = {"text": text, "options": options, "correct": correct}
+    _check(len(set(q) & {"image_path","cards","image_png"}) <= 1, "conflicting_artwork")
+    if "cards" in q or "image_png" in q:
+        try:
+            digest = hashlib.sha256(quiz_art.render(q)).hexdigest()
+        except ValueError:
+            raise QuizPublishError("invalid_quiz_image") from None
+        result.update(image_sha256=digest, image_path=f"/quiz-media/{campaign}/{digest[:32]}.png")
     if "image_path" in q:
         result["image_sha256"] = _image_hash(conn, campaign, q["image_path"])
         result["image_path"] = q["image_path"]
@@ -117,6 +125,15 @@ def _prepare(conn, payload, now):
     # The next campaign code changes after cancellation. A stale approval must
     # not recreate the old quiz even if a later release uses the same date.
     result["campaign"] = campaign
+    rules = conn.execute("""SELECT id,version,title,content FROM jackside_rules_versions
+                            WHERE is_active=1 ORDER BY id DESC LIMIT 1""").fetchone()
+    _check(rules, "no_active_rules")
+    rates = dict(conn.execute("""SELECT setting_key,amount FROM jackcoin_economy_settings
+        WHERE setting_key LIKE 'jackside_%' OR setting_key LIKE 'streak_%'
+        OR setting_key LIKE 'ref_jackside_%' ORDER BY setting_key"""))
+    result["terms"] = {"rules_id": rules[0], "version": rules[1], "rules_sha256": _digest(list(rules)),
+                       "rates": rates, "final_prize_type":"none", "max_attempts":1,
+                       **{k:v for k,v in result.items() if k.endswith("_seconds")}}
     digest = _digest(result)
     result["sha256"] = digest
     receipt = conn.execute(
@@ -191,6 +208,23 @@ def _readback(conn, result, issue_id):
         """SELECT * FROM quiz_campaigns WHERE code=? AND is_active=1 AND current_version=1
            AND campaign_type='daily_414' AND archived_at IS NULL AND deleted_at IS NULL""", (code,)
     ).fetchone()
+    terms = result["terms"]
+    rates = terms["rates"]
+    end = start.replace(hour=23,minute=59,second=59)
+    _check(campaign and datetime.fromisoformat(row["ends_at"]) == end
+           and campaign["active_until"] == end.replace(tzinfo=None).isoformat()
+           and campaign["max_attempts"] == 1 and campaign["verification_required"] == 1
+           and row["rules_version_id"] == terms["rules_id"] and row["rules_version"] == terms["version"], changed)
+    for record in (row, campaign):
+        _check(record["jackcoin_per_correct"] == rates.get("jackside_correct")
+               and record["jackcoin_completion_bonus"] == rates.get("jackside_completion")
+               and record["jackcoin_perfect_bonus"] == rates.get("jackside_perfect")
+               and record["final_prize_type"] == "none" and record["final_prize_jackcoin_amount"] == 0
+               and record["final_prize_catalog_reward_id"] is None, changed)
+    for kind, key, expected in (("jackside",code,rates), ("jackside_day",start.date().isoformat(),
+                                   {k:v for k,v in rates.items() if k.startswith("streak_")})):
+        _check(dict(conn.execute("""SELECT setting_key,amount FROM jackcoin_economy_snapshots
+                    WHERE entity_type=? AND entity_id=?""",(kind,key))) == expected, changed)
     _check(campaign and campaign["title"] == result["title"]
            and campaign["active_from"] == start.replace(tzinfo=None).isoformat()
            and campaign["quiz_time_limit_seconds"] == result["main_seconds"]
@@ -241,30 +275,49 @@ def _schedule(conn, result, admin_id, name):
         _insert(conn, code, admin_id, question, position, "main")
     _insert(conn, code, admin_id, result["final"], 1, "final")
     issues.schedule_issue(conn, issue_id=issue["id"])
+    _check(previous == _other_issues(conn, issue["id"]), "other_issues_changed")
     _readback(conn, result, issue["id"])
     audit(conn, admin_id=admin_id, admin_name=name, action=ACTION,
           entity_type=ENTITY, entity_id=issue["id"], details={"sha256": result["sha256"]})
-    _check(previous == _other_issues(conn, issue["id"]), "other_issues_changed")
     return issue["id"]
+
+
+def verify_receipt(conn, payload, *, approval):
+    conn.execute("BEGIN")
+    try:
+        result, existing = _prepare(conn, payload, None)
+        _check(existing is not None and hmac.compare_digest(approval,result["sha256"]), "receipt_changed")
+        return {"sha256":approval, "issue_id":existing, "campaign":result["campaign"],
+                "status":"scheduled", "created":False}
+    finally:
+        conn.rollback()
 
 
 def publish(conn, payload, *, approval, admin_id, now=None):
     """Atomically publish or return the unchanged receipt. Never republish a cancelled issue."""
     _check(not conn.in_transaction, "transaction_already_open")
     _check(isinstance(approval, str) and re.fullmatch(r"[a-f0-9]{64}", approval), "approval_required")
+    staged = []
     try:
         conn.execute("BEGIN IMMEDIATE")
         name = _master(conn, admin_id)
         result, existing = _prepare(conn, payload, now)
         _check(hmac.compare_digest(approval, result["sha256"]), "approval_changed")
+        if existing is None:
+            base = Path(conn.execute("PRAGMA database_list").fetchone()[2]).parent
+            for q, spec in zip(payload["main"]+[payload["final"]],result["main"]+[result["final"]],strict=True):
+                if "cards" in q or "image_png" in q:
+                    quiz_art.save(base, spec["image_path"], quiz_art.render(q), staged)
         issue_id = existing if existing is not None else _schedule(conn, result, admin_id, name)
         conn.commit()
         return {"sha256": approval, "issue_id": issue_id, "campaign": result["campaign"],
                 "status": "scheduled", "created": existing is None}
     except QuizPublishError:
         raise
-    except (ValueError, sqlite3.Error, OverflowError):
+    except (OSError, ValueError, sqlite3.Error, OverflowError):
         raise QuizPublishError("publication_failed") from None
     finally:
         if conn.in_transaction:
+            for file in staged:
+                file.unlink(missing_ok=True)
             conn.rollback()
