@@ -352,6 +352,21 @@ def build_server(settings, config):
         return invoke("finance:read", "read_domain", "jackside_summary", {})
 
     @tool("club:read", read=True)
+    def jack_calendar_checks(start: str, end: str) -> dict:
+        """Simultaneous starts and possible duplicate events by Moscow day, name and venue. ISO offsets, exclusive end."""
+        return invoke("club:read", "owner_workspace", "calendar", start, end)
+
+    @tool("club:read", read=True)
+    def jack_qualification_report(tournament_ids: list[int], top: int) -> dict:
+        """Preview unique qualifiers by top places in up to 40 exact events. Check unresolved slots before use."""
+        return invoke("club:read", "owner_workspace", "qualify", tournament_ids, top)
+
+    @tool("club:read", read=True)
+    def jack_referral_conversion(start: str, end: str) -> dict:
+        """Share of new referred accounts with an attendance flag during the same ISO interval, exclusive end."""
+        return invoke("club:read", "owner_workspace", "referrals", start, end)
+
+    @tool("club:read", read=True)
     def jack_player_history(user_id: int) -> dict:
         """Mini App profile, referrals, possible duplicate phones and latest 100 registrations by exact ID."""
         return invoke("club:read", "owner_workspace", "player", user_id)
