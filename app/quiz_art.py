@@ -61,7 +61,7 @@ def render(q):
     if "image_png" in q:
         return inline(q["image_png"])
     cards = q["cards"]
-    if (type(cards)!=list or not 1<=len(cards)<=7 or
+    if (type(cards) is not list or not 1<=len(cards)<=7 or
             not all(isinstance(c,str) and re.fullmatch("(?:[2-9TJQKA]|10)[cdhs]",c) for c in cards)):
         raise ValueError
     cards = [c.replace("10","T") for c in cards]
