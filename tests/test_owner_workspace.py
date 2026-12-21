@@ -135,3 +135,43 @@ class Workspace(TestCase):
         )
         self.assertEqual(result["finance"]["jack_sales_period"], "permission_missing")
         self.assertEqual(result["tournaments"]["jack_schedule_batch"], "not_registered")
+
+    def series(self):
+        for t in self.pages["/tournaments/"]:
+            t.update(status="INACTIVE", location="Club")
+            self.pages[f"/tournaments/{t['id']}/participants/"][0]["place"] = 1
+
+    def test_series(self):
+        self.series()
+        r = self.query("qualify", [2, 3], 2)
+        self.assertEqual(len(r["unresolved"]), 2)
+        self.assertEqual(len(r["players"][0]["results"]), 2)
+        self.assertNotIn("phone", str(r))
+        self.pages["/tournaments/2/participants/"].append(
+            dict(self.reg, id=13, user_id=4)
+        )
+        self.assertEqual(self.query("qualify", [2], 1)["unique_players"], 0)
+        with self.assertRaises(CoreRejected):
+            self.query("qualify", [2, 2], 1)
+
+    def test_calendar(self):
+        self.series()
+        self.assertEqual(
+            self.query("calendar", START, END)["potential_duplicates"], [[2, 3]]
+        )
+        self.pages["/tournaments/"][0]["status"] = "CANCELLED"
+        self.assertEqual(self.query("calendar", START, END)["simultaneous"], [])
+        with self.assertRaises(CoreRejected):
+            self.query("qualify", [2], 1)
+
+    def test_referrals(self):
+        self.series()
+        self.pages["/users/"][1].update(created_at=START)
+        self.user.update(created_at=START, referrer_id=4)
+        self.pages["/users/"][1]["referrer_id"] = 4
+        r = self.query("referrals", START, END)
+        self.assertEqual(
+            (r["new_referred"], r["attended_in_window"], r["invalid_links"]), (1, 1, 1)
+        )
+        self.assertEqual(r["share"], 1)
+        self.assertNotIn("phone", str(r))
