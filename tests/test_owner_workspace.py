@@ -175,3 +175,184 @@ class Workspace(TestCase):
         )
         self.assertEqual(r["share"], 1)
         self.assertNotIn("phone", str(r))
+
+    def test_reconcile(self):
+        line = dict(
+            order="a",
+            order_number="73",
+            dish="entry",
+            quantity="1",
+            time=START,
+            card="9990000001",
+            source_id="1",
+        )
+        self.reader.get.return_value = dict(
+            tournament_id=2, start=START, end=END, items=[line], fetched_at=END
+        )
+
+        def status():
+            r = self.query("reconcile", 2, "order", "a", START, END)
+            self.assertFalse(r["attribution_verified"])
+            return r["orders"][0]["match_status"]
+
+        self.assertEqual(status(), "duplicate_phone")
+        self.pages["/users/"].pop()
+        self.assertEqual(status(), "inactive_profile")
+        self.user["is_active"] = True
+        self.assertEqual(status(), "not_registered")
+        self.reg["status"] = "REGISTERED"
+        self.assertEqual(status(), "phone_and_registration_agree")
+        line["card"] = ""
+        self.assertEqual(status(), "missing_card")
+        line["card"] = "abc"
+        self.assertEqual(status(), "incomplete_or_invalid_card")
+
+    def test_digest_partial(self):
+        with patch.object(
+            self.core,
+            "read_domain",
+            side_effect=[
+                CoreRejected("domain_read_blocked"),
+                {"data": {"total": 2}},
+                {"data": []},
+                {
+                    "data": {
+                        "items": [
+                            dict(
+                                id=1,
+                                deadline=dict(kind="recorded", overdue=True),
+                                source_text="private",
+                            ),
+                            dict(
+                                id=2, deadline=dict(kind="not_recorded", overdue=None)
+                            ),
+                        ],
+                        "truncated": False,
+                    }
+                },
+            ],
+        ):
+            r = self.core.owner_digest("fixture-a", "2026-01-03", "2026-01-04")
+            self.assertFalse(r["sales_coverage_complete"])
+            self.assertIsNone(r["period_sales"])
+            self.assertEqual(r["unavailable"], ["sales_period"])
+            self.assertEqual(r["period_events"]["total"], 2)
+            self.assertEqual(r["current_tasks"]["overdue_ids"], [1])
+            self.assertEqual(r["current_tasks"]["unconfirmed_deadline_ids"], [2])
+            self.assertNotIn("private", str(r))
+        with patch.object(
+            self.core, "read_domain", side_effect=CoreRejected("binding_changed")
+        ):
+            with self.assertRaisesRegex(CoreRejected, "binding_changed"):
+                self.core.owner_digest("fixture-a", "2026-01-03", "2026-01-04")
+
+    def test_release_metadata(self):
+        from ops_agent.releases import ReleaseDesk
+
+        ReleaseDesk(self.core.s, self.store)
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO release_requests(source_update_id,requested_by,status,result,candidate_sha) VALUES(?,?,'failed','private','not-a-commit')",
+                [(100, 1), (200, 2)],
+            )
+        x = self.core.owner_diagnostics("fixture-a", "releases")
+        self.assertEqual(len(x["items"]), 1)
+        self.assertNotIn("private", str(x))
+        self.assertFalse(x["installed_version_verified"])
+        self.assertIsNone(x["items"][0]["candidate_sha"])
+        self.assertIn("queues", self.core.owner_diagnostics("fixture-a", "health"))
+        with self.assertRaises(CoreRejected):
+            self.core.owner_diagnostics("fixture-staff", "health")
+
+    def test_supply_history(self):
+        import json
+        import sqlite3
+        from types import SimpleNamespace
+        from contextlib import closing
+
+        import tempfile
+        from pathlib import Path
+
+        path = (
+            Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+            / "invoice-test.sqlite"
+        )
+        line = dict(productId="tea", amountUnitId="pack", price=10, amount=1)
+
+        def doc(i, day, *items):
+            return dict(
+                documentId=i,
+                date=day,
+                counteragent="S",
+                processed=True,
+                deleted=False,
+                items=items,
+            )
+
+        payload = dict(
+            window=[dict([("from", "2026-01-01"), ("to", "2026-01-03")])],
+            invoices=[
+                doc(1, "2026-01-01", line, dict(line, price=30, amount=3)),
+                doc(2, "2026-01-02", dict(line, price=50)),
+                doc(3, "2026-01-02", dict(line, price=500, amountUnitId="kg")),
+                dict(doc(4, "2026-01-02", dict(line, price=900)), deleted=True),
+            ],
+        )
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(
+                "CREATE TABLE iiko_sync_runs(payload,organization_id,job,status,requested_at,slot_at,finished_at)"
+            )
+            db.execute(
+                "INSERT INTO iiko_sync_runs VALUES(?,'test','invoices','ok',?,?,?)",
+                (json.dumps(payload), END, END, END),
+            )
+            db.commit()
+        with patch(
+            "ops_agent.agent_tools.DomainTools.domain",
+            return_value=SimpleNamespace(
+                iiko=SimpleNamespace(org="test", enabled=True, path=path)
+            ),
+        ):
+            r = self.core.owner_price_changes(
+                "fixture-a", "2026-01-01", "2026-01-04", "tea"
+            )
+        self.assertEqual(len(r["items"]), 1)
+        self.assertEqual(r["one_day_groups"], 1)
+        self.assertFalse(r["complete"])
+        self.assertEqual(r["items"][0]["previous_price"], "25")
+        self.assertEqual(r["items"][0]["change_percent"], "100.00")
+
+    def test_compare_sales(self):
+        first = dict(data=dict(complete=True, totals=dict(sales="10.50", cost=None)))
+        second = dict(data=dict(complete=True, totals=dict(sales="0", cost="3")))
+        with patch.object(self.core, "read_domain", side_effect=[first, second]) as get:
+            r = self.core.owner_compare_sales("fixture-a", "2026-01-01", "2026-01-08")
+            self.assertEqual(get.call_args.args[-1]["start"], "2025-12-25")
+            self.assertEqual(
+                r["deltas"], dict(sales=dict(change="10.50", percent=None))
+            )
+        second["data"]["complete"] = False
+        with patch.object(self.core, "read_domain", side_effect=[first, second]):
+            self.assertEqual(
+                self.core.owner_compare_sales("fixture-a", "2026-01-01", "2026-01-08")[
+                    "deltas"
+                ],
+                {},
+            )
+
+    def test_digest_real_read_dispatch(self):
+        from ops_agent.agent_tools import ToolBlocked
+
+        with (
+            patch(
+                "ops_agent.agent_tools.DomainTools.sales_period",
+                side_effect=ToolBlocked("offline"),
+            ),
+            patch(
+                "ops_agent.agent_tools.DomainTools.tournaments",
+                return_value=dict(data={"items": []}),
+            ),
+        ):
+            report = self.core.owner_digest("fixture-a", "2026-01-03", "2026-01-04")
+            self.assertEqual(report["unavailable"], ["sales_period", "rating_jobs"])
+            self.assertEqual(report["current_tasks"]["shown"], 0)
