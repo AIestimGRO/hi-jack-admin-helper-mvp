@@ -74,8 +74,11 @@ def roster(client):
     if len(set(cards))!=len(cards): raise ApiError("duplicate normalized player identity")
     return sorted(cards)
 
-def source(client,tid,start,end):
-    report=client.get(f"/tournaments/{int(tid)}/olap/",{"start":start.isoformat(),"end":end.isoformat()})
+def source(client,tid,start,end,*,include_order_number=False):
+    params={"start":start.isoformat(),"end":end.isoformat()}
+    if include_order_number:
+        params["include_order_number"]="1"
+    report=client.get(f"/tournaments/{int(tid)}/olap/",params)
     if report.get("tournament_id")!=int(tid) or datetime.fromisoformat(report["start"])!=start or datetime.fromisoformat(report["end"])!=end:
         raise ApiError("wrong source tournament or interval")
     rows=report.get("items")

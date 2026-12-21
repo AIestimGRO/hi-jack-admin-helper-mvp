@@ -58,7 +58,7 @@ def lookup(core, token, kind, query, tid):
             start=dt.astimezone(MSK).replace(hour=16,minute=0,second=0,microsecond=0)
             end=start+timedelta(hours=12)
             check(start<=dt<end<=datetime.now(MSK),"completed_club_window_required")
-            report,_=transport.source(reader,tid,start,end)
+            report,_=transport.source(reader,tid,start,end,include_order_number=True)
             items=[]
             for row in report["items"]:
                 at=datetime.fromisoformat(row["time"])

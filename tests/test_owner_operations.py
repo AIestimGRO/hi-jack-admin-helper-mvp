@@ -28,6 +28,7 @@ class Operations(TestCase):
             "fetched_at":"2026-01-04T10:00:00+03:00","items":[dict(order="reference",order_number="5739",time=t,dish="entry",quantity=1,source_id=t) for t in ("2026-01-03T17:00:00","2026-01-04T05:00:00")]}]
         with patch("ops_agent.agent_tools.DomainTools.read_client",return_value=reader):
             result=self.core.owner_lookup("fixture-a","order","5739",51)
+            self.assertEqual(reader.get.call_args.args[1]["include_order_number"],"1")
             self.assertEqual(len(result["items"]),1)
             self.assertFalse(result["finality_verified"])
             self.assertEqual(result["items"][0]["order"],"reference")
