@@ -174,6 +174,10 @@ class OwnerCore:
         from .owner_quiz import publish
         return publish(self, credential, request_id, preview_id, payload, approval)
 
+    def owner_workspace(self, credential, kind, *args):
+        from .owner_workspace import workspace
+        return workspace(self, credential, kind, *args)
+
     def owner_lookup(self, credential, kind, query, tid):
         from .owner_operations import lookup
         return lookup(self, credential, kind, query, tid)
