@@ -308,13 +308,15 @@ def test_rating_recheck_native_queue_and_verification_revision(env):
     e.a.missions.reconcile()
     assert status(e,100)=="plan"
 
+# Until 06:00 Moscow time, yesterday is still an open game night.
+# Use a two-day-old source for all completed schedule templates below.
 def test_real_schedule_preview_never_claims_production_write(env):
     e=env
     from datetime import datetime,timedelta
     from ops_agent.jackclub.engine import MSK
     now=datetime.now(MSK)
     day=(now+timedelta(days=10)).date()
-    source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":[],"icon":"x"}
+    source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=2),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":[],"icon":"x"}
     with patch.object(e.tools,"read_client",return_value=Mock()),patch("ops_agent.jackclub.transport.history",return_value=[source]):
         v=e.tools.invoke("schedule_preview",{"day":day.isoformat(),"title":source["title"]},{"actor":OWNER,"id":1})
     assert v["data"]["draft"]["source_id"]==42
@@ -330,7 +332,7 @@ def test_production_schedule_receipt_no_replay(env,timeout):
     e=env
     now=datetime.now(MSK)
     day=(now+timedelta(days=10)).date()
-    source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":[],"icon":"x","buy_in":1000,"currency":"RUB","registerable":True}
+    source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=2),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":[],"icon":"x","buy_in":1000,"currency":"RUB","registerable":True}
     fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
     fields.update(max_participants=40,rating_month=day.replace(day=1).isoformat())
     calls=[]
@@ -1184,7 +1186,7 @@ def test_jack62_deterministic_production_schedule(local_env,mode,monkeypatch):
     e=local_env
     now=datetime.now(MSK)
     day=(now+timedelta(days=10)).date()
-    source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=1),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":["X"],"icon":"icons/sample.png","buy_in":1000,"currency":"RUB","registerable":True}
+    source={"id":42,"title":"HONOR & MORE","started_at":now-timedelta(days=2),"status":"INACTIVE","location":"Club","max_participants":30,"max_waitlist":10,"general_rules":"Test","features":["X"],"icon":"icons/sample.png","buy_in":1000,"currency":"RUB","registerable":True}
     fields={k:v for k,v in source.items() if k not in ("id","started_at","status")}
     fields["rating_month"]=day.replace(day=1).isoformat()
     calls=[]

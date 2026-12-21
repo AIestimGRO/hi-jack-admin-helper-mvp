@@ -4,6 +4,7 @@ The bearer stays at the MCP boundary. The Telegram credential stays at the
 CONTROL boundary. Both adapters share the existing OPS database.
 """
 import hmac
+import os
 import json
 import re
 import secrets
@@ -17,7 +18,8 @@ WINDOW = 300
 READ = (SCOPE, "knowledge:read", "tasks:read", "club:read", "supply:read", "finance:read")
 WRITE = ("mission:create", "mission:clarify", "mission:decide", "mission:approve",
          "rating:prepare", "rating:publish", "supply:refresh")
-PROFILES = {"link": (SCOPE,), "basic": (SCOPE,), "club": READ,
+QUIZ = ("quiz:preview", "quiz:publish")
+PROFILES = {"quiz": READ + WRITE + QUIZ, "link": (SCOPE,), "basic": (SCOPE,), "club": READ,
             "operate": READ + WRITE, "revoke": (SCOPE,)}
 
 
@@ -59,7 +61,7 @@ def check_binding(db, row, identity, scope):
         current = binding(db, row["owner_id"])
         if (not current or current["id"] != row["id"] or current["audience_hash"] != audience(identity)
                 or scope not in identity.scopes or "jack:connect" not in identity.scopes
-                or (scope in WRITE and identity.expires - identity.issued > 900)
+                or (scope in WRITE + QUIZ and identity.expires - identity.issued > 900)
                 or not identity.issued <= time.time() < identity.expires):
             raise CoreRejected("scope_denied")
 
@@ -123,9 +125,13 @@ def challenge(core, credential, *, operation="link"):
                 or SCOPE not in identity.scopes or "jack:connect" not in identity.scopes
                 or not identity.issued <= now < identity.expires
                 or identity.expires - identity.issued > 900
-                or operation not in ("link", "operate")):
+                or operation not in ("link", "operate", "quiz")):
             conflict()
         current = binding(db, owner)
+        if operation == "quiz" and (
+                os.getenv("HJOPS_OWNER_QUIZ_ENABLED") != "true" or os.getenv("HJOPS_OWNER_MCP_WRITES") != "true"
+                or not current or current["scopes"] != json.dumps(PROFILES["operate"])):
+            conflict()
         if operation == "link":
             if current or db.execute(
                     "SELECT 1 FROM owner_adapter_bindings WHERE identity_hash=?", (key,)).fetchone():
@@ -137,7 +143,7 @@ def challenge(core, credential, *, operation="link"):
                     or not set(PROFILES[operation]) <= identity.scopes
                     or current["scopes"] == json.dumps(PROFILES[operation])):
                 conflict()
-            proof = prior_hash(current, operation) + "." + hash_value(["owner-operate", credential])
+            proof = prior_hash(current, operation) + "." + hash_value(["owner-"+operation, credential])
         row = pending(db, owner)
         if row and row["expires"] <= now:
             if row["proof_hash"] == proof:
@@ -169,6 +175,10 @@ def preview_digest(row, session, ticket):
 
 def valid_request(row, current, now):
     if not row or not row["issued"] <= now < min(row["expires"], row["proof_end"]):
+        conflict()
+    if row["operation"] == "quiz" and (
+            os.getenv("HJOPS_OWNER_QUIZ_ENABLED") != "true" or os.getenv("HJOPS_OWNER_MCP_WRITES") != "true"
+            or not current or current["scopes"] != json.dumps(PROFILES["operate"])):
         conflict()
     if row["operation"] == "link":
         if current:
@@ -263,9 +273,9 @@ def decide(db, owner, session, stamp, body):
             row = pending(db, owner)
         else:
             code = body.get("code")
-            if (set(body) != {"action", "code"} or action not in ("preview", "preview-operate")
+            if (set(body) != {"action", "code"} or action not in ("preview", "preview-operate", "preview-quiz")
                     or not isinstance(code, str) or not re.fullmatch("[A-F0-9]{16}", code)
-                    or not row or row["operation"] != ("link" if action == "preview" else "operate")
+                    or not row or row["operation"] != ("link" if action == "preview" else action.removeprefix("preview-"))
                     or not hmac.compare_digest(hash_value(code), row["code_hash"])):
                 conflict()
         valid_request(row, current, now)
