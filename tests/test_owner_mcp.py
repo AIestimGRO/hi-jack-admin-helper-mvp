@@ -112,6 +112,7 @@ class OwnerMCPTests(unittest.TestCase):
             names = {t["name"] for t in listed.json()["result"]["tools"]}
             assert names == {"jack_owner_access", "jack_list_missions", "jack_get_mission", "jack_read_knowledge",
                              "jack_search_knowledge", "jack_open_tasks", "jack_task_snapshot",
+                             "jack_find_player", "jack_registration_list", "jack_iiko_order",
                              "jack_tournaments", "jack_tournament_details", "jack_rating_jobs",
                              "jack_rating_publication", "jack_iiko_stock", "jack_supply_plan",
                              "jack_sales_period", "jack_rating_period", "jack_rating_report",
@@ -409,6 +410,15 @@ class OwnerMCPTests(unittest.TestCase):
                 assert accept("preview-operate", "operator", code=proof["code"])["version"] == 2
                 assert "Synthetic rule only" in str(rpc("jack_read_knowledge", full, args))
                 status = rpc("jack_owner_access", full)
+                catalog = status["operation_catalog"]
+                assert set(catalog) == set(schema)
+                assert catalog["jack_publish_rating"]["local_block"] == "rating_writer_not_configured"
+                assert catalog["jack_apply_tournament_change"]["local_block"] == "schedule_management_not_configured"
+                assert not catalog["jack_read_knowledge"]["missing_permissions"]
+                assert status["adapter_checks"]["remote_write_verified"] is False
+                low_status = rpc("jack_owner_access", low)
+                assert "rating:publish" in low_status["operation_catalog"]["jack_publish_rating"]["missing_permissions"]
+                assert low_status["operation_catalog"]["jack_publish_rating"]["local_block"] == "permission_missing"
                 assert status["server_writes"] and "rating:publish" in status["effective_permissions"]
                 assert "rating:publish" in rpc("jack_owner_access", low)["missing_oauth_permissions"]
                 with patch("ops_agent.owner_core.OwnerCore.prepare_tournament", return_value={"queued": True}) as handler:

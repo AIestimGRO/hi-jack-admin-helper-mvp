@@ -151,7 +151,9 @@ class OwnerCore:
             if any(scope.startswith("quiz:") for scope in actual):
                 from .owner_quiz import effective
                 actual = [scope for scope in actual if not scope.startswith("quiz:") or effective(self, scope)]
+            from .owner_operations import readiness
             return {"version": row["version"], "owner_permissions": sorted(approved),
+                    "adapter_checks": readiness(actual),
                     "effective_permissions": actual, "server_writes": bool(allow_writes),
                     "missing_oauth_permissions": sorted(approved - identity[0].scopes),
                     "business_actions_require_confirmation": True}
@@ -171,6 +173,14 @@ class OwnerCore:
     def publish_quiz(self, credential, request_id, preview_id, payload, approval):
         from .owner_quiz import publish
         return publish(self, credential, request_id, preview_id, payload, approval)
+
+    def owner_lookup(self, credential, kind, query, tid):
+        from .owner_operations import lookup
+        return lookup(self, credential, kind, query, tid)
+
+    def owner_schedule(self, credential, request, confirm="", request_id=""):
+        from .owner_operations import schedule
+        return schedule(self, credential, request, confirm, request_id)
 
     def rating_report(self, credential, tournament_id):
         from .owner_ratings import report
