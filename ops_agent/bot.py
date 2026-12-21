@@ -236,6 +236,16 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
             if target != settings.owner_user_id or os.getenv("HJOPS_IIKO_ENABLED","").lower()!="true":
                 store.sent(row["id"])
                 continue
+        if key.startswith("owner-consent:"):
+            from .owner_telegram_link import outgoing_allowed as consent_allowed
+            if not consent_allowed(settings, store, row):
+                store.sent(row["id"])
+                continue
+        if key.startswith("owner-read:"):
+            from .owner_telegram_reads import outgoing_allowed
+            if not outgoing_allowed(settings, store, row):
+                store.sent(row["id"])
+                continue
         if key.startswith("routine:"):
             scope=routine_targets(settings,store.conn)
             old_open=re.fullmatch(r"routine:opening-no-report:(-?\d+):\d{4}-\d{2}-\d{2}",key)
@@ -400,6 +410,8 @@ def deliver_pending(api: TelegramAPI, settings: Settings, store: Store) -> int:
             # Only a source-threaded, opt-in dialogue may leave for strategy/staff/dealer.
             raise RuntimeError(f"Blocked outgoing message id={row['id']} outside allowlist")
         payload: dict = {"chat_id": target, "text": row["text"]}
+        if key.startswith(("owner-read:", "owner-consent:")):
+            payload.update(protect_content=True, link_preview_options={"is_disabled":True})
         if row["reply_markup_json"]:
             payload["reply_markup"] = json.loads(row["reply_markup_json"])
         if row["reply_message_id"] is not None:

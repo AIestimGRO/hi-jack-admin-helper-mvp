@@ -644,6 +644,9 @@ class OperationsAgent:
             if not composing and knowledge_review.handle(self.multichat, update_id, message, text, self.analyzer):
                 return
             if not composing and not development_request(text) and owner_report_context.handle(self,update_id,message,text): return
+            if not composing:
+                from .owner_telegram_reads import accept as owner_read
+                if owner_read(self, update_id, message): return
             if agent_enabled() and not composing and not development_request(text):
                 from .agent_documents import capture
                 if capture(self,update_id,message,text): return
@@ -908,6 +911,10 @@ class OperationsAgent:
         if not isinstance(source, dict) or not isinstance(chat, dict):
             return
         data = callback.get("data")
+        if isinstance(data, str) and data.startswith("jread:"):
+            from .owner_telegram_link import decide
+            decide(self.settings,self.store,update_id,callback)
+            return
         if isinstance(data, str) and data.startswith("kl8:"):
             from .knowledge_review import callback as knowledge_callback
             knowledge_callback(self.multichat, update_id, callback)

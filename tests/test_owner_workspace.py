@@ -356,3 +356,117 @@ class Workspace(TestCase):
             report = self.core.owner_digest("fixture-a", "2026-01-03", "2026-01-04")
             self.assertEqual(report["unavailable"], ["sales_period", "rating_jobs"])
             self.assertEqual(report["current_tasks"]["shown"], 0)
+
+    def test_cancelled_event_not_counted_as_return_or_collision(self):
+        self.series()
+        self.pages["/tournaments/"][1]["status"] = "CANCELLED"
+        self.pages["/tournaments/2/participants/"][0]["attended"] = True
+        self.pages["/users/1/history/"].append(dict(self.reg, id=15, tournament_id=3))
+        self.assertEqual(self.query("roster", 2)["simultaneous_ids"], [])
+        report = self.query("attendance", START, END)
+        self.assertEqual(report["tournament_ids"], [2])
+        self.assertEqual(report["excluded_cancelled_ids"], [3])
+        self.assertEqual(report["repeat_in_period"], 0)
+        self.assertEqual(report["player_events"], 1)
+        history = self.query("player", 1)
+        self.assertEqual(history["attendance_flags"], 1)
+        self.assertEqual(history["registrations"], 2)
+        self.assertIn("CANCELLED", {r["tournament_status"] for r in history["latest"]})
+
+    def test_ongoing_game_does_not_yield_final_places(self):
+        self.series()
+        for status in ("ACTIVE", "IN_QUEUE"):
+            with self.subTest(status=status):
+                self.pages["/tournaments/"][0]["status"] = status
+                with self.assertRaisesRegex(CoreRejected, "ineligible_tournament"):
+                    self.query("qualify", [2], 1)
+
+    def report(self, *lines):
+        self.reader.get.return_value = dict(
+            tournament_id=2,
+            start=START,
+            end=END,
+            items=[
+                dict(
+                    dict(
+                        order="a",
+                        dish="entry",
+                        quantity="1",
+                        time=START,
+                        card="9990000001",
+                        source_id=str(i + 1),
+                    ),
+                    **line,
+                )
+                for i, line in enumerate(lines)
+            ],
+            fetched_at=END,
+        )
+
+    def test_unsupported_iiko_number_is_not_a_negative_lookup(self):
+        self.report({})
+        with self.assertRaisesRegex(CoreRejected, "order_number_unavailable"):
+            self.query("orders", 2, "order_number", "73", START, END)
+        order = self.query("orders", 2, "order", "a", START, END)
+        self.assertFalse(order["order_number_available"])
+        self.assertFalse(order["finality_verified"])
+        self.report({"order_number": "55"}, {"order": "b", "order_number": ""})
+        r = self.query("orders", 2, "order_number", "73", START, END)
+        self.assertFalse(r["order_number_complete"])
+        self.assertEqual(r["missing_order_number_lines"], 1)
+        self.report()
+        self.assertEqual(
+            self.query("orders", 2, "order_number", "73", START, END)["orders"], []
+        )
+
+    def test_any_known_conflicting_line_prevents_matching_inside_partial_window(self):
+        self.user["is_active"] = True
+        self.pages["/users/"].pop()
+        self.reg["status"] = "REGISTERED"
+        self.report(
+            {"order_number": "73"},
+            {
+                "order_number": "73",
+                "time": END,
+                "card": "9990000002",
+                "name": "out-of-scope",
+            },
+        )
+        r = self.query("reconcile", 2, "order", "a", START, END)
+        self.assertNotIn("out-of-scope", str(r))
+        self.assertNotIn("9990000002", str(r))
+        self.assertEqual(len(r["orders"][0]["items"]), 1)
+        self.assertTrue(r["orders"][0]["partial_window"])
+        self.assertTrue(r["orders"][0]["conflicting_cards"])
+        self.assertEqual(r["orders"][0]["match_status"], "conflicting_cards")
+        self.report({"card": ""}, {"time": END, "card": "9990000002"})
+        self.assertFalse(self.query("orders", 2, "unlinked", "", START, END)["orders"])
+
+    def test_multiple_receipt_numbers_or_roster_rows_do_not_confirm_match(self):
+        self.user["is_active"] = True
+        self.pages["/users/"].pop()
+        self.reg["status"] = "REGISTERED"
+        self.report({"order_number": "73"}, {"order_number": "74"})
+        r = self.query("reconcile", 2, "order_number", "73", START, END)
+        self.assertEqual(r["orders"][0]["match_status"], "conflicting_order_numbers")
+        self.report({"order_number": "73"})
+        self.pages["/tournaments/2/participants/"].insert(
+            0, dict(self.reg, id=99, status="WAITLIST")
+        )
+        with self.assertRaisesRegex(CoreRejected, "duplicate_registration"):
+            self.query("reconcile", 2, "order", "a", START, END)
+
+    def test_disconnected_source_is_explained(self):
+        from ops_agent.agent_tools import ToolBlocked
+
+        with patch(
+            "ops_agent.agent_tools.DomainTools.read_client",
+            side_effect=ToolBlocked("test-private"),
+        ):
+            with self.assertRaisesRegex(CoreRejected, "miniapp_read_not_configured"):
+                self.query("roster", 2)
+
+    def test_conflicting_card_profiles_cannot_change_mid_read(self):
+        self.reader.get.return_value = {"item": dict(self.user, phone="+79990000002")}
+        with self.assertRaisesRegex(CoreRejected, "profile_changed"):
+            self.query("player", 1)
