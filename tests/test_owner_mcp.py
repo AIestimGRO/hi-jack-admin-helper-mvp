@@ -112,6 +112,7 @@ class OwnerMCPTests(unittest.TestCase):
             names = {t["name"] for t in listed.json()["result"]["tools"]}
             assert names == {"jack_owner_access", "jack_list_missions", "jack_get_mission", "jack_read_knowledge",
                              "jack_search_knowledge", "jack_open_tasks", "jack_task_snapshot",
+                             "jack_find_player", "jack_registration_list", "jack_iiko_order",
                              "jack_tournaments", "jack_tournament_details", "jack_rating_jobs",
                              "jack_rating_publication", "jack_iiko_stock", "jack_supply_plan",
                              "jack_sales_period", "jack_rating_period", "jack_rating_report",

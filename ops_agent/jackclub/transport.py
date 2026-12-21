@@ -74,8 +74,11 @@ def roster(client):
     if len(set(cards))!=len(cards): raise ApiError("duplicate normalized player identity")
     return sorted(cards)
 
-def source(client,tid,start,end):
-    report=client.get(f"/tournaments/{int(tid)}/olap/",{"start":start.isoformat(),"end":end.isoformat()})
+def source(client,tid,start,end,*,include_order_number=False):
+    params={"start":start.isoformat(),"end":end.isoformat()}
+    if include_order_number:
+        params["include_order_number"]="1"
+    report=client.get(f"/tournaments/{int(tid)}/olap/",params)
     if report.get("tournament_id")!=int(tid) or datetime.fromisoformat(report["start"])!=start or datetime.fromisoformat(report["end"])!=end:
         raise ApiError("wrong source tournament or interval")
     rows=report.get("items")
@@ -92,13 +95,13 @@ def source(client,tid,start,end):
 
 class ScheduleClient(StageClient):
     """Dedicated, disabled-by-default production schedule contract."""
-    endpoint=r"/schedule/(?:preview|publish|status)/"
+    endpoint=r"/schedule/(?:preview|publish|status|manage/(?:preview|apply))/"
     def __init__(self,base,token,allowed_host):
         if os.getenv("HJOPS_JACKCLUB_SCHEDULE_WRITE_ENABLED")!="true": raise ValueError("production schedule disabled")
         MiniAppClient.__init__(self,base,token,allowed_host)
     def post(self,path,payload):
         from ..resilience import guarded
-        service="miniapp_schedule_write" if path.endswith("/publish/") else "miniapp_schedule_read"
+        service="miniapp_schedule_write" if path.endswith(("/publish/","/apply/")) else "miniapp_schedule_read"
         return guarded(service,lambda:self._post(path,payload),blocked=lambda:ApiError("circuit open"))
 
 def schedule_writer():

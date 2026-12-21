@@ -148,7 +148,9 @@ class OwnerCore:
             approved = set(json.loads(row["scopes"]))
             actual = sorted(scope for scope in approved & identity[0].scopes
                             if scope in READ or (allow_writes and identity[0].expires - identity[0].issued <= 900))
+            from .owner_operations import readiness
             return {"version": row["version"], "owner_permissions": sorted(approved),
+                    "adapter_checks": readiness(actual),
                     "effective_permissions": actual, "server_writes": bool(allow_writes),
                     "missing_oauth_permissions": sorted(approved - identity[0].scopes),
                     "business_actions_require_confirmation": True}
@@ -156,6 +158,14 @@ class OwnerCore:
     def request_operator_access(self, credential):
         from .owner_pairing import challenge
         return challenge(self, credential, operation="operate")
+
+    def owner_lookup(self, credential, kind, query, tid):
+        from .owner_operations import lookup
+        return lookup(self, credential, kind, query, tid)
+
+    def owner_schedule(self, credential, request, confirm="", request_id=""):
+        from .owner_operations import schedule
+        return schedule(self, credential, request, confirm, request_id)
 
     def rating_report(self, credential, tournament_id):
         from .owner_ratings import report

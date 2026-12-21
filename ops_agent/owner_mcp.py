@@ -164,6 +164,10 @@ def build_server(settings, config):
             raise CoreRejected("scope_denied")
         if method == "read_domain" and args[0] == "iiko_report" and "supply:read" not in scopes:
             raise CoreRejected("scope_denied")
+        if method=="owner_schedule" and "club:read" not in scopes:
+            raise CoreRejected("scope_denied")
+        if method=="owner_lookup" and args[0]=="order" and "finance:read" not in scopes:
+            raise CoreRejected("scope_denied")
         if scope not in READ_SCOPES and not config.writes:
             raise CoreRejected("writes_disabled")
         # Each tool gets its own SQLite connection in its own thread.
@@ -197,7 +201,7 @@ def build_server(settings, config):
     @tool("mission:read", read=True)
     def jack_owner_access() -> dict:
         """Check effective permissions for this session. Missing OAuth permissions require new consent.
-        A disabled server write gate cannot be changed in a chat. Never request passwords or tokens.
+        Check adapter_checks before previewing changes. Local writer availability does not prove remote readiness. Never request passwords or tokens.
         """
         return invoke("mission:read", "effective_access", config.writes)
 
@@ -318,7 +322,37 @@ def build_server(settings, config):
         """Read cached JACKSIDE aggregate JC purchases and redemptions."""
         return invoke("finance:read", "read_domain", "jackside_summary", {})
 
+    @tool("club:read", read=True)
+    def jack_find_player(query: str) -> dict:
+        """Owner only. Exact nickname or full phone/card. Never choose between ambiguous matches."""
+        return invoke("club:read","owner_lookup","player",query,0)
+
+    @tool("club:read", read=True)
+    def jack_registration_list(tournament_id: int) -> dict:
+        """Tournament participants, waitlist, attendance and assigned tables."""
+        return invoke("club:read","owner_lookup","roster","",tournament_id)
+
+    @tool("club:read", read=True, extra_scopes=("finance:read",))
+    def jack_iiko_order(tournament_id: int, query: str) -> dict:
+        """Look up exact source order ID or receipt number in completed Moscow 16:00–04:00 window.
+        Check order_number_available and distinct_orders. Never infer a missing receipt number."""
+        return invoke("club:read","owner_lookup","order",query,tournament_id)
+
     if config.writes:
+        @tool("mission:approve", read=True, extra_scopes=("club:read",))
+        def jack_preview_tournament_change(request: str) -> dict:
+            """JSON with tournament_id, action (edit/cancel/delete/register/unregister), changes for edit
+            or user_id for registration. Show draft, affected players and preview_hash before approval."""
+            return invoke("mission:approve","owner_schedule",request)
+
+        @tool("mission:approve", destructive=True, extra_scopes=("club:read",))
+        def jack_apply_tournament_change(request: str, confirm: str, request_id: str) -> dict:
+            """Only after explicit approval of exact preview. Pass identical JSON and preview_hash.
+            Reuse request_id on retry, verify schedule and participants before claiming success."""
+            if not confirm or not request_id:
+                raise CoreRejected("confirmation_required")
+            return invoke("mission:approve","owner_schedule",request,confirm,request_id)
+
         from .owner_pairing import PROFILES
 
         @tool("mission:create", extra_scopes=tuple(s for s in PROFILES["operate"] if s != "mission:create"))
