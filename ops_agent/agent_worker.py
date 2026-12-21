@@ -24,13 +24,15 @@ def main():
         ai=OpenAIAnalyzer(model=profiles["fast"].model,base_url=s.ai_base_url or None,api_key=os.getenv("HJOPS_AI_API_KEY") or None)
         desk.recover()
         from .jackclub import report_facts
+        from . import owner_telegram_reads
         report_facts.recover(store)
         pulse(store.conn,"agent_runtime","ready")
         notify_systemd("READY=1")
         while True:
             try:
                 pulse(store.conn,"agent_runtime","working")
-                if not report_facts.run_one(store,tools,desk,ai.client) and not desk.run_one(ai.client,tools):
+                owner_work = owner_telegram_reads.run_one(s,store)
+                if not report_facts.run_one(store,tools,desk,ai.client) and not desk.run_one(ai.client,tools) and not owner_work:
                     pulse(store.conn,"agent_runtime","idle")
                     time.sleep(2)
             except Exception as exc:
