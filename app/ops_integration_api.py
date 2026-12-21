@@ -197,7 +197,8 @@ def build_ops_api(db_path: Path) -> FastAPI:
 
 class _IntegrationDispatch:
     """Bypass legacy request middleware that may perform business writes."""
-    def __init__(self, app, integration):
+    def __init__(self, app, integration, quiz):
+        self.quiz = quiz
         self.app = app
         self.integration = integration
 
@@ -206,13 +207,16 @@ class _IntegrationDispatch:
         if scope["type"] == "http" and (
             path == "/api/integrations" or path.startswith("/api/integrations/")
         ):
-            await self.integration(scope, receive, send)
+            handler = self.quiz if path.startswith("/api/integrations/v1/quiz/") else self.integration
+            await handler(scope, receive, send)
         else:
             await self.app(scope, receive, send)
 
 
 def install_ops_api(app: FastAPI) -> FastAPI:
     if not getattr(app.state, "ops_api_installed", False):
-        app.add_middleware(_IntegrationDispatch, integration=build_ops_api(app.state.settings.db_path))
+        from app.quiz_publish_api import build_quiz_api
+        db_path = app.state.settings.db_path
+        app.add_middleware(_IntegrationDispatch, integration=build_ops_api(db_path), quiz=build_quiz_api(db_path))
         app.state.ops_api_installed = True
     return app
