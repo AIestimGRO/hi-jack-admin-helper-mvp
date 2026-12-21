@@ -203,13 +203,19 @@ def workspace(core, token, kind, *args):
         check(type(args[0]) is int and 0 < args[0] < 10**9)
     if kind in ("player", "roster"):
         result = (player if kind == "player" else roster)(reader, *args)
+    elif kind == "qualify":
+        result = qualification(reader, *args)
     else:
-        check(kind in ("orders", "attendance"))
+        check(kind in ("orders", "attendance", "calendar", "referrals"))
         start, end = map(stamp, args[-2:])
         result = (
             orders(reader, args[0], start, end, args[1], args[2])
             if kind == "orders"
-            else attendance(reader, start, end)
+            else {
+                "attendance": attendance,
+                "calendar": calendar_checks,
+                "referrals": referral_conversion,
+            }[kind](reader, start, end)
         )
         result.update(start_inclusive=start.isoformat(), end_exclusive=end.isoformat())
     check(proof == authorize(core, token, *scopes), "binding_changed")
@@ -220,7 +226,7 @@ def workspace(core, token, kind, *args):
 # Each row maps a business area to individual contracts. An absent contract
 # does not imply a missing OAuth grant and must never fall back to a mission.
 AREAS = {
-    "tournaments": "tournaments prepare_tournament preview_tournament_change apply_tournament_change clone_tournament schedule_batch",
+    "tournaments": "tournaments calendar_checks prepare_tournament preview_tournament_change apply_tournament_change clone_tournament schedule_batch",
     "registrations": "find_player registration_list tournament_desk apply_tournament_change transfer_registration",
     "ratings": "rating_report rating_issues rating_player correct_rating publish_rating reverse_rating",
     "iiko": "iiko_report iiko_order iiko_order_lines reconcile_receipts",
@@ -256,3 +262,126 @@ def coverage(catalog):
             )
         result[area] = row
     return result
+
+
+def qualification(reader, ids, top):
+    check(
+        type(top) is int
+        and 1 <= top <= 50
+        and isinstance(ids, list)
+        and 1 <= len(ids) <= 40
+    )
+    check(all(type(i) is int and i > 0 for i in ids) and len(ids) == len(set(ids)))
+    calendar = catalog(reader)
+    selected = defaultdict(list)
+    issues = []
+    for tid in ids:
+        check(tid in calendar, "unknown_tournament")
+        event = calendar[tid]
+        check(
+            event["started_at"] < datetime.now(MSK) and event["status"] != "CANCELLED",
+            "ineligible_tournament",
+        )
+        rows = registrations(
+            reader, f"/tournaments/{tid}/participants/", "tournament_id", tid
+        )
+        places = defaultdict(list)
+        counts = Counter(r["user_id"] for r in rows)
+        for r in rows:
+            if type(r["place"]) is int and 1 <= r["place"] <= top:
+                places[r["place"]].append(r)
+        for pos in range(1, top + 1):
+            hits = places[pos]
+            if (
+                len(hits) != 1
+                or hits[0]["attended"] is not True
+                or counts[hits[0]["user_id"]] != 1
+            ):
+                issues.append(dict(tournament_id=tid, place=pos, rows=len(hits)))
+            else:
+                selected[hits[0]["user_id"]].append(dict(tournament_id=tid, place=pos))
+    people = players(reader)
+    return dict(
+        preview_only=True,
+        unresolved=issues,
+        unique_players=len(selected),
+        players=[
+            dict(
+                user_id=uid,
+                nickname=people.get(uid, {}).get("nickname"),
+                results=results,
+            )
+            for uid, results in sorted(selected.items())
+        ],
+        source="Mini App flags and places only. No invitations or eligibility changes.",
+    )
+
+
+def calendar_checks(reader, start, end):
+    check(start < end and end - start <= timedelta(days=93), "invalid_period")
+    items = []
+    times = defaultdict(list)
+    keys = defaultdict(list)
+    for t in sorted(catalog(reader).values(), key=lambda x: x["started_at"]):
+        at = t["started_at"]
+        if not start <= at < end:
+            continue
+        items.append(
+            dict(
+                subset(t, "id title location status registerable max_participants"),
+                started_at=at.isoformat(),
+            )
+        )
+        if t["status"] != "CANCELLED":
+            times[at].append(t["id"])
+            keys[
+                (
+                    at.date(),
+                    " ".join(t["title"].casefold().split()),
+                    str(t.get("location") or "").strip().casefold(),
+                )
+            ].append(t["id"])
+    return dict(
+        items=items,
+        simultaneous=[x for x in times.values() if len(x) > 1],
+        potential_duplicates=[x for x in keys.values() if len(x) > 1],
+    )
+
+
+def referral_conversion(reader, start, end):
+    check(
+        start < end <= datetime.now(MSK) and end - start <= timedelta(days=93),
+        "invalid_period",
+    )
+    people = players(reader)
+    referred = {
+        uid: u
+        for uid, u in people.items()
+        if u.get("referrer_id") is not None and start <= stamp(u["created_at"]) < end
+    }
+    invalid = {
+        uid
+        for uid, u in referred.items()
+        if u["referrer_id"] == uid or u["referrer_id"] not in people
+    }
+    valid = set(referred) - invalid
+    attended = set()
+    ids = [
+        i
+        for i, t in catalog(reader).items()
+        if start <= t["started_at"] < end and t["status"] != "CANCELLED"
+    ]
+    check(len(ids) <= 60, "narrow_period")
+    for tid in ids:
+        for r in registrations(
+            reader, f"/tournaments/{tid}/participants/", "tournament_id", tid
+        ):
+            if r["attended"] is True and r["user_id"] in valid:
+                attended.add(r["user_id"])
+    return dict(
+        new_referred=len(valid),
+        invalid_links=len(invalid),
+        attended_in_window=len(attended),
+        share=len(attended) / len(valid) if valid else None,
+        source="Profile created and tournament started within window. Mini App attendance flags only.",
+    )
