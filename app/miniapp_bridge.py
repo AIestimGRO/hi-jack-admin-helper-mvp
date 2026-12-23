@@ -109,6 +109,37 @@ def read_lobby(db_path,query):
             "server_now":now.isoformat(),"issue":issue}
 
 
+def reminder_schedule(db_path):
+    from app.services import jackside_issues as issues
+    with closing(sqlite3.connect(Path(db_path).resolve().as_uri()+"?mode=ro",uri=True,timeout=2)) as conn:
+        conn.row_factory=sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        now=datetime.now(timezone.utc)
+        entries=[]
+        rows=conn.execute("""
+            SELECT i.* FROM jackside_issues i JOIN quiz_campaigns c ON c.code=i.campaign_code
+            WHERE i.status IN ('scheduled','lobby') AND i.published_at IS NOT NULL
+              AND c.is_active=1 AND c.archived_at IS NULL AND c.deleted_at IS NULL
+              AND c.campaign_type='daily_414' AND i.published_at!=''
+              AND i.main_question_count=4 AND i.final_question_count=1
+              AND julianday(i.starts_at)>julianday(?) ORDER BY julianday(i.starts_at),i.id
+        """,(now.isoformat(),))
+        for row in rows:
+            start=issues._parse_dt(row["starts_at"])
+            end=issues._parse_dt(row["ends_at"]) if row["ends_at"] else None
+            if not start or start<=now or (end and end<=start):
+                continue
+            if issues.compute_issue_status(row,now=now) not in ("scheduled","lobby"):
+                continue
+            if issues._question_counts(conn,row["campaign_code"])!=(4,1):
+                continue
+            entries.append(dict(id=row["id"],title=row["title"][:160],starts_at=start.isoformat()))
+            if len(entries)==32:
+                break
+        return {"server_now":now.isoformat(),"items":entries}
+
+
 def build_bridge(db_path, source_app=None):
     api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
@@ -157,6 +188,10 @@ def build_bridge(db_path, source_app=None):
         if _authorized(request) != query.source_instance:
             raise HTTPException(404,"mapping_unavailable")
         return read_growth(db_path, query)
+
+    @api.post(PREFIX+"/quiz-reminders")
+    def reminders(request: Request):
+        return dict(reminder_schedule(db_path),source_instance=_authorized(request))
 
     @api.post(PREFIX+"/quiz-lobby")
     def quiz_lobby(request: Request,query: MemberQuery):
