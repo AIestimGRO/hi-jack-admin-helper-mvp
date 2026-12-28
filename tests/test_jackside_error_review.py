@@ -298,7 +298,7 @@ def test_same_quiz_jackcoin_can_immediately_buy_review_and_purchase_is_idempoten
         "purchased": False,
         "campaign": "jackside_review_1",
         "submission_id": submission_id,
-        "price_jc": 30,
+        "price_jc": 12,
         "balance_jc": 30,
         "wrong_count": 2,
         "can_purchase": True,
@@ -310,7 +310,7 @@ def test_same_quiz_jackcoin_can_immediately_buy_review_and_purchase_is_idempoten
         json={"campaign": "jackside_review_1", "submission_id": submission_id},
     )
     assert purchase.status_code == 200
-    assert purchase.json()["balance_jc"] == 0
+    assert purchase.json()["balance_jc"] == 18
     assert purchase.json()["already_purchased"] is False
 
     repeated = client.post(
@@ -318,7 +318,7 @@ def test_same_quiz_jackcoin_can_immediately_buy_review_and_purchase_is_idempoten
         json={"campaign": "jackside_review_1", "submission_id": submission_id},
     )
     assert repeated.status_code == 200
-    assert repeated.json()["balance_jc"] == 0
+    assert repeated.json()["balance_jc"] == 18
     assert repeated.json()["already_purchased"] is True
 
     review = client.get(
@@ -375,7 +375,7 @@ def test_same_quiz_jackcoin_can_immediately_buy_review_and_purchase_is_idempoten
             (f"quiz:error-review:{submission_id}",),
         ).fetchall()
         assert len(spend_rows) == 1
-        assert int(spend_rows[0]["amount"]) == -30
+        assert int(spend_rows[0]["amount"]) == -12
         assert spend_rows[0]["operation_type"] == "spend"
         assert spend_rows[0]["source_type"] == "quiz_error_review"
         assert spend_rows[0]["source_id"] == str(submission_id)
@@ -514,7 +514,7 @@ def test_admin_builder_exposes_configurable_price_and_question_explanation(
         f"/api/master/quiz-campaigns/{campaign_id}/error-review-config"
     )
     assert config.status_code == 200
-    assert config.json()["price_jc"] == 30
+    assert config.json()["price_jc"] == 12
     q1 = next(item for item in config.json()["questions"] if item["title"] == "Первый вопрос")
 
     price = client.post(

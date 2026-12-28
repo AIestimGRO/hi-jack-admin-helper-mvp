@@ -16,7 +16,7 @@ from app.services.member_accounts import jackcoin_balance
 from app.services.quiz import normalize_campaign, normalize_text_answer
 
 
-DEFAULT_ERROR_REVIEW_PRICE_JC = 30
+DEFAULT_ERROR_REVIEW_PRICE_JC = 12
 MAX_ERROR_REVIEW_PRICE_JC = 100_000
 MAX_EXPLANATION_LENGTH = 4_000
 ADMIN_ASSET = "/static/js/jackside-error-review-admin.js"
@@ -121,7 +121,7 @@ def ensure_error_review_schema(db_path: str | Path) -> None:
             """
             CREATE TABLE IF NOT EXISTS jackside_error_review_settings (
                 campaign_code TEXT PRIMARY KEY,
-                price_jc INTEGER NOT NULL DEFAULT 30
+                price_jc INTEGER NOT NULL DEFAULT 12
                     CHECK(price_jc BETWEEN 0 AND 100000),
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
@@ -177,7 +177,7 @@ def ensure_error_review_schema(db_path: str | Path) -> None:
                     COALESCE(
                         (SELECT price_jc FROM jackside_error_review_settings
                          WHERE campaign_code=NEW.campaign_code),
-                        30
+                        12
                     ),
                     CASE
                         WHEN IFNULL(NEW.main_round_completed,1)=1

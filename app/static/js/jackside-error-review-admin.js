@@ -53,7 +53,7 @@
       <form data-error-review-price-form>
         <label>Стоимость разбора, JC
           <input name="price_jc" type="number" min="0" max="100000" step="1" inputmode="numeric" required>
-          <small>По умолчанию 30 JC. Цена фиксируется в момент завершения основной части.</small>
+          <small>По умолчанию 12 JC. Цена фиксируется в момент завершения основной части.</small>
         </label>
         <button class="button" type="submit">Сохранить стоимость</button>
         <span class="form-status" role="status"></span>
@@ -62,7 +62,7 @@
 
     const form = section.querySelector('[data-error-review-price-form]');
     const input = form.elements.price_jc;
-    input.value = String(config?.price_jc ?? 30);
+    input.value = String(config?.price_jc ?? 12);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const status = form.querySelector('.form-status');
