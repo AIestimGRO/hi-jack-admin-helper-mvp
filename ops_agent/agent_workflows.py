@@ -153,7 +153,7 @@ def text_data(tool,data):
         rows=data["items"]
         body="Открытые поручения:\n"+"\n".join(f"#{r['id']} — {r['summary']} · {r['operational_status']} · {r.get('assignee') or 'исполнитель не указан'}" for r in rows) if rows else "Открытых реальных поручений в локальном списке нет."
         return body+("\nСписок ограничен; показана часть." if data["truncated"] else "")+"\nЯвные тесты исключены: "+str(data["excluded_explicit_tests"])+"."
-    if tool=="staff":return str(data["shift"])+"\nПодтверждения сотрудников, не физическая проверка присутствия."
+    if tool=="staff":return str(data["shift"])+"\nУказаны сообщения сотрудников. Физическое присутствие не проверено."
     if tool=="health":
         lines=[f"{k}: {v.get('phase','?')}, обновление {v.get('age_seconds','?')} с назад" for k,v in data.get("components",{}).items()]
         return "Локальное состояние сервисов:\n"+"\n".join(lines)+"\nОчереди: "+str(data.get("queues",{}))[:1600]+"\nДоступность внешних систем этим не проверена."

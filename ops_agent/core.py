@@ -757,6 +757,9 @@ class OperationsAgent:
                     return
                 if self.media_v1.handle(update_id, message, role, chat_id, sender_id, text, private_owner):
                     return
+            if (role == "operations" and not related_tasks and not group_direct
+                    and self.staff_v14.ask_unclear_shift(update_id,message,chat_id,sender_id,text)):
+                return
         if not private_owner and role is None:
             return
         if not text.strip():

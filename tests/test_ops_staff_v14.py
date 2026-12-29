@@ -795,3 +795,239 @@ def test_explicit_arrival_does_not_infer_from_future_or_third_person(message):
     from ops_agent.attendance_recovery import decode
     assert explicit_arrival_clock(message) is None
     assert decode(message,today(13,58)) is None
+
+
+@pytest.fixture
+def opening(setup, monkeypatch):
+    from ops_agent import staff_v14, operational_context
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 25, 15, 2, tzinfo=MSK).astimezone(tz)
+    monkeypatch.setattr(staff_v14, "datetime", Clock)
+    monkeypatch.setattr(operational_context, "datetime", Clock)
+    monkeypatch.setenv("HJOPS_STAFF_COMPACT_ENABLED", "true")
+    monkeypatch.setenv("HJOPS_AGENT_DETERMINISTIC_ENABLED", "true")
+    return setup
+
+
+@pytest.mark.parametrize("phrase", [
+    "Пришел 13.50", "Я пришёл в 13:50", "В 13:50 пришёл в клуб",
+    "На месте с 13:50", "Я уже в клубе с 13:50", "Я пришла в 13:50",
+    "Привет, я пришёл в 13:50", "Пришел в 13:50, открываю клуб",
+    "Я пришёл в клуб в 13:50", "Пришёл 13:50 ✅",
+    "Я сегодня с 13:50 на смене", "В клуб приехал в 13:50",
+])
+def test_opening_natural_time(opening, phrase):
+    s, store, a, api = opening
+    a.process(msg(10, ARTEM, STAFF, phrase))
+    assert a.staff_v14.attendance() == {ARTEM: ("present", "")}
+    assert "13:50" in a.staff_v14.arrival_label(ARTEM)
+    assert a.staff_v14.shift_sources()[0]["message_id"] == 10
+
+
+@pytest.mark.parametrize("phrase", [
+    "Я на месте, но сегодня не работаю", "Я в пути домой", "В пути за льдом",
+    "Илья сказал, что опаздываю", "Я на месте, но смена завтра",
+    "Если я пришёл в 13:50", "Глеб в пути", "Я не на смене",
+    "Я пришла в 16:30", "Я уже в клубе с 13:50?", "В 13:50",
+    "Мы ещё не пришли к 13:50", "Я пришёл в 13:50 или 14:00",
+    "Я на месте, шучу", "Я на месте, но только за вещами",
+])
+def test_no_false_self_report(opening, phrase):
+    _, _, a, _ = opening
+    a.process(msg(10, ARTEM, STAFF, phrase))
+    assert not a.staff_v14.attendance()
+
+
+@pytest.mark.parametrize("speaker", [ILYA, OWNER, STAS])
+def test_other_report_private_scope_and_repeat(opening, speaker):
+    from ops_agent.agent_tools import DomainTools
+    s, store, a, api = opening
+    update = msg(10, speaker, STAFF, "артём глеб пришли к 13:50")
+    a.process(update)
+    a.process(update)
+    assert not a.staff_v14.attendance()
+    owner = DomainTools(s, store).staff({}, None)["data"]
+    rows = owner["sources"]
+    assert {r["person"] for r in rows} == {"Артём", "Глеб"}
+    assert len(rows) == 2 and all(r["sender_id"] == speaker for r in rows)
+    assert all(r["source"] == ("manager_report" if speaker != ILYA else "peer_report") for r in rows)
+    assert "к 13:50" in owner["shift"] and "Глеб" in owner["shift"]
+    assert "Глеб" not in a.staff_v14.shift_text()
+    assert not store.conn.execute("SELECT 1 FROM work_items").fetchone()
+
+
+def test_we_split_without_marking_colleague(opening):
+    s, store, a, api = opening
+    a.process(msg(10, ARTEM, STAFF, "Мы с Глебом на месте с 13:50"))
+    assert a.staff_v14.attendance() == {ARTEM: ("present", "")}
+    assert "13:50" in a.staff_v14.arrival_label(ARTEM)
+    assert {r["source"] for r in a.staff_v14.shift_sources()} == {"self", "peer_report"}
+    a.staff_v14.remind(datetime(2026,12,25,14,30,tzinfo=MSK))
+    note = out(store,"r14:attendance:ask:")[0]["text"]
+    assert "Артём" not in note and "Илья" in note
+
+
+@pytest.mark.parametrize("reply", ["В 13:50", "Да, в 13:50", "13.50"])
+def test_opening_targeted_answer(opening, reply):
+    s, store, a, api = opening
+    a.process(msg(10, ARTEM, STAFF, "Я на месте"))
+    a.process(msg(11, ARTEM, STAFF, "Я на месте"))
+    assert len(out(store,"r14:attendance:clarify:")) == 1
+    drain(s,store,api)
+    a.process(msg(12, ILYA, STAFF, reply))
+    a.process(msg(13, ARTEM, STAFF, reply, reply_to_message={"message_id":3456}))
+    assert not a.staff_v14.attendance()
+    a.process(msg(14, ARTEM, STAFF, reply))
+    assert a.staff_v14.attendance() == {ARTEM: ("present", "")}
+    assert "13:50" in a.staff_v14.arrival_label(ARTEM)
+
+
+def test_late_does_not_cancel_arrival(opening):
+    _, _, a, _ = opening
+    for i, t in enumerate(["Я пришёл в 13:50","Я в пути домой","Глеб в пути","Опаздываю"], 10):
+        a.process(msg(i, ARTEM, STAFF, t))
+    assert a.staff_v14.attendance() == {ARTEM: ("present", "")}
+    assert "13:50" in a.staff_v14.arrival_label(ARTEM)
+
+
+def test_bounds_not_minutes(opening):
+    _, _, a, _ = opening
+    a.process(msg(10, ARTEM, STAFF, "Я приехал к 13:50"))
+    assert a.staff_v14.attendance() == {ARTEM: ("present", "")}
+    assert not a.staff_v14.arrival_label(ARTEM)
+    assert "к 13:50" in a.staff_v14.shift_text(include_sources=True)
+
+
+def test_no_cross_scope_or_forward(opening, monkeypatch):
+    _, _, a, _ = opening
+    for i, mode in enumerate(("true","false"), 10):
+        monkeypatch.setenv("HJOPS_AGENT_DETERMINISTIC_ENABLED",mode)
+        a.process(msg(i, ARTEM, STAFF, "Я на смене",forward_date=123))
+        a.process(msg(i+10, ILYA, ALL, "Я пришёл в 13:50"))
+        a.process(msg(i+20, 999, STAFF, "Артём в пути"))
+    assert not a.staff_v14.attendance()
+    assert not a.staff_v14.shift_sources()
+
+
+def test_triage_is_not_an_order(opening):
+    from ops_agent.task_admission import explicit_action, incident_signal
+    s, store, a, _ = opening
+    for i,t in enumerate(["Лёд кончился","Закончился лёд","Касса опять легла"], 10):
+        assert incident_signal(t)
+        a.process(msg(i, ILYA, STAFF, t))
+    assert not incident_signal("В маршрутке не работает интернет")
+    assert not explicit_action("Только не закажи опять лишнего")
+    assert not store.conn.execute("SELECT 1 FROM work_items").fetchone()
+    assert explicit_action("Илья, глянь, сколько там колы осталось")
+    a.process(msg(20,OWNER,STAFF,"Илья, глянь, сколько там колы осталось"))
+    assert store.conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0] == 1
+
+
+def test_model_only_prompts_then_human_confirms(opening, monkeypatch):
+    from dataclasses import replace
+    s,store,a,api = opening
+    a.staff_v14.s = a.settings = replace(s, dialogue_enabled=True,dialogue_chat_ids=frozenset({STAFF}))
+    monkeypatch.setenv("HJOPS_API_BUDGET_ENABLED","true")
+    calls = []
+    def classify(text):
+        assert not store.conn.in_transaction
+        calls.append(text)
+        return "ask_arrival"
+    monkeypatch.setattr(a.staff_v14.analyzer,"shift_hint",classify,raising=False)
+    for i, t in enumerate(["Я в пути домой", "Глеб в пути", "Я пока не на смене",
+                           "Я уже у стойки, клуб открыл", "Я уже у стойки, клуб открыл"],10):
+        a.process(msg(i, ARTEM, STAFF, t))
+    assert calls == ["Я уже у стойки, клуб открыл"]
+    assert not a.staff_v14.attendance()
+    assert len(out(store,"r14:attendance:clarify:")) == 1
+    drain(s,store,api)
+    a.process(msg(25,ARTEM,STAFF,"В 13:47"))
+    assert "13:47" in a.staff_v14.arrival_label(ARTEM)
+
+
+@pytest.mark.parametrize("reason",["unavailable","wrong","no_budget","forward","other_chat","ordinary"])
+def test_model_fails_closed(opening, monkeypatch, reason):
+    from dataclasses import replace
+    s,store,a,api = opening
+    a.staff_v14.s = a.settings = replace(s, dialogue_enabled=True,dialogue_chat_ids=frozenset({STAFF}))
+    monkeypatch.setenv("HJOPS_API_BUDGET_ENABLED","false" if reason=="no_budget" else "true")
+    calls = []
+    def classify(text):
+        calls.append(text)
+        if reason == "unavailable":
+            raise TimeoutError()
+        return {"mark":"present"}
+    monkeypatch.setattr(a.staff_v14.analyzer,"shift_hint",classify,raising=False)
+    a.process(msg(10,ARTEM,ALL if reason=="other_chat" else STAFF,
+                  "Спасибо, до встречи" if reason=="ordinary" else "Я у стойки, клуб открыл",
+                  **({"forward_date":123} if reason=="forward" else {})))
+    assert bool(calls) == (reason in {"unavailable","wrong"})
+    assert not a.staff_v14.attendance()
+    assert not out(store,"r14:attendance:clarify:")
+
+
+def test_same_time_bound_not_self_and_no_rewriting(opening):
+    s,store,a,api = opening
+    a.process(msg(10,ILYA,STAFF,"Артём пришёл на смену в 13:50"))
+    assert not a.staff_v14.attendance()
+    assert a.staff_v14.shift_sources()[0]["person"] == "Артём"
+    a.process(msg(11,ARTEM,STAFF,"Я пришла в 13:57"))
+    a.process(msg(12,ARTEM,STAFF,"Я уже в клубе с 13:45"))
+    assert "13:57" in a.staff_v14.arrival_label(ARTEM)
+    assert len(out(store,"r14:attendance:correction:"))==1
+    a.process(msg(13,OWNER,OWNER,"/onshift"))
+    drain(s, store, api)
+    assert any(p.get("chat_id")==OWNER and "№10" in p.get("text","") for _,p in api.calls)
+
+
+def test_archived_third_person_never_means_author():
+    from ops_agent.attendance_recovery import decode
+    assert decode("Глеб в пути, будет к 14:50",today(14)) is None
+
+
+def test_time_reply_not_reused_for_another_day_or_thread(opening):
+    s,store,a,api = opening
+    a.process(msg(10,ARTEM,STAFF,"Я на месте"))
+    drain(s,store,api)
+    store.conn.execute("UPDATE r14_attendance_query SET created_at=datetime('now','-31 minutes')")
+    a.process(msg(11,ARTEM,STAFF,"В 13:15"))
+    a.process(msg(12,ARTEM,STAFF,"Я на месте",reply_to_message={"message_id":8888}))
+    a.process(msg(13,ARTEM,STAFF,"Я на месте",date=1))
+    assert not a.staff_v14.attendance()
+
+
+def test_source_and_confirmation_not_duplicated_for_same_message(opening):
+    s,store,a,api = opening
+    request=msg(10,ARTEM,STAFF,"Привет, я пришла в 13:55")
+    a.process(request)
+    a.process({**request,"update_id":11})
+    assert len(a.staff_v14.shift_sources())==1
+    assert len(out(store,"r14:attendance:present:"))==1
+
+
+def test_forecast_not_a_clock_or_arrival(opening):
+    s,store,a,api = opening
+    a.process(msg(10,ARTEM,STAFF,"Я буду в 15:10"))
+    assert a.staff_v14.attendance()[ARTEM]==("late","в 15:10")
+    a.process(msg(11,ARTEM,STAFF,"Я приехал около 14:50"))
+    assert not a.staff_v14.arrival_label(ARTEM)
+    assert "около 14:50" in a.staff_v14.shift_text(include_sources=True)
+    assert a.staff_v14.attendance()[ARTEM]==("present","")
+
+
+def test_only_current_chat_message_time_is_valid(opening):
+    s,store,a,api = opening
+    stamp=int(datetime(2026,12,25,13,30,tzinfo=MSK).timestamp())
+    a.process(msg(12,ARTEM,STAFF,"Я на месте"))
+    drain(s,store,api)
+    a.process(msg(13,ARTEM,STAFF,"В 13:50",date=stamp))
+    assert not a.staff_v14.attendance()
+
+
+def test_rule_engine_cannot_auto_accept_a_quoted_command(opening):
+    from ops_agent.task_admission import explicit_action
+    assert not explicit_action("Он сказал «проверь кассу»")
+    assert not explicit_action("Не надо заказывать лёд")
+    assert explicit_action("Илья, посмотри, сколько осталось воды")

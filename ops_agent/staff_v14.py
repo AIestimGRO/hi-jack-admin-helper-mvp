@@ -14,6 +14,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from .ai import Finding
+from . import shift_language as language
 from .manager import MSK, as_utc, _show_date
 from .multichat import observation_text
 
@@ -170,6 +171,11 @@ class StaffDesk:
           revision INTEGER,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,chat_id,item_id));
         CREATE TABLE IF NOT EXISTS r14_attendance_query(user_id INTEGER,chat_id INTEGER,day TEXT,prompt_id INTEGER,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,chat_id));
+        CREATE TABLE IF NOT EXISTS r14_shift_sources(
+          day TEXT NOT NULL, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+          sender_id INTEGER NOT NULL, source TEXT NOT NULL, person TEXT NOT NULL,
+          state TEXT NOT NULL, time_label TEXT NOT NULL, observed_at TEXT NOT NULL,
+          PRIMARY KEY(day,chat_id,message_id,source,person));
         CREATE TABLE IF NOT EXISTS r14_arrivals(day TEXT,user_id INTEGER,clock TEXT,confirmed_at TEXT,PRIMARY KEY(day,user_id));
         CREATE TABLE IF NOT EXISTS r14_compact_notice(key TEXT PRIMARY KEY,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS r14_task_comments(item_id INTEGER PRIMARY KEY,revision INTEGER NOT NULL,body TEXT NOT NULL,
@@ -282,24 +288,88 @@ class StaffDesk:
         return {r["user_id"]: (r["status"],r["eta"]) for r in self.db.execute(
             "SELECT user_id,status,eta FROM r14_attendance WHERE day=?", (day,))}
 
-    def shift_text(self, now=None):
+    def shift_sources(self, now=None):
+        day = (now or datetime.now(timezone.utc)).astimezone(MSK).date().isoformat()
+        chats = sorted(self.s.task_suggestion_chat_ids)
+        if not chats:
+            return []
+        marks = ",".join("?" for _ in chats)
+        return [dict(row) for row in self.db.execute(f"""
+            SELECT * FROM r14_shift_sources WHERE day=? AND chat_id IN ({marks})
+            ORDER BY observed_at DESC, message_id DESC, person LIMIT 24""", (day, *chats))]
+
+    def _source(self, message, chat, sender, source, person, state, when, now):
+        local = now.astimezone(MSK)
+        cutoff = (local.date() - timedelta(days=30)).isoformat()
+        self.db.execute("DELETE FROM r14_shift_sources WHERE day<?", (cutoff,))
+        self.db.execute("""INSERT OR IGNORE INTO r14_shift_sources
+            VALUES(?,?,?,?,?,?,?,?,?)""", (local.date().isoformat(), chat, message["message_id"],
+            sender, source, person, state, when, local.isoformat()))
+
+    def shift_text(self, now=None, *, include_sources=False):
         from .operational_context import local_now, attendance_evidence
         now = local_now(now)
         status = self.attendance(now)
         labels = {"present":"на месте","late":"в пути/опаздывает","left":"смену закончил"}
         missing = ("ожидается подтверждение к 14:00 МСК" if attendance_evidence(None,now)["phase"]=="before_control" else "не подтвердил присутствие")
-        return "Смена (фактические сообщения):\n" + "\n".join(
+        summary = "Смена (фактические сообщения):\n" + "\n".join(
             f"{self.name(uid)}: {labels.get(status.get(uid, ('',''))[0], missing)}"
             + (f", {status[uid][1]}" if uid in status and status[uid][1] else "")
             + self.arrival_label(uid,now) for role,uid in self.team().items())
+
+        if include_sources:
+            lines = []
+            for row in self.shift_sources(now):
+                own = row["source"] == "self"
+                if own and not row["time_label"].startswith(("около ", "примерно ", "к ")):
+                    continue
+                by = {"self":"лично", "manager_report":"руководитель",
+                      "peer_report":"коллега"}[row["source"]]
+                state = "на месте" if row["state"] == "present" else "в пути или задерживается"
+                lines.append(f'{row["person"]} — {state} {row["time_label"]} ({by}, №{row["message_id"]})')
+            if lines:
+                summary += "\nДополнительные сведения. Чужие сообщения не подтверждают личную явку.\n" + "\n".join(lines[:12])
+        return summary
 
     def arrival_label(self,user,now=None):
         day=(now or datetime.now(timezone.utc)).astimezone(MSK).date().isoformat()
         row=self.db.execute("SELECT clock FROM r14_arrivals WHERE day=? AND user_id=?",(day,user)).fetchone()
         return f", прибытие {row[0]} МСК (со слов сотрудника)" if row else ""
 
+    def _confirm_clock(self, update, message, chat, sender, report, local, prompt=None):
+        from .agent_workflows import enabled as local_intents_enabled
+        if not self.store.record_update(update):
+            return True
+        day = local.date().isoformat()
+        h, m = map(int, report.clock.split(":"))
+        if h>23 or m>59 or (h,m)>(local.hour,local.minute):
+            self.queue(f"attendance:invalid:{update}",chat,"Укажи фактическое время прибытия сегодня.",
+                       reply=message["message_id"])
+            return True
+        if self.attendance(local).get(sender,("",))[0]=="left":
+            return True
+        exact = report.prep not in {"к","около","примерно в"}
+        prior = self.db.execute("SELECT clock FROM r14_arrivals WHERE day=? AND user_id=?", (day,sender)).fetchone()
+        if prior and exact and prior[0]!=report.clock:
+            self.queue(f"attendance:correction:{update}",chat,
+                       f"Уже записано {prior[0]} МСК. Для изменения нужно уточнение руководителя.",reply=message["message_id"])
+            return True
+        self.mark_attendance(sender,"На смене",local)
+        if exact:
+            self.db.execute("INSERT OR REPLACE INTO r14_arrivals VALUES(?,?,?,?)",
+                            (day,sender,report.clock,local.astimezone(timezone.utc).isoformat()))
+        self._source(message,chat,sender,"self",self.name(sender),"present",report.when,local)
+        self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=?",(sender,))
+        note = f"{self.name(sender)}, явка подтверждена {report.when} МСК (со слов сотрудника)."
+        if prompt:
+            self.queue(f"edit:attendance:{sender}:{update}",chat,note,reply=prompt)
+        elif local_intents_enabled():
+            self.queue(f"attendance:present:{update}",chat,note,reply=message["message_id"])
+        self.sync(local)
+        return True
+
     def clarify_attendance(self,update,message,chat,sender,text,now=None):
-        if not compact() or not self.s.sending_enabled: return False
+        if not compact() or not self.s.sending_enabled or not language.trusted(message): return False
         now=now or datetime.now(timezone.utc)
         day=now.astimezone(MSK).date().isoformat()
         q=self.db.execute("""SELECT q.*,o.sent_message_id FROM r14_attendance_query q JOIN outgoing o ON o.id=q.prompt_id
@@ -308,44 +378,21 @@ class StaffDesk:
         value=text.strip()
         from .agent_workflows import enabled as local_intents_enabled
         if local_intents_enabled():
-            clock=explicit_arrival_clock(value)
+            clock = explicit_arrival_clock(value)
             if clock:
-                local=now.astimezone(MSK)
-                h,m=map(int,clock.groups())
-                if self.store.record_update(update):
-                    if h>23 or m>59 or (h,m)>(local.hour,local.minute):
-                        self.queue(f"attendance:invalid:{update}",chat,"Укажи фактическое время прибытия сегодня, например «Пришёл 13:55».",reply=message["message_id"])
-                        return True
-                    prior=self.db.execute("SELECT clock FROM r14_arrivals WHERE day=? AND user_id=?",(day,sender)).fetchone()
-                    if prior and prior[0]!=f"{h:02}:{m:02}" and self.attendance(now).get(sender,("",""))[0]=="present":
-                        self.queue(f"attendance:correction:{update}",chat,f"{self.name(sender)}, ранее записано прибытие {prior[0]} МСК. Новое время отличается; нужно уточнение руководителя. Старую запись не меняю.",reply=message["message_id"])
-                        return True
-                    self.mark_attendance(sender,"На смене",now)
-                    self.db.execute("INSERT OR REPLACE INTO r14_arrivals VALUES(?,?,?,?)",(day,sender,f"{h:02}:{m:02}",now.isoformat()))
-                    self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=? AND chat_id=?",(sender,chat))
-                    self.queue(f"attendance:present:{update}",chat,f"{self.name(sender)}, зафиксировал: пришёл в {h:02}:{m:02} МСК (со слов сотрудника).",reply=message["message_id"])
-                    self.sync(now)
-                return True
+                h,m = map(int,clock.groups())
+                report = language.Report(True, (), "present", "в", f"{h:02}:{m:02}")
+                return self._confirm_clock(update,message,chat,sender,report,now.astimezone(MSK))
         if q:
             anchored=bool(q["sent_message_id"] and reply==q["sent_message_id"])
             positive=re.fullmatch(r"(?:да[,! .]+)?(?:приш[её]л\s+)?(?:в\s+)?(\d{1,2})[:.](\d{2})[.! ]*",value,re.I)
-            explicit=bool(positive and re.match(r"^(?:да\b|приш[её]л\b)",value,re.I))
-            if anchored or (q["sent_message_id"] and (explicit or (not reply and re.fullmatch(r"(?:да|нет)[.! ]*",value,re.I)))):
+            standalone = not reply and q["sent_message_id"] and (
+                positive or re.fullmatch(r"(?:да|нет)[.! ]*",value,re.I))
+            if anchored or standalone:
                 if positive:
-                    h,m=map(int,positive.groups())
-                    local=now.astimezone(MSK)
-                    if h>23 or m>59 or (h,m)>(local.hour,local.minute):
-                        if self.store.record_update(update):
-                            self.queue(f"attendance:invalid:{update}",chat,"Укажи фактическое время прибытия сегодня, например «Да, в 13:55».",reply=message["message_id"])
-                        return True
-                    if self.store.record_update(update):
-                        self.mark_attendance(sender,"На смене",now)
-                        self.db.execute("INSERT OR REPLACE INTO r14_arrivals VALUES(?,?,?,?)",(day,sender,f"{h:02}:{m:02}",now.isoformat()))
-                        self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=? AND chat_id=?",(sender,chat))
-                        if q["sent_message_id"]:
-                            self.queue(f"edit:attendance:{sender}:{update}",chat,f"{self.name(sender)}: явка подтверждена, {h:02}:{m:02} МСК (со слов сотрудника).",reply=q["sent_message_id"])
-                        self.sync(now)
-                    return True
+                    h,m = map(int,positive.groups())
+                    report = language.Report(True, (), "present", "в", f"{h:02}:{m:02}")
+                    return self._confirm_clock(update,message,chat,sender,report,now.astimezone(MSK),q["sent_message_id"])
                 if re.match(r"^нет\b",value,re.I):
                     if self.store.record_update(update):
                         self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=? AND chat_id=?",(sender,chat))
@@ -373,7 +420,8 @@ class StaffDesk:
             if anchored:
                 if self.store.record_update(update):
                     self.mark_attendance(sender,"На смене",now)
-                    self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=? AND chat_id=?",(sender,chat))
+                    self._source(message,chat,sender,"self",self.name(sender),"present","",local)
+                    self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=?",(sender,))
                     self.queue(f"attendance:present:{update}",chat,f"{self.name(sender)}: явка подтверждена со слов сотрудника ({local:%H:%M} МСК — время сообщения, не время прибытия).",reply=message["message_id"])
                     self.sync(now)
                 return True
@@ -400,19 +448,34 @@ class StaffDesk:
     def mark_attendance(self, sender, text, now=None):
         if not self.role(sender):
             return None
+        if len(text)>300: return None
         text = clean(text, 300)
         if re.search(r"\b(?:не\s+(?:на|приш\w*|явил\w*|опозда\w*|опаздыва\w*|задерж\w*)|если|завтра|вчера)\b", text, re.I):
             return None
         now = now or datetime.now(timezone.utc)
         previous=self.attendance(now).get(sender,("",""))[0]
+        parsed = language.parse(text)
         if LEAVE.match(text):
             status, eta = "left", ""
-        elif ARRIVAL.match(text) and not re.search(r"\?", text):
+        elif ARRIVAL.fullmatch(text) or (parsed and parsed.personal and not parsed.clock):
             status, eta = "present", ""
         elif not re.search(r"\?", text):
+            if previous in {"present", "left"}:
+                return None
             eta_match=ETA.search(text)
             explicit=bool(re.search(r"\b(?:опаздываю|задерживаюсь|в пути|(?:еду|приеду|подъеду|буду)\s+(?:в клуб|на работу|на месте|на смене))\b",text,re.I))
             short_eta=bool(re.fullmatch(r"(?:(?:я\s+)?(?:буду|приеду|подъеду)\s+)?"+ETA.pattern,text.rstrip(".! "),re.I))
+            if not language.late_statement(text) and not short_eta:
+                return None
+            if short_eta and re.fullmatch(ETA.pattern, text.rstrip(".! "), re.I) and not text.lower().startswith("через"):
+                if previous != "late":
+                    return None
+            clock = LATE_CLOCK.search(text)
+            if clock:
+                h, m = map(int, clock.groups()[1:])
+                local = now.astimezone(MSK)
+                if h > 23 or m > 59 or (h,m) < (local.hour,local.minute):
+                    return None
             # Bare ETA is a shift report only while opening or after an explicit late report.
             from .agent_workflows import enabled as local_intents_enabled
             normalized_eta=None
@@ -917,7 +980,7 @@ class StaffDesk:
                 uid=int(args[0]);self.db.execute("INSERT INTO r14_team VALUES(?,?)",("u"+str(uid),uid))
                 self.db.execute("INSERT INTO r14_team_names VALUES(?,?)",(uid,args[1].strip()))
                 answer=f"Сотрудник {self.name(uid)} добавлен. Для личных задач нужно открыть бота и нажать /start."
-        elif cmd=="/onshift": answer=self.shift_text()
+        elif cmd=="/onshift": answer=self.shift_text(include_sources=actor==self.s.owner_user_id)
         elif cmd=="/newtask" or re.match(r"^(?:джек[, ]+)?поставь задачу\s",text,re.I):
             if cmd=="/newtask":
                 brief=tail
@@ -998,6 +1061,121 @@ class StaffDesk:
         self.db.execute("INSERT INTO r14_dialogue(user_id,question,answer) VALUES(?,?,?)",(actor,safe,reply))
         return reply
 
+    def ask_unclear_shift(self, update, message, chat, sender, text):
+        """Run after local handlers and outside the SQLite write transaction."""
+        from .task_admission import explicit_action, incident_signal, DIRECT_BOT
+        from .agent_workflows import enabled as local_intents_enabled
+        classify = getattr(self.analyzer,"shift_hint",None)
+        if not (callable(classify) and compact() and local_intents_enabled()
+                and self.s.sending_enabled and self.s.dialogue_enabled
+                and chat in self.s.dialogue_chat_ids and chat in self.s.task_suggestion_chat_ids
+                and os.getenv("HJOPS_API_BUDGET_ENABLED")=="true"
+                and language.trusted(message) and not message.get("reply_to_message")
+                and language.maybe_arrival(text) and not DIRECT_BOT.search(text)
+                and not explicit_action(text) and not incident_signal(text)
+                and self.active() and self.role(sender)):
+            return False
+        now = datetime.now(MSK)
+        day = now.date().isoformat()
+        if not 13 <= now.hour < 16:
+            return False
+        stamp = message.get("date")
+        if stamp is not None and (type(stamp) is not int or not 0 <= now.timestamp()-stamp <= 1800):
+            return False
+
+        def eligible():
+            return (self.attendance(now).get(sender,("",))[0] not in {"present","left"}
+                    and not self.db.execute("SELECT 1 FROM processed_updates WHERE update_id=?", (update,)).fetchone()
+                    and not self.db.execute("""SELECT 1 FROM r14_attendance_query WHERE user_id=? AND chat_id=?
+                        AND day=? AND created_at>=datetime('now','-30 minutes')""",(sender,chat,day)).fetchone())
+        if not eligible():
+            return False
+        try:
+            hint = classify(text)
+        except Exception as exc:
+            log.warning("Shift hint unavailable: %s",type(exc).__name__)
+            return False
+        if hint != "ask_arrival":
+            return False
+        with self.db:
+            if not eligible() or not self.store.record_update(update):
+                return False
+            prompt = self.queue(f"attendance:clarify:{update}",chat,
+                                f"{self.name(sender)}, ты уже на смене? Во сколько пришёл?",
+                                reply=message["message_id"])
+            if prompt:
+                self.db.execute("""INSERT OR REPLACE INTO r14_attendance_query(user_id,chat_id,day,prompt_id)
+                    VALUES(?,?,?,?)""",(sender,chat,day,prompt))
+        return True
+
+    def _shift_message(self, update, message, chat, sender, text, employee):
+        """One transaction with the update receipt. Named reports never change another account."""
+        from .agent_workflows import enabled as local_intents_enabled
+        if not language.trusted(message) or len(text)>300 or text.startswith("/"):
+            return False
+        if self.db.execute("SELECT 1 FROM processed_updates WHERE update_id=?", (update,)).fetchone():
+            return True
+        now = datetime.now(timezone.utc)
+        local = now.astimezone(MSK)
+        stamp = message.get("date")
+        if stamp is not None and type(stamp) is not int:
+            return False
+        if type(stamp) is int:
+            try:
+                local = datetime.fromtimestamp(stamp, MSK)
+            except (OverflowError, OSError, ValueError):
+                return False
+            if local.date() != now.astimezone(MSK).date() or local>now+timedelta(seconds=30):
+                return False
+        if self.db.execute("""SELECT 1 FROM r14_shift_sources
+                WHERE day=? AND chat_id=? AND message_id=?""",
+                (local.date().isoformat(),chat,message["message_id"])).fetchone():
+            self.store.record_update(update)
+            return True
+        report = language.parse(text, [self.name(u) for u in self.team().values()])
+        if report and report.others and report.clock:
+            h, m = map(int, report.clock.split(":"))
+            if h>23 or m>59 or (h,m)>(local.hour,local.minute):
+                if self.store.record_update(update) and employee and report.personal:
+                    self.queue(f"attendance:invalid:{update}",chat,"Укажи фактическое время прибытия сегодня.",reply=message["message_id"])
+                return True
+        if report and report.others:
+            for person in report.others:
+                self._source(message, chat, sender, "peer_report" if employee else "manager_report",
+                             person, report.state, report.when, local)
+            if not (report.personal and employee):
+                self.store.record_update(update)
+                return True
+        if not employee:
+            return False
+        if self.attendance(now).get(sender, ("",))[0]=="left":
+            return False
+        if report and report.personal and report.clock:
+            return self._confirm_clock(update,message,chat,sender,report,local)
+        if self.clarify_attendance(update,message,chat,sender,text,local):
+            return True
+        if message.get("reply_to_message"):
+            # Do not reinterpret a rejected short reply as a standalone confirmation.
+            from .agent_intents import short_arrival
+            if short_arrival(text):
+                return False
+        result = self.mark_attendance(sender,"На смене" if report and report.personal else text,now)
+        if result is None:
+            return False
+        if self.store.record_update(update):
+            state,eta=result
+            self._source(message,chat,sender,"self",self.name(sender),state,eta,local)
+            self.db.execute("DELETE FROM r14_attendance_query WHERE user_id=?",(sender,))
+            if state=="late" and not eta:
+                self.queue(f"attendance:eta:{update}",chat,f"{self.name(sender)}, через сколько будешь?",reply=message["message_id"])
+            elif local_intents_enabled():
+                answer=(f"{self.name(sender)}, опоздание зафиксировал: {eta}. По прибытии сообщи фактическое время." if state=="late" else
+                        f"{self.name(sender)}, явку подтвердил со слов сотрудника." if state=="present" else
+                        f"{self.name(sender)}, сообщение об окончании смены зафиксировал.")
+                self.queue(f"attendance:recorded:{update}",chat,answer,reply=message["message_id"])
+                self.sync(now)
+        return True
+
     def handle(self,update,message,role,chat,sender,text):
         """Return True only for authenticated R1.4 traffic; legacy routing is unchanged otherwise."""
         if not self.active(): return False
@@ -1075,26 +1253,8 @@ class StaffDesk:
                 row=self.task(pending["item_id"])
                 if row: self.request(row,sender,pending["action"],text,file_id,update,chat)
             return True
-        if not private and chat in self.s.task_suggestion_chat_ids and employee and text.strip():
-            if self.db.execute("SELECT 1 FROM processed_updates WHERE update_id=?",(update,)).fetchone():
-                return True
-            from .agent_workflows import enabled as local_intents_enabled
-            untrusted=any(message.get(k) for k in ("forward_origin","forward_date","forward_from","forward_from_chat","is_automatic_forward","via_bot","sender_chat")) or (message.get("from") or {}).get("is_bot")
-            if not (local_intents_enabled() and untrusted):
-                if self.clarify_attendance(update,message,chat,sender,text): return True
-                result=self.mark_attendance(sender,text)
-            else:result=None
-            if result is not None:
-                if self.store.record_update(update):
-                    state,eta=result
-                    if state=="late" and not eta:
-                        self.queue(f"attendance:eta:{update}",chat,f"{self.name(sender)}, через сколько будешь?",reply=message["message_id"])
-                    elif local_intents_enabled():
-                        answer=(f"{self.name(sender)}, опоздание зафиксировал: {eta}. По прибытии сообщи фактическое время." if state=="late" else
-                                f"{self.name(sender)}, явку подтвердил со слов сотрудника." if state=="present" else
-                                f"{self.name(sender)}, сообщение об окончании смены зафиксировал.")
-                        self.queue(f"attendance:recorded:{update}",chat,answer,reply=message["message_id"])
-                        self.sync()
+        if not private and chat in self.s.task_suggestion_chat_ids and text.strip():
+            if self._shift_message(update,message,chat,sender,text,employee):
                 return True
         parts=text.strip().split(maxsplit=2)
         cmd=parts[0].split("@",1)[0].lower() if parts else ""
@@ -1327,7 +1487,7 @@ class StaffDesk:
                     self.queue(f"attendance:ask:{chat}:{day}",chat,
                         "Кто сегодня на смене? Отпишитесь, кто уже на месте. Если опаздываете — через сколько будете?")
             if local.minute>=20 and not any(state=="present" for state,_ in statuses.values()):
-                self.queue(f"private:attendance:{day}",self.s.owner_user_id,f"{local:%H:%M} МСК: пока никто не подтвердил присутствие.\n"+self.shift_text(now))
+                self.queue(f"private:attendance:{day}",self.s.owner_user_id,f"{local:%H:%M} МСК: пока никто не подтвердил присутствие.\n"+self.shift_text(now,include_sources=True))
         if compact():
             self.compact_reminders(now)
             return

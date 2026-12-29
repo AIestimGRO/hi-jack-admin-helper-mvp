@@ -4,7 +4,7 @@ import re
 # Explicit action language, not generic future plans, status reports or
 # historical discussion. Model classification is necessary but not sufficient.
 ACTION = re.compile(
-    r"\b(?:проверь(?:те)?|подготовь(?:те)?|сделай(?:те)?|поручи(?:те)?|"
+    r"\b(?:глянь(?:те)?|посмотри(?:те)?|проверь(?:те)?|подготовь(?:те)?|сделай(?:те)?|поручи(?:те)?|"
     r"закажи(?:те)?|отправь(?:те)?|организуй(?:те)?|разберись|назначь(?:те)?|"
     r"собери(?:те)?|исправь(?:те)?|возьми(?:те)?|займись|проследи|проконтролируй|"
     r"уточни(?:те)?|свяжись|выясни(?:те)?|позвони(?:те)?|добавь(?:те)?|"
@@ -12,7 +12,7 @@ ACTION = re.compile(
     re.I,
 )
 INFINITIVE = re.compile(
-    r"\b(?:проверить|подготовить|сделать|поручить|заказать|заказывать|отправить|"
+    r"\b(?:глянуть|проверить|подготовить|сделать|поручить|заказать|заказывать|отправить|"
     r"организовать|разобраться|назначить|собрать|исправить|поменять|заменить|"
     r"посмотреть|выяснить|уточнить|найти|посчитать|пересчитать|подсчитать|пополнить|обновить|"
     r"запланировать|доставить|починить|передать|купить|закупить|переслать)\b",re.I)
@@ -25,9 +25,12 @@ def explicit_action(text):
     if not isinstance(text,str) or not text.strip() or DIRECT_BOT.search(text):
         return False
     # Discussion markers cannot override a standalone clear directive.
+    text = re.sub(r'«[^»]*»|"[^"]*"|“[^”]*”', " ", text)
     clauses=re.split(r"[.!?;\n]+",text)
     for clause in clauses:
         if DISCUSSION.search(clause):continue
+        if re.search(r"\b(?:не|нельзя|запрещаю)\s+(?:надо\s+|нужно\s+|смей\s+)?(?:"+ACTION.pattern+"|"+INFINITIVE.pattern+r")",clause,re.I):
+            continue
         if ACTION.search(clause):return True
         if INFINITIVE.match(clause.strip()) or REQUEST.search(clause) and INFINITIVE.search(clause):return True
     return False
@@ -53,6 +56,17 @@ INCIDENT = re.compile(
     r"срочно\s+(?:нуж\w*|требу\w*|помог\w*))\b",re.I)
 
 
+STOCK = r"(?:л[её]д|вода|стаканы|напитки|кола|уголь|салфетки)"
+OUT = r"(?:(?:за)?кончил(?:ся|ась|ись)|конча(?:ется|ются))"
+BREAKDOWN = re.compile(
+    rf"\b(?:{STOCK}\s+(?:опять\s+)?{OUT}|{OUT}\s+{STOCK}|"
+    r"(?:касса|терминал|интернет|айко|iiko)\s+(?:опять\s+|снова\s+)?(?:легла|л[её]г|завис(?:ла)?|упал(?:а)?|отвалил(?:ся|ась)))\b", re.I)
+OFFSITE = re.compile(r"\b(?:в маршрутке|в автобусе|в метро|у меня дома|в такси|в поезде)\b",re.I)
+
+
 def incident_signal(text):
     """High-signal operational incidents still merit triage without an imperative."""
-    return isinstance(text,str) and bool(INCIDENT.search(text))
+    if not isinstance(text,str):
+        return False
+    return any(not OFFSITE.search(clause) and (INCIDENT.search(clause) or BREAKDOWN.search(clause))
+               for clause in re.split(r"[.!?;\n]+", text))

@@ -238,8 +238,9 @@ class DomainTools:
         return result({"employees":[{"id":u,"name":d.name(u),
                        **attendance_evidence(status.get(u,("",None))[0],now),
                        "eta":status.get(u,("",None))[1]} for u in d.team().values()],
-                       "shift":d.shift_text(now),
-                       "coverage":"employee confirmations, not physical attendance verification"})
+                       "shift":d.shift_text(now, include_sources=True),
+                       "sources":d.shift_sources(now),
+                       "coverage":"self reports and up to 24 recent sources. Other reports are unverified"})
     def knowledge(self,a,s):
         terms=a["query"].casefold().split()
         rows=[{"key":r[0],"value":r[1][:1200]} for r in self.db.execute("SELECT key,value FROM knowledge ORDER BY key") if all(t in (r[0]+" "+r[1]).casefold() for t in terms)]

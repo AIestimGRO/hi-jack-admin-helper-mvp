@@ -6,6 +6,7 @@ employee prompts. Multiple inconsistent reports require a human decision.
 """
 from datetime import datetime,date,time,timedelta,timezone
 import re
+from .shift_language import late_statement
 from .staff_v14 import task_groups,explicit_arrival_clock,LATE_EXPLICIT,LATE_CLOCK,ARRIVAL,LEAVE,MSK
 
 def decode(body,received):
@@ -22,7 +23,7 @@ def decode(body,received):
     if LEAVE.fullmatch(text):return ("left","","")
     if ARRIVAL.fullmatch(text):return ("present","","")
     matches=list(LATE_CLOCK.finditer(text))
-    if LATE_EXPLICIT.search(text) and len(matches)==1:
+    if late_statement(text) and LATE_EXPLICIT.search(text) and len(matches)==1:
         h,m=map(int,matches[0].groups()[1:])
         if h<24 and m<60:
             return ("late",f"{matches[0][1].casefold()} {h:02}:{m:02}","")
