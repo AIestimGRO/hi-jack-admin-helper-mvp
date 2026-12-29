@@ -15,6 +15,23 @@ class Query(BaseModel):
     principal:ident.Principal
 
 
+class GrowthQuery(Query):
+    team: bool = False
+
+
+def team_observations(conn, client_id):
+    """Internal join keys only. MINI is responsible for current visibility."""
+    rows = conn.execute("""
+        SELECT invited_client_id, distinct_completed_days
+        FROM referral_qualification_progress
+        WHERE referrer_client_id=? AND invited_client_id<>?
+        ORDER BY invited_client_id LIMIT 2001
+    """, (client_id, client_id)).fetchall()
+    if len(rows) > 2000:
+        raise ident.unavailable()
+    return {"direct": [[cid, days] for cid, days in rows]}
+
+
 def loyalty(conn,client_id):
     """One fact per finished issue. No attempt details, scores or account balance."""
     rows=conn.execute("""SELECT DISTINCT campaign_code FROM quiz_submissions
@@ -48,5 +65,5 @@ def install(api,app):
         return read(request,query,member_observations)
 
     @api.post(ident.PREFIX+"/growth-summary")
-    def growth(request:Request,query:Query):
-        return read(request,query,growth_observations)
+    def growth(request:Request,query:GrowthQuery):
+        return read(request,query,team_observations if query.team else growth_observations)
