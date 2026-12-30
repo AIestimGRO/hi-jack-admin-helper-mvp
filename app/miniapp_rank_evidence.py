@@ -10,7 +10,7 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import datetime,timezone
 from fastapi import HTTPException,Request
-from pydantic import BaseModel,ConfigDict
+from pydantic import BaseModel,ConfigDict,StrictBool
 from app import miniapp_native_identity as ident
 from app.db import connect
 from app.services.quiz import score_answers
@@ -22,6 +22,7 @@ LIMIT=2000
 class Query(BaseModel):
     model_config=ConfigDict(extra="forbid")
     principal:ident.Principal
+    milestones:StrictBool=False
 
 
 def timestamp(value):
@@ -29,7 +30,36 @@ def timestamp(value):
     return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).isoformat()
 
 
-def evidence(db_path,principal):
+def closed_issues(conn):
+    latest=conn.execute("""SELECT j.id FROM jackside_issues j JOIN quiz_campaigns q ON q.code=j.campaign_code
+        WHERE j.status IN ('scheduled','published','closed','completed') AND q.campaign_type='daily_414'
+        AND julianday(j.published_at)<julianday(j.ends_at) AND julianday(j.ends_at)<=julianday('now')
+        ORDER BY julianday(j.ends_at) DESC,j.id DESC LIMIT 5""")
+    return [r[0] for r in latest][::-1]
+
+
+def first_answers(rows,verified,questions):
+    """First recorded attempt per immutable question. Invalid earlier attempts block retries."""
+    seen=set()
+    total=0
+    for row in rows:
+        try:
+            for q in json.loads(row["a_questions"]):
+                pk=q.get("db_id")
+                if type(pk) is not int or pk<=0 or pk in seen:
+                    continue
+                seen.add(pk)
+                if (row["aid"] not in verified or questions.get(pk)!=(row["campaign_code"],q["id"])):
+                    continue
+                answers=json.loads(row["s_answers"])
+                if q["id"] in answers and score_answers([q],answers)["correct_count"]==1:
+                    total+=1
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+            return None
+    return total
+
+
+def evidence(db_path,principal,*,milestones=False):
     with closing(connect(db_path)) as conn:
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
@@ -114,15 +144,22 @@ def evidence(db_path,principal):
         # Legacy/unlinked submissions are counted only as missing coverage.
         unmatched=conn.execute("""SELECT COUNT(*) FROM quiz_submissions s LEFT JOIN quiz_attempts a ON a.id=s.attempt_id
             WHERE s.client_id=? AND (a.id IS NULL OR a.client_id IS NULL OR a.client_id<>s.client_id)""",(cid,)).fetchone()[0]
-        return {"schema_version":1,"source_instance":principal.source_instance,"identity_id":str(principal.identity_id),
+        data={"schema_version":1,"source_instance":principal.source_instance,"identity_id":str(principal.identity_id),
             "client_id":cid,"observed_at":datetime.now(timezone.utc).isoformat(),
             "coverage":"modern_member_attempts_partial","attempts":events,"referrals":referrals,
             "excluded_attempts":excluded,"unmatched_submissions":int(unmatched),"first_recorded_completion":first_recorded}
+        if milestones:
+            refs={r[0]:(r[1],r[2]) for r in conn.execute(
+                "SELECT id,campaign_code,code FROM quiz_questions")}
+            return {"evidence":data,"closed":closed_issues(conn),
+                    "correct_first":first_answers(rows,{e["attempt_id"] for e in events},refs) if not unmatched else None}
+        return data
 
 
 def install(api,app):
     @api.post(PATH)
     def rank_evidence(request:Request,query:Query):
-        if os.getenv("HJC_MINIAPP_RANK_EVIDENCE_ENABLED")!="true" or ident.machine_auth(request)!=query.principal.source_instance:
+        flag="HJC_MINIAPP_MILESTONES_ENABLED" if query.milestones else "HJC_MINIAPP_RANK_EVIDENCE_ENABLED"
+        if os.getenv(flag)!="true" or ident.machine_auth(request)!=query.principal.source_instance:
             raise HTTPException(404,"not_found")
-        return evidence(app.state.settings.db_path,query.principal)
+        return evidence(app.state.settings.db_path,query.principal,milestones=query.milestones)
